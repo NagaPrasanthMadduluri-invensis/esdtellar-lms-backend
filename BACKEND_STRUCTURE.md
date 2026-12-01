@@ -566,6 +566,7 @@ paragraphs. That is courtesy; this is enforcement.
 | `AI_ENABLED` | no (`false`) | Master switch for AI Insights (§10.54). Off = the OpenRouter client makes no call and returns null |
 | `OPENROUTER_API_KEY` | for AI | OpenRouter key. Absent = AI stays off regardless of `AI_ENABLED` (warn-and-degrade) |
 | `AI_MODEL` | no (`deepseek/deepseek-v4-pro`) | OpenRouter model id. The default REASONS, so outputs cost extra tokens |
+| `AI_REPORT_MODEL` | no (`google/gemini-4-argon`) | Model for the learner's deep Learning report (writer and editor passes, high reasoning effort). Falls back to `AI_MODEL` on a failed call. Must be ZDR-eligible on OpenRouter |
 | `AI_MAX_OUTPUT_TOKENS` · `AI_TIMEOUT_MS` · `AI_BASE_URL` · `AI_APP_TITLE` | no (3000 · 45000 · `https://openrouter.ai/api/v1` · `Spectra LMS`) | Token budget (covers reasoning), call timeout, endpoint, and the product name sent for OpenRouter attribution |
 | `ORG_NAME` | no (`Edstellar`) | Script only (`scripts/migrate-tenancy.mjs`), not read by the API: name of the first real organization |
 | `ORG_SLUG` | no (`edstellar`) | Script only (`scripts/seed.mjs`), not read by the API: organization `db:seed` seeds into |

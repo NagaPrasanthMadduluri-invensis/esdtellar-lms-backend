@@ -14,6 +14,12 @@ export interface AiCompletionParams {
   /** When set, the model is asked for structured JSON matching this schema. */
   jsonSchema?: AiJsonSchema;
   maxTokens?: number;
+  /** Per-call timeout; defaults to AI_TIMEOUT_MS. The deep report needs minutes. */
+  timeoutMs?: number;
+  /** Per-call model; defaults to AI_MODEL. */
+  model?: string;
+  /** OpenRouter's unified reasoning effort, for models that support it. */
+  reasoningEffort?: 'low' | 'medium' | 'high';
 }
 
 /**
@@ -79,6 +85,11 @@ export class AiClientService {
     return this.cfg.model;
   }
 
+  /** The model for the deep Learning report (AI_REPORT_MODEL). */
+  get reportModel(): string {
+    return this.cfg.reportModel;
+  }
+
   /**
    * One chat completion. Returns the assistant's text, or null when disabled or
    * on any failure. When `jsonSchema` is given the model is asked for structured
@@ -92,10 +103,10 @@ export class AiClientService {
     }
     const cfg = this.cfg;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? cfg.timeoutMs);
     try {
       const body: Record<string, unknown> = {
-        model: cfg.model,
+        model: params.model ?? cfg.model,
         messages: [
           { role: 'system', content: params.system },
           { role: 'user', content: params.user },
@@ -104,6 +115,7 @@ export class AiClientService {
         temperature: 0.4,
         provider: AI_PROVIDER_POLICY,
       };
+      if (params.reasoningEffort) body.reasoning = { effort: params.reasoningEffort };
       if (params.jsonSchema) {
         body.response_format = {
           type: 'json_schema',

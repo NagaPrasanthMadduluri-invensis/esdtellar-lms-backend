@@ -28,6 +28,10 @@ import {
   SKILL_PLAN_SCHEMA,
   SKILL_PLAN_SYSTEM,
   type LearnerInsightsPayload,
+  LEARNING_REPORT_KIND,
+  LEARNING_REPORT_SCHEMA,
+  LEARNING_REPORT_SYSTEM,
+  LEARNING_REPORT_EDITOR_SYSTEM,
 } from './learner-insights.prompt';
 
 /**
@@ -47,7 +51,33 @@ const LENSES = {
     system: SKILL_PLAN_SYSTEM,
     schema: SKILL_PLAN_SCHEMA,
   },
-} as const;
+  /*
+   * The full Learning report that headlines the AI Insights page (2026-12-01).
+   * The richest output, so it gets twice the default output budget; the
+   * reasoning model spends part of any budget thinking, and a long structured
+   * report truncated mid-JSON is a failed call.
+   */
+  learning_report: {
+    kind: LEARNING_REPORT_KIND,
+    system: LEARNING_REPORT_SYSTEM,
+    schema: LEARNING_REPORT_SCHEMA,
+    // Quality over speed (owner, 2026-12-01): a large budget for each of two
+    // passes (write, then edit), and minutes, not seconds, to think. Run in
+    // the background (see refreshLens), never inside a web request.
+    maxTokens: 12000,
+    timeoutMs: 240_000,
+    editor: LEARNING_REPORT_EDITOR_SYSTEM,
+    background: true,
+    // Written AND edited by the report model (Gemini 4 Argon by default,
+    // AI_REPORT_MODEL) at high reasoning effort; DeepSeek is the fallback.
+    reportModel: true,
+    reasoningEffort: 'high',
+  },
+} as const satisfies Record<string, {
+  kind: string; system: string; schema: unknown;
+  maxTokens?: number; timeoutMs?: number; editor?: string; background?: boolean;
+  reportModel?: boolean; reasoningEffort?: 'low' | 'medium' | 'high';
+}>;
 
 export type LearnerLens = keyof typeof LENSES;
 
@@ -549,18 +579,58 @@ export class LearnerInsightsService {
     const spec = LENSES[lens];
     try {
       const context = await this.buildContext(scope, userId);
-      const payload = await this.ai.generateForTenant<Record<string, unknown>>(scope, {
-        system: spec.system,
-        user: JSON.stringify(forModel(context)),
-        jsonSchema: spec.schema,
-        contextOrgId: context.organizationId,
-        subject: `learner=${userId} lens=${lens}`,
-      });
+      const userJson = JSON.stringify(forModel(context));
+      const budget = {
+        ...('maxTokens' in spec ? { maxTokens: spec.maxTokens } : {}),
+        ...('timeoutMs' in spec ? { timeoutMs: spec.timeoutMs } : {}),
+      };
+      /*
+       * The report model (Gemini) first, at high reasoning effort; if that
+       * call fails (no eligible host, timeout, bad JSON), the default model
+       * writes it instead, so a provider hiccup costs quality, not the report.
+       */
+      const preferred = 'reportModel' in spec && spec.reportModel
+        ? { model: this.ai.reportModel, ...('reasoningEffort' in spec ? { reasoningEffort: spec.reasoningEffort } : {}) }
+        : null;
+      const call = (system: string, user: string, pass: string, tuning: object) =>
+        this.ai.generateForTenant<Record<string, unknown>>(scope, {
+          system,
+          user,
+          jsonSchema: spec.schema,
+          ...budget,
+          ...tuning,
+          contextOrgId: context.organizationId,
+          subject: `learner=${userId} lens=${lens}${pass}`,
+        });
+
+      let tuning: object = preferred ?? {};
+      let usedModel: string | undefined = preferred?.model;
+      let payload = await call(spec.system, userJson, '', tuning);
+      if (!payload && preferred) {
+        this.logger.warn(`Lens ${lens}: ${preferred.model} failed, falling back to the default model.`);
+        tuning = {};
+        usedModel = undefined;
+        payload = await call(spec.system, userJson, ' fallback', tuning);
+      }
       if (!payload) return null;
+      // Second pass: the same model evaluates and edits its own draft against
+      // the data. If the editor call fails, the draft still stands.
+      if ('editor' in spec && spec.editor) {
+        const edited = await call(
+          spec.editor,
+          JSON.stringify({ context: forModel(context), draft: payload }),
+          ' pass=edit',
+          tuning,
+        );
+        if (edited) payload = edited;
+      }
       if (lens === 'course_recommendations') {
         Object.assign(payload, shapeRoleMatched(payload, context));
       }
-      await this.ai.storeInsight(scope, 'learner', userId, spec.kind, payload);
+      if (lens === 'learning_report') {
+        Object.assign(payload, keepKnownCourseNotes(payload, userJson));
+      }
+      await this.ai.storeInsight(scope, 'learner', userId, spec.kind, payload, usedModel);
       return payload;
     } catch (error) {
       this.logger.warn(
@@ -572,11 +642,28 @@ export class LearnerInsightsService {
     }
   }
 
+  /**
+   * Background generations in flight, and the last failure, per learner and
+   * lens. In-process on purpose: the API runs as one process, and a lens that
+   * is lost to a restart simply shows the previous report and can be asked
+   * for again. Keyed by org too, so two tenants can never share an entry.
+   */
+  private readonly running = new Map<string, Promise<unknown>>();
+  private readonly failedAt = new Map<string, number>();
+
+  private jobKey(scope: OrgScope, userId: number, lens: LearnerLens): string {
+    return `${scope.organizationId}:${userId}:${lens}`;
+  }
+
   /** The stored lens for the page, plus whether the feature is on. */
   async getLens(scope: OrgScope, userId: number, lens: LearnerLens) {
     const row = await this.ai.getInsight(scope, 'learner', userId, LENSES[lens].kind);
+    const key = this.jobKey(scope, userId, lens);
     return {
       enabled: this.ai.isEnabled(),
+      // A background report is being written now; the page polls until done.
+      pending: this.running.has(key),
+      failedAt: this.failedAt.get(key) ?? null,
       insight: row
         ? { payload: row.payload, generatedAt: row.generated_at, model: row.model }
         : null,
@@ -587,6 +674,24 @@ export class LearnerInsightsService {
   async refreshLens(scope: OrgScope, userId: number, lens: LearnerLens) {
     if (!this.ai.isEnabled()) {
       return { enabled: false as const, insight: null, error: null };
+    }
+    /*
+     * The deep Learning report takes minutes (two passes, a large budget), far
+     * longer than a request should be held open behind a proxy. So it runs in
+     * the background: this answers at once with `pending`, and the page polls
+     * GET lens/:lens until `pending` is false. A second press while one is
+     * running joins it rather than starting (and paying for) another.
+     */
+    if ('background' in LENSES[lens] && LENSES[lens].background) {
+      const key = this.jobKey(scope, userId, lens);
+      if (!this.running.has(key)) {
+        this.failedAt.delete(key);
+        const job = this.generateLens(scope, userId, lens)
+          .then((payload) => { if (!payload) this.failedAt.set(key, Date.now()); })
+          .finally(() => this.running.delete(key));
+        this.running.set(key, job);
+      }
+      return { enabled: true as const, pending: true, insight: null, error: null };
     }
     const payload = await this.generateLens(scope, userId, lens);
     if (!payload) {
@@ -603,4 +708,24 @@ export class LearnerInsightsService {
       error: null,
     };
   }
+}
+
+/**
+ * Belt and braces for the Learning report: drop any course note whose title is
+ * not literally in what the model was sent. The prompt forbids inventing a
+ * course; this makes sure an invented one never reaches the page.
+ */
+export function keepKnownCourseNotes(
+  payload: Record<string, unknown>,
+  sentJson: string,
+): { courseNotes: { name: string; note: string }[] } {
+  const notes = Array.isArray(payload.courseNotes) ? payload.courseNotes : [];
+  return {
+    courseNotes: notes.filter(
+      (n): n is { name: string; note: string } =>
+        !!n && typeof n === 'object'
+        && typeof (n as { name?: unknown }).name === 'string'
+        && sentJson.includes(JSON.stringify((n as { name: string }).name)),
+    ),
+  };
 }

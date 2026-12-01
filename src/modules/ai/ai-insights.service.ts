@@ -66,7 +66,15 @@ export class AiInsightsService {
       user: params.user,
       jsonSchema: params.jsonSchema,
       maxTokens: params.maxTokens,
+      timeoutMs: params.timeoutMs,
+      model: params.model,
+      reasoningEffort: params.reasoningEffort,
     });
+  }
+
+  /** The model the deep Learning report asks for first. */
+  get reportModel(): string {
+    return this.client.reportModel;
   }
 
   /** Persist (and replace) the latest insight for a subject, stamped with the model. */
@@ -76,13 +84,14 @@ export class AiInsightsService {
     subjectId: number,
     kind: string,
     payload: Record<string, unknown>,
+    model?: string,
   ): Promise<void> {
     return this.repository.upsert(scope, {
       subjectType,
       subjectId,
       kind,
       payload,
-      model: this.client.model,
+      model: model ?? this.client.model,
     });
   }
 

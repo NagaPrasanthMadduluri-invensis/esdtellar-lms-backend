@@ -63,8 +63,8 @@ export class LearnerInsightsController {
   }
 
   /**
-   * On-demand regeneration. Capped tight because each call spends model tokens:
-   * five an hour per learner is plenty for a human pressing Refresh and stops a
+   * On-demand regeneration. Capped because each call spends model tokens:
+   * twenty an hour per learner is plenty for a human pressing Refresh and stops a
    * scripted flood from running up a bill.
    */
   @Post('insights/refresh')
@@ -72,7 +72,9 @@ export class LearnerInsightsController {
   @RateLimit({
     name: 'ai-learner-refresh',
     by: 'user',
-    limit: 5,
+    // 20 an hour (owner, 2026-12-01: heavy AI use is wanted; "Write a fresh
+    // report" on the AI Insights page also rewrites the coach).
+    limit: 20,
     windowSeconds: 3600,
     message: 'You have refreshed your insights a few times recently. Try again a little later.',
   })
@@ -102,7 +104,9 @@ export class LearnerInsightsController {
   @RateLimit({
     name: 'ai-learner-lens',
     by: 'user',
-    limit: 5,
+    // Three lenses now (course recommendations, skill plan, the full Learning
+    // report), and each "Write a fresh report" redoes all three: 20 an hour.
+    limit: 20,
     windowSeconds: 3600,
     message: 'You have generated AI insights a few times recently. Try again a little later.',
   })

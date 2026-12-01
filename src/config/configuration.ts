@@ -235,6 +235,8 @@ export interface AppConfig {
     enabled: boolean;
     apiKey: string;
     model: string;
+    /** The model for the deep Learning report (writer + editor passes). */
+    reportModel: string;
     baseUrl: string;
     timeoutMs: number;
     maxOutputTokens: number;
@@ -406,6 +408,11 @@ export default (): AppConfig => ({
     enabled: process.env.AI_ENABLED === 'true',
     apiKey: process.env.OPENROUTER_API_KEY ?? '',
     model: process.env.AI_MODEL ?? 'deepseek/deepseek-v4-pro',
+    // The learner's deep Learning report uses Google's flagship reasoning
+    // model (owner, 2026-12-01: "use the good reasoning and evaluator of
+    // Gemini"). ZDR-eligible on OpenRouter; check /api/v1/endpoints/zdr before
+    // changing it. Falls back to AI_MODEL when a call fails.
+    reportModel: process.env.AI_REPORT_MODEL ?? 'google/gemini-4-argon',
     baseUrl: (process.env.AI_BASE_URL ?? 'https://openrouter.ai/api/v1').replace(
       /\/+$/,
       '',

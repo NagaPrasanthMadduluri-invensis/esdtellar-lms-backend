@@ -189,3 +189,66 @@ describe('LearnerInsightsService job-role fit', () => {
     expect(out.recommendedCourses.map((r: any) => r.name)).toEqual(['Data Privacy Awareness']);
   });
 });
+
+describe('keepKnownCourseNotes (Learning report)', () => {
+  const { keepKnownCourseNotes } = require('./learner-insights.service');
+  it('keeps only notes whose course title was in what the model was sent', () => {
+    const sent = JSON.stringify({ inProgress: [{ name: 'Office Etiquette' }], overdue: [{ name: 'Data, "Basics"' }] });
+    const out = keepKnownCourseNotes({
+      courseNotes: [
+        { name: 'Office Etiquette', note: 'Finish module 2.' },
+        { name: 'Data, "Basics"', note: 'Quotes survive.' },
+        { name: 'Invented Mastery', note: 'Should be dropped.' },
+        null,
+        { note: 'no name' },
+      ],
+    }, sent);
+    expect(out.courseNotes.map((n: { name: string }) => n.name)).toEqual(['Office Etiquette', 'Data, "Basics"']);
+  });
+  it('copes with a missing list', () => {
+    expect(keepKnownCourseNotes({}, '{}')).toEqual({ courseNotes: [] });
+  });
+});
+
+describe('Learning report: Gemini writes and edits, DeepSeek is the fallback', () => {
+  const report = { headline: 'h', summary: 's', sections: [], strengths: [], growthAreas: [], plan: [], courseNotes: [], careerOutlook: 'c', nextMilestone: { title: '', detail: '' }, closing: 'x' };
+
+  it('asks the report model at high effort for the draft AND the edit, and stamps it', async () => {
+    const { svc, ai } = deps(true, {
+      ai: {
+        reportModel: 'google/gemini-4-argon',
+        generateForTenant: jest.fn().mockResolvedValue(report),
+      },
+    });
+    const out = await svc.generateLens(scope, 10, 'learning_report');
+    expect(out).toEqual(expect.objectContaining({ headline: 'h' }));
+    const calls = ai.generateForTenant.mock.calls.map((c: any[]) => c[1]);
+    expect(calls).toHaveLength(2);
+    for (const c of calls) {
+      expect(c).toEqual(expect.objectContaining({ model: 'google/gemini-4-argon', reasoningEffort: 'high', maxTokens: 12000 }));
+    }
+    expect(JSON.parse(calls[1].user)).toEqual(expect.objectContaining({ draft: expect.any(Object) }));
+    expect(ai.storeInsight).toHaveBeenCalledWith(scope, 'learner', 10, 'learning_report', expect.any(Object), 'google/gemini-4-argon');
+  });
+
+  it('falls back to the default model when the report model fails, and the edit follows it', async () => {
+    const gen = jest.fn()
+      .mockResolvedValueOnce(null)       // Gemini draft fails
+      .mockResolvedValueOnce(report)     // default-model draft
+      .mockResolvedValueOnce(report);    // default-model edit
+    const { svc, ai } = deps(true, { ai: { reportModel: 'google/gemini-4-argon', generateForTenant: gen } });
+    const out = await svc.generateLens(scope, 10, 'learning_report');
+    expect(out).toEqual(expect.objectContaining({ headline: 'h' }));
+    const calls = gen.mock.calls.map((c: any[]) => c[1]);
+    expect(calls[0].model).toBe('google/gemini-4-argon');
+    expect(calls[1].model).toBeUndefined();
+    expect(calls[2].model).toBeUndefined();
+    expect(ai.storeInsight).toHaveBeenCalledWith(scope, 'learner', 10, 'learning_report', expect.any(Object), undefined);
+  });
+
+  it('the quick lenses stay on the default model', async () => {
+    const { svc, ai } = deps(true, { ai: { reportModel: 'google/gemini-4-argon', generateForTenant: jest.fn().mockResolvedValue({ summary: 's', strengths: [], gaps: [], plan: [] }) } });
+    await svc.generateLens(scope, 10, 'skill_plan');
+    expect(ai.generateForTenant.mock.calls[0][1].model).toBeUndefined();
+  });
+});

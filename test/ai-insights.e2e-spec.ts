@@ -106,15 +106,41 @@ describe('ai insights', () => {
       const kinds = (await dbQuery("SELECT kind FROM ai_insights WHERE subject_type = 'learner' AND subject_id = $1", [p.id])).map((k) => k.kind);
       expect(new Set(kinds).size).toBeGreaterThanOrEqual(2);
 
+      // The full Learning report: its own kind, a larger output budget, no PII.
+      const before = fakeAi.requests().length;
+      // It runs in the BACKGROUND: the refresh answers at once with pending,
+      // and the page polls the read until it is done.
+      const rep = await me.post('/api/learner/ai/lens/learning_report/refresh').expect(200);
+      expect(rep.body).toEqual(expect.objectContaining({ enabled: true, pending: true, error: null }));
+      let done: { pending: boolean; insight: { payload: Record<string, unknown> } | null } = { pending: true, insight: null };
+      for (let i = 0; i < 50 && (done.pending || !done.insight); i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        done = (await me.get('/api/learner/ai/lens/learning_report').expect(200)).body;
+      }
+      expect(done.pending).toBe(false);
+      expect(done.insight?.payload).toEqual(expect.objectContaining({ headline: expect.any(String), plan: expect.any(Array) }));
+      // Two passes of the same model, write then edit, each with the large budget.
+      const sentReport = sentSince(before);
+      assertNoPii(sentReport);
+      const reportCalls = sentReport.filter((r) => r.body.max_tokens === 12000);
+      expect(reportCalls).toHaveLength(2);
+      // Written and edited by Gemini's flagship reasoning model, at high effort.
+      for (const c of reportCalls) {
+        expect(c.body.model).toBe('google/gemini-4-argon');
+        expect(c.body.reasoning).toEqual({ effort: 'high' });
+      }
+      expect(JSON.stringify(reportCalls[1].body.messages)).toContain('draft');
+      expect(await dbQuery("SELECT 1 FROM ai_insights WHERE subject_type = 'learner' AND subject_id = $1 AND kind = 'learning_report'", [p.id])).toHaveLength(1);
+
       await me.get('/api/learner/ai/lens/horoscope').expect(400);
       await me.post('/api/learner/ai/lens/horoscope/refresh').expect(400);
     });
 
-    it('limits a learner to 5 refreshes an hour (429 with Retry-After)', async () => {
+    it('limits a learner to 20 refreshes an hour (429 with Retry-After)', async () => {
       const q = await signIn(app, await newPerson(adminA, fx.A));
-      for (let i = 0; i < 5; i++) await q.post('/api/learner/ai/insights/refresh').expect(200);
-      const sixth = await q.post('/api/learner/ai/insights/refresh').expect(429);
-      expect(sixth.headers['retry-after']).toBeDefined();
+      for (let i = 0; i < 20; i++) await q.post('/api/learner/ai/insights/refresh').expect(200);
+      const over = await q.post('/api/learner/ai/insights/refresh').expect(429);
+      expect(over.headers['retry-after']).toBeDefined();
       // The lens budget is separate.
       await q.post('/api/learner/ai/lens/skill_plan/refresh').expect(200);
     });
