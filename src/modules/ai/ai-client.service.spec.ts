@@ -1,4 +1,4 @@
-import { AiClientService } from './ai-client.service';
+import { AI_PROVIDER_POLICY, AiClientService } from './ai-client.service';
 import { AiInsightsService } from './ai-insights.service';
 
 const enabledAi = {
@@ -52,6 +52,18 @@ describe('AiClientService', () => {
     const body = JSON.parse(init.body);
     expect(body.model).toBe('deepseek/deepseek-v4-pro');
     expect(body.messages).toHaveLength(2);
+  });
+
+  it('always requires zero-retention hosts that do not collect data (the AI Terms promise)', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch' as never).mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: '{}' } }] }),
+    } as never);
+    const svc = new AiClientService(makeConfig(enabledAi));
+    await svc.complete({ system: 's', user: 'u', jsonSchema: { name: 'x', schema: { type: 'object' } } });
+    const body = JSON.parse(((fetchSpy.mock.calls[0] as unknown) as [string, any])[1].body);
+    expect(body.provider).toEqual({ zdr: true, data_collection: 'deny', require_parameters: true });
+    expect(Object.isFrozen(AI_PROVIDER_POLICY)).toBe(true);
   });
 
   it('returns null on a non-ok response (never throws)', async () => {

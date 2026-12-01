@@ -20,6 +20,18 @@ export interface OutgoingMail {
    * simple `{Subject, Body}`: the simple form has nowhere to put them.
    */
   headers?: Record<string, string>;
+  /**
+   * Files sent with the message. Today only the session booking's calendar
+   * file (.ics, a few KB of text), frozen on the outbox row at enqueue.
+   */
+  attachments?: MailAttachment[];
+}
+
+/** A small text attachment. `content` is the file's text, sent as UTF-8. */
+export interface MailAttachment {
+  filename: string;
+  contentType: string;
+  content: string;
 }
 
 export interface SendResult {

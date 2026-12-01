@@ -8,6 +8,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { createTestApp } from './app';
 import { anon, dbQuery, fixtures, newPerson, signIn, type Agent, type Person } from './helpers';
 import { assignCourse, completeCourse, makeCourse, makeSession, notificationsOf, settle } from './support/3';
+import { limitedAdmin } from './support/4';
 
 describe('certificates', () => {
   let app: NestExpressApplication;
@@ -76,6 +77,19 @@ describe('certificates', () => {
     const b = await adminB.get('/api/admin/certificates').expect(200);
     expect(b.body.certificates.map((c: { id: number }) => c.id)).not.toContain(cert.id);
     await learnerA.get('/api/admin/certificates').expect(403);
+  });
+
+  it("the admin previews any certificate in the org as the learner's document; another org 404, no view_certificates 403", async () => {
+    const { p, cert, course } = await completed();
+    const doc = await adminA.get(`/api/admin/certificates/${cert.id}`).expect(200);
+    expect(doc.body.certificate).toEqual(expect.objectContaining({ id: cert.id, certificateCode: cert.certificate_code, courseName: course.name, kind: 'course', isRevoked: false }));
+    expect(doc.body.certificate.learnerName).toContain(p.firstName);
+    expect(doc.body.certificate.qrDataUrl).toMatch(/^data:image\/png;base64,/);
+    await adminB.get(`/api/admin/certificates/${cert.id}`).expect(404);
+    await learnerA.get(`/api/admin/certificates/${cert.id}`).expect(403);
+    const { agent: noView } = await limitedAdmin(app, adminA, fx.A, ['manage_courses']);
+    await noView.get(`/api/admin/certificates/${cert.id}`).expect(403);
+    await adminA.get('/api/admin/certificates/999999999').expect(404);
   });
 
   it('public verify shows the holder but no email, and an unknown code gets an answer, not an error', async () => {

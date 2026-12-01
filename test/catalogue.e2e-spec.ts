@@ -79,6 +79,14 @@ describe('catalogue', () => {
     expect((await notificationsOf(fx.A.admin.id, 'self_enrolment')).length).toBeGreaterThan(0);
     // The admin notice is bell-only: no email row.
     expect(await dbQuery("SELECT 1 FROM email_outbox WHERE type = 'self_enrolment'")).toHaveLength(0);
+    // The learner's own receipt goes by email too, and L&D keep a lasting
+    // record in the Activity log, named after the learner (2026-12-01).
+    expect(await dbQuery("SELECT 1 FROM email_outbox WHERE type = 'course_self_enrolled' AND user_id = $1", [p.id])).toHaveLength(1);
+    const [act] = await dbQuery(
+      "SELECT title, actor_user_id FROM activity_log WHERE type = 'self_enrolled' AND subject_type = 'course' AND subject_id = $1",
+      [course.id],
+    );
+    expect(act).toEqual({ title: expect.stringContaining('Self-enrolled in'), actor_user_id: p.id });
 
     const again = await me.post(`/api/learner/catalogue/courses/${course.id}/enrol`).expect(200);
     expect(again.body.already).toBe(true);

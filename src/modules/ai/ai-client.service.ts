@@ -34,6 +34,30 @@ export interface AiCompletionParams {
  * reasoning that put SESv2 and the Gmail API over `fetch` rather than a client
  * library.
  */
+/**
+ * OpenRouter routing policy sent with EVERY request. Not configurable on
+ * purpose: the AI Terms and the DPA promise customers that no model host
+ * stores prompts or trains on them, and an environment variable that could
+ * quietly turn that off would make the contract untrue.
+ *
+ *  - `zdr: true`              only Zero Data Retention endpoints may serve it;
+ *  - `data_collection: deny`  never a host that stores or trains on prompts;
+ *  - `require_parameters`     only hosts that honour every request parameter,
+ *                             so structured JSON output is never silently
+ *                             dropped by a host that ignores `response_format`.
+ *
+ * If no eligible host serves the configured model, OpenRouter answers with an
+ * error and the client returns null (AI degrades, data never leaves to an
+ * ineligible host). Check eligibility with GET /api/v1/endpoints/zdr before
+ * changing AI_MODEL. See BACKEND_STRUCTURE.md §10.58 and the contract pack's
+ * AI Terms (08).
+ */
+export const AI_PROVIDER_POLICY = Object.freeze({
+  zdr: true,
+  data_collection: 'deny' as const,
+  require_parameters: true,
+});
+
 @Injectable()
 export class AiClientService {
   private readonly logger = new Logger('AiClient');
@@ -78,6 +102,7 @@ export class AiClientService {
         ],
         max_tokens: params.maxTokens ?? cfg.maxOutputTokens,
         temperature: 0.4,
+        provider: AI_PROVIDER_POLICY,
       };
       if (params.jsonSchema) {
         body.response_format = {

@@ -92,7 +92,7 @@ export const NOTIFICATION_TYPES = {
     audience: ['learner'],
     email: 'transactional',
     cta: 'View the learning path',
-    aspiration: 'A path is a sequence somebody chose — each step unlocks the next.',
+    aspiration: 'A path is a sequence somebody chose. Each step unlocks the next.',
   },
   course_completed: {
     label: 'Course completed',
@@ -174,7 +174,7 @@ export const NOTIFICATION_TYPES = {
     audience: ['learner'],
     email: 'transactional',
     cta: 'Start learning',
-    aspiration: 'It is in My Courses now — your progress and hours count from here.',
+    aspiration: 'It is in My Courses now. Your progress and hours count from here.',
   },
 
   /* ── Recognition ── */
@@ -194,7 +194,7 @@ export const NOTIFICATION_TYPES = {
     audience: ['learner'],
     email: 'transactional',
     cta: 'View my certificate',
-    aspiration: 'Yours to download, keep and share — it does not expire.',
+    aspiration: 'Yours to download, keep and share. It does not expire.',
   },
   leaderboard_rank: {
     label: 'Leaderboard movement',
@@ -234,7 +234,7 @@ export const NOTIFICATION_TYPES = {
     audience: ['learner'],
     email: 'transactional',
     cta: 'See my sessions',
-    aspiration: 'Your trainer marks attendance — that is what credits the training.',
+    aspiration: 'Your trainer marks attendance. That is what credits the training.',
   },
   session_cancelled: {
     label: 'Session cancelled',
@@ -275,6 +275,16 @@ export const NOTIFICATION_TYPES = {
   /* The one notification in this catalogue that must carry NO actor. Every
      other type names who caused it; naming the author here would undo the
      anonymity the feedback form promises the learner (0032). */
+  // A completed session asks each attendee who has not rated it, once
+  // (2026-11-27). Transactional: it is addressed to the person who attended.
+  session_feedback_requested: {
+    label: 'Rate a session you attended',
+    group: 'sessions',
+    icon: 'MessageSquare',
+    audience: ['learner'],
+    email: 'transactional',
+    cta: 'Give feedback',
+  },
   session_feedback_received: {
     label: 'New session feedback',
     group: 'sessions',
@@ -419,7 +429,7 @@ export const NOTIFICATION_TYPES = {
     audience: ['learner', 'trainer', 'admin'],
     email: 'transactional',
     cta: 'View my request',
-    aspiration: 'Your privacy matters to us — your request is with your administrator now.',
+    aspiration: 'Your privacy matters to us. Your request is with your administrator now.',
   },
 
   /* ── Commercial, both directions ── */

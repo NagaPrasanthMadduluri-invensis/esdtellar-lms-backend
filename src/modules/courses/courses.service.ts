@@ -591,6 +591,15 @@ export class CoursesService {
 
     // Both channels are best-effort (§8.4) and must not fail the enrolment.
     void this.notifySelfEnrolCourse(scope, course, user);
+    // A lasting record for L&D beside the bell notice (2026-12-01).
+    void this.activity.record(scope, {
+      type: 'self_enrolled',
+      title: `Self-enrolled in "${course.name}"`,
+      detail: 'From the Course Catalogue',
+      actor: user,
+      subjectType: 'course',
+      subjectId: courseId,
+    });
 
     return { enrolled: true, already: false, course_id: courseId };
   }
@@ -625,8 +634,8 @@ export class CoursesService {
     facts.push({
       label: 'Assessment',
       value: f.assessmentCount > 0
-        ? `Yes — ${f.assessmentCount} to pass before the course counts as complete`
-        : 'None — finishing the lessons completes this course',
+        ? `Yes, ${f.assessmentCount} to pass before the course counts as complete`
+        : 'None. Finishing the lessons completes this course',
     });
 
     void this.notifications.notify({
@@ -721,8 +730,8 @@ export class CoursesService {
     facts.push({
       label: 'Assessment',
       value: f.assessmentCount > 0
-        ? `Yes — ${f.assessmentCount} to pass before the course counts as complete`
-        : 'None — finishing the lessons completes this course',
+        ? `Yes, ${f.assessmentCount} to pass before the course counts as complete`
+        : 'None. Finishing the lessons completes this course',
     });
     if (f.journeyTitles) {
       facts.push({ label: 'Part of a learning path', value: f.journeyTitles });
@@ -1425,8 +1434,8 @@ export class CoursesService {
       value: f.assessmentCount > 0
         // Said plainly because it changes how somebody plans their time,
         // and because passing it is what the certificate depends on.
-        ? `Yes — ${f.assessmentCount} to pass before the course counts as complete`
-        : 'None — finishing the lessons completes this course',
+        ? `Yes, ${f.assessmentCount} to pass before the course counts as complete`
+        : 'None. Finishing the lessons completes this course',
     });
     if (f.journeyTitles) {
       facts.push({ label: 'Part of a learning path', value: f.journeyTitles });

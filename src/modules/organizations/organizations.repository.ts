@@ -65,6 +65,15 @@ export class OrganizationsRepository {
     return rows[0] ?? { enabled: 1, nameDisplay: 'initial' };
   }
 
+  /** The organisation's default language (0077). */
+  async getDefaultLocale(id: number): Promise<string> {
+    const rows = await this.db
+      .select({ v: organizations.defaultLocale })
+      .from(organizations)
+      .where(eq(organizations.id, id));
+    return rows[0]?.v ?? 'en';
+  }
+
   async getCommunityEnabled(id: number): Promise<number> {
     const rows = await this.db
       .select({ v: organizations.communityEnabled })
@@ -289,9 +298,11 @@ export class OrganizationsRepository {
       communityEnabled?: number;
       leaderboardEnabled?: number;
       leaderboardNameDisplay?: string;
+      defaultLocale?: string;
     },
   ): Promise<OrganizationRow | null> {
     const values: Record<string, unknown> = {};
+    if (input.defaultLocale !== undefined) values.defaultLocale = input.defaultLocale;
     if (input.name !== undefined) values.name = input.name;
     if (input.slug !== undefined) values.slug = input.slug;
     if (input.communityEnabled !== undefined)

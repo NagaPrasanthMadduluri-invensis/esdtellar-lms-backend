@@ -333,4 +333,111 @@ export class FeedbackRepository {
     `);
     return Number(rows[0]?.total ?? 0);
   }
+
+  /* ── Admin side (the Surveys & feedback page, 2026-11-27) ──────────────
+     An admin reads names: the anonymity promise is to the TRAINER, and the
+     admin is the one person who sees who said what (CONTEXT.md §9, the same
+     rule as course feedback). These methods are never called for a trainer. */
+
+  /**
+   * Who to ask for feedback on a completed session: everyone it credited
+   * (present, late or partial) who has not rated it and has not been asked
+   * before. "Asked before" is a `session_feedback_requested` notification for
+   * this session, so a later attendance correction or a re-completion never
+   * asks the same person twice.
+   */
+  async feedbackRequestCandidates(scope: OrgScope, sessionId: number) {
+    const rows = await this.db.all<{ user_id: number }>(sql`
+      SELECT sa.user_id
+        FROM session_attendance sa
+        JOIN sessions s ON s.id = sa.session_id
+       WHERE sa.session_id = ${sessionId}
+         AND ${orgScope('sa', scope)}
+         AND ${orgScope('s', scope)}
+         AND s.status = 'completed'
+         AND sa.status IN ${ELIGIBLE_ATTENDANCE}
+         AND NOT EXISTS (
+           SELECT 1 FROM session_feedback f
+            WHERE f.session_id = sa.session_id AND f.user_id = sa.user_id)
+         AND NOT EXISTS (
+           SELECT 1 FROM notifications n
+            WHERE n.user_id = sa.user_id
+              AND n.type = 'session_feedback_requested'
+              AND n.subject_type = 'session'
+              AND n.subject_id = sa.session_id)
+    `);
+    return rows.map((r) => Number(r.user_id));
+  }
+
+  /** The session facts the request email carries. */
+  async sessionFacts(scope: OrgScope, sessionId: number) {
+    const rows = await this.db.all<{ title: string; trainer: string | null; dates: string | null; date: string | null }>(sql`
+      SELECT s.title, s.trainer, s.date,
+             (SELECT string_agg(sd.date, ',' ORDER BY sd.date)
+                FROM session_dates sd WHERE sd.session_id = s.id) AS dates
+        FROM sessions s
+       WHERE s.id = ${sessionId} AND ${orgScope('s', scope)}
+    `);
+    return rows[0] ?? null;
+  }
+
+  /** Every session response in this organization, newest first, named. */
+  async listForAdmin(scope: OrgScope, filters: { sessionId?: number; limit: number; offset: number }) {
+    const bySession = filters.sessionId ? sql`AND f.session_id = ${filters.sessionId}` : sql``;
+    return this.db.all<{
+      id: number;
+      session_id: number;
+      session_title: string;
+      session_date: string | null;
+      trainer: string | null;
+      user_id: number;
+      learner_name: string;
+      learner_email: string;
+      department: string | null;
+      rating_content: number;
+      rating_trainer: number;
+      rating_delivery: number;
+      comment: string | null;
+      created_at: string;
+    }>(sql`
+      SELECT f.id, f.session_id, s.title AS session_title, s.date AS session_date,
+             s.trainer, u.id AS user_id,
+             TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')) AS learner_name,
+             u.email AS learner_email, u.department,
+             f.rating_content, f.rating_trainer, f.rating_delivery, f.comment, f.created_at
+        FROM session_feedback f
+        JOIN sessions s ON s.id = f.session_id
+        JOIN users u ON u.id = f.user_id
+       WHERE ${orgScope('f', scope)} AND ${orgScope('s', scope)} ${bySession}
+       ORDER BY f.created_at DESC, f.id DESC
+       LIMIT ${filters.limit} OFFSET ${filters.offset}
+    `);
+  }
+
+  /** The count and averages over the same filter as `listForAdmin`. */
+  async summaryForAdmin(scope: OrgScope, filters: { sessionId?: number }) {
+    const bySession = filters.sessionId ? sql`AND f.session_id = ${filters.sessionId}` : sql``;
+    const rows = await this.db.all<{ total: number; content: string | null; trainer: string | null; delivery: string | null }>(sql`
+      SELECT COUNT(*)::int AS total,
+             ROUND(AVG(f.rating_content)::numeric, 1) AS content,
+             ROUND(AVG(f.rating_trainer)::numeric, 1) AS trainer,
+             ROUND(AVG(f.rating_delivery)::numeric, 1) AS delivery
+        FROM session_feedback f
+        JOIN sessions s ON s.id = f.session_id
+       WHERE ${orgScope('f', scope)} AND ${orgScope('s', scope)} ${bySession}
+    `);
+    return rows[0];
+  }
+
+  /** Sessions that have any feedback, for the page's session filter. */
+  async sessionsWithFeedback(scope: OrgScope) {
+    return this.db.all<{ id: number; title: string; date: string | null; responses: number }>(sql`
+      SELECT s.id, s.title, s.date, COUNT(f.id)::int AS responses
+        FROM session_feedback f
+        JOIN sessions s ON s.id = f.session_id
+       WHERE ${orgScope('f', scope)} AND ${orgScope('s', scope)}
+       GROUP BY s.id, s.title, s.date
+       ORDER BY s.date DESC NULLS LAST, s.id DESC
+    `);
+  }
 }

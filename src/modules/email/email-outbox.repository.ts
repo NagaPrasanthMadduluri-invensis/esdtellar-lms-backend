@@ -40,6 +40,8 @@ export interface NewOutboxRow {
   orgName: string | null;
   orgLogoUrl: string | null;
   facts: string | null;
+  /** JSON array of MailAttachment, or null (0078). */
+  attachments?: string | null;
   subjectName: string | null;
   subject: string;
   body: string | null;
@@ -60,6 +62,8 @@ export interface OutboxRow {
   orgName: string | null;
   orgLogoUrl: string | null;
   facts: string | null;
+  /** jsonb, so it arrives parsed; read defensively by the renderer. */
+  attachments?: unknown;
   subjectName: string | null;
   subject: string;
   body: string | null;
@@ -79,6 +83,7 @@ interface RawOutboxRow {
   org_name: string | null;
   org_logo_url: string | null;
   facts: string | null;
+  attachments: unknown;
   subject_name: string | null;
   subject: string;
   body: string | null;
@@ -143,15 +148,15 @@ export class EmailOutboxRepository {
       (r) => sql`(${r.organizationId}, ${r.userId}, ${r.notificationId},
                   ${r.type}, ${r.policy}, ${r.toEmail}, ${r.toName},
                   ${r.orgName}, ${r.orgLogoUrl}, ${r.subject}, ${r.body},
-                  ${r.link}, ${r.actorName}, ${r.facts}, ${r.subjectName},
-                  ${r.dedupeKey})`,
+                  ${r.link}, ${r.actorName}, ${r.facts}, ${r.attachments ?? null},
+                  ${r.subjectName}, ${r.dedupeKey})`,
     );
 
     const inserted = await this.db.all<{ id: string }>(sql`
       INSERT INTO email_outbox
         (organization_id, user_id, notification_id, type, policy,
          to_email, to_name, org_name, org_logo_url, subject, body, link,
-         actor_name, facts, subject_name, dedupe_key)
+         actor_name, facts, attachments, subject_name, dedupe_key)
       VALUES ${sql.join(values, sql`, `)}
       ON CONFLICT (dedupe_key) DO NOTHING
       RETURNING id
@@ -172,14 +177,14 @@ export class EmailOutboxRepository {
       (r) => sql`(${r.organizationId}, ${r.userId}, ${r.notificationId},
                   ${r.type}, ${r.policy}, ${r.toEmail}, ${r.toName},
                   ${r.orgName}, ${r.orgLogoUrl}, ${r.subject}, ${r.body},
-                  ${r.link}, ${r.actorName}, ${r.facts}, ${r.subjectName},
-                  ${r.dedupeKey}, 'suppressed', ${reason})`,
+                  ${r.link}, ${r.actorName}, ${r.facts}, ${r.attachments ?? null},
+                  ${r.subjectName}, ${r.dedupeKey}, 'suppressed', ${reason})`,
     );
     const inserted = await this.db.all<{ id: string }>(sql`
       INSERT INTO email_outbox
         (organization_id, user_id, notification_id, type, policy,
          to_email, to_name, org_name, org_logo_url, subject, body, link,
-         actor_name, facts, subject_name, dedupe_key, status, last_error)
+         actor_name, facts, attachments, subject_name, dedupe_key, status, last_error)
       VALUES ${sql.join(values, sql`, `)}
       ON CONFLICT (dedupe_key) DO NOTHING
       RETURNING id
@@ -230,7 +235,7 @@ export class EmailOutboxRepository {
        )
       RETURNING id, organization_id, user_id, type, policy, to_email, to_name,
                 org_name, org_logo_url, subject, body, link, actor_name,
-                facts, subject_name, attempts
+                facts, attachments, subject_name, attempts
     `);
     return rows.map((r) => ({
       id: Number(r.id),
@@ -243,6 +248,7 @@ export class EmailOutboxRepository {
       orgName: r.org_name,
       orgLogoUrl: r.org_logo_url,
       facts: r.facts,
+      attachments: r.attachments,
       subjectName: r.subject_name,
       subject: r.subject,
       body: r.body,

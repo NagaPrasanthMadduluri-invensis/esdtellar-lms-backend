@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { and, eq, sql } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
-import { users } from '@/database/schema';
+import { organizations, users } from '@/database/schema';
 
 /**
  * All `users` reads needed by authentication.
@@ -160,8 +160,12 @@ export class AuthRepository {
         avatarUrl: users.avatarUrl,
         consentVersion: users.consentVersion,
         consentedAt: users.consentedAt,
+        // Language (0077): the person's own choice and their org's default.
+        locale: users.locale,
+        orgDefaultLocale: organizations.defaultLocale,
       })
       .from(users)
+      .innerJoin(organizations, eq(organizations.id, users.organizationId))
       .where(and(eq(users.email, email), eq(users.isActive, 1)))
       .limit(1);
 
@@ -217,8 +221,11 @@ export class AuthRepository {
         avatarUrl: users.avatarUrl,
         consentVersion: users.consentVersion,
         consentedAt: users.consentedAt,
+        locale: users.locale,
+        orgDefaultLocale: organizations.defaultLocale,
       })
       .from(users)
+      .innerJoin(organizations, eq(organizations.id, users.organizationId))
       .where(and(eq(users.id, id), eq(users.isActive, 1)))
       .limit(1);
 
@@ -262,6 +269,8 @@ export class AuthRepository {
       phone: string | null;
       avatar_url: string | null;
       leaderboard_hidden: number;
+      locale: string | null;
+      org_default_locale: string;
       is_active: number;
       organization_id: number;
       organization_name: string;
@@ -272,6 +281,7 @@ export class AuthRepository {
              r.label AS role_label,
              u.department, u.employee_id, u.job_role, u.job_level,
              u.location, u.phone, u.avatar_url, u.leaderboard_hidden, u.is_active,
+             u.locale, o.default_locale AS org_default_locale,
              u.organization_id, o.name AS organization_name,
              u.created_at,
              -- The same GREATEST(completion, attempt) the user directory
@@ -312,9 +322,11 @@ export class AuthRepository {
       location?: string | null;
       avatarUrl?: string | null;
       leaderboardHidden?: number;
+      locale?: string | null;
     },
   ) {
     const values: Record<string, unknown> = {};
+    if (input.locale !== undefined) values.locale = input.locale;
     if (input.leaderboardHidden !== undefined) values.leaderboardHidden = input.leaderboardHidden;
     if (input.firstName !== undefined) values.firstName = input.firstName;
     if (input.lastName !== undefined) values.lastName = input.lastName;

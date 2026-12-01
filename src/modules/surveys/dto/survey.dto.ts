@@ -129,3 +129,24 @@ export class ListResponsesQueryDto {
   @Min(0)
   offset?: number;
 }
+
+/** GET admin/surveys/session-responses (2026-11-27). */
+export class ListSessionResponsesQueryDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  session_id?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  limit?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  offset?: number;
+}

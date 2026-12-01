@@ -569,21 +569,21 @@ export async function seedExtraContent(db, orgId) {
       ["Identifying Project Stakeholders", "Tools to find and analyse everyone with a stake in your project.", 18, 1],
       ["Stakeholder Communication Planning", "How to plan what, when and how to communicate.", 20, 2],
       ["Managing Stakeholder Expectations", "Techniques to align expectations and resolve conflicts.", 17, 3],
-    ]) await db.execute({ sql: "INSERT INTO lessons (module_id, title, description, content_type, duration_minutes, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5,$6,$7)", args: [m4, t, d, "video", min, ord, contentOrgId] });
+    ]) await db.execute({ sql: "INSERT INTO lessons (module_id, course_id, title, description, content_type, duration_minutes, sort_order, organization_id) SELECT $1, (SELECT course_id FROM course_modules WHERE id = $1), $2,$3,$4,$5,$6,$7", args: [m4, t, d, "video", min, ord, contentOrgId] });
 
     const m5 = (await db.execute({ sql: "INSERT INTO course_modules (course_id, title, description, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5) RETURNING id", args: [c1, "Budget & Resource Management", "Estimating costs and managing project resources", 5, contentOrgId] })).rows[0].id;
     for (const [t, d, min, ord] of [
       ["Project Cost Estimation Techniques", "Analogous, parametric and bottom-up estimating methods.", 22, 1],
       ["Resource Planning & Allocation", "Matching people and materials to project tasks.", 20, 2],
       ["Earned Value Management (EVM)", "Track cost and schedule performance with EVM metrics.", 18, 3],
-    ]) await db.execute({ sql: "INSERT INTO lessons (module_id, title, description, content_type, duration_minutes, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5,$6,$7)", args: [m5, t, d, "video", min, ord, contentOrgId] });
+    ]) await db.execute({ sql: "INSERT INTO lessons (module_id, course_id, title, description, content_type, duration_minutes, sort_order, organization_id) SELECT $1, (SELECT course_id FROM course_modules WHERE id = $1), $2,$3,$4,$5,$6,$7", args: [m5, t, d, "video", min, ord, contentOrgId] });
 
     const m6 = (await db.execute({ sql: "INSERT INTO course_modules (course_id, title, description, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5) RETURNING id", args: [c1, "Monitoring, Change & Closure", "Keeping projects on track and closing them properly", 6, contentOrgId] })).rows[0].id;
     for (const [t, d, min, ord] of [
       ["Project Performance Metrics & KPIs", "Key indicators to monitor project health.", 16, 1],
       ["Change Management in Projects", "How to handle scope changes without derailing delivery.", 18, 2],
       ["Project Closure & Lessons Learned", "Formal closure steps and capturing what worked.", 15, 3],
-    ]) await db.execute({ sql: "INSERT INTO lessons (module_id, title, description, content_type, duration_minutes, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5,$6,$7)", args: [m6, t, d, "video", min, ord, contentOrgId] });
+    ]) await db.execute({ sql: "INSERT INTO lessons (module_id, course_id, title, description, content_type, duration_minutes, sort_order, organization_id) SELECT $1, (SELECT course_id FROM course_modules WHERE id = $1), $2,$3,$4,$5,$6,$7", args: [m6, t, d, "video", min, ord, contentOrgId] });
   }
 
   // ── Add modules/lessons to Course 2 ──
@@ -594,14 +594,14 @@ export async function seedExtraContent(db, orgId) {
       ["Kanban Principles & Visualisation", "WIP limits, pull systems and flow metrics.", 16, 1],
       ["Lean Methodology Basics", "Value stream mapping and the seven types of waste.", 18, 2],
       ["Building & Running a Kanban Board", "Practical walkthrough of setting up and using Kanban.", 15, 3],
-    ]) await db.execute({ sql: "INSERT INTO lessons (module_id, title, description, content_type, duration_minutes, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5,$6,$7)", args: [m3, t, d, "video", min, ord, contentOrgId] });
+    ]) await db.execute({ sql: "INSERT INTO lessons (module_id, course_id, title, description, content_type, duration_minutes, sort_order, organization_id) SELECT $1, (SELECT course_id FROM course_modules WHERE id = $1), $2,$3,$4,$5,$6,$7", args: [m3, t, d, "video", min, ord, contentOrgId] });
 
     const m4 = (await db.execute({ sql: "INSERT INTO course_modules (course_id, title, description, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5) RETURNING id", args: [c2, "Scaling Agile", "Frameworks for scaling Agile across large organisations", 4, contentOrgId] })).rows[0].id;
     for (const [t, d, min, ord] of [
       ["SAFe Framework Introduction", "Scaled Agile Framework: trains, PI planning and ARTs.", 20, 1],
       ["Large-Scale Scrum (LeSS) Basics", "Applying Scrum principles to multi-team programmes.", 18, 2],
       ["Agile Release Trains & PI Planning", "Synchronising multiple teams around a shared programme increment.", 16, 3],
-    ]) await db.execute({ sql: "INSERT INTO lessons (module_id, title, description, content_type, duration_minutes, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5,$6,$7)", args: [m4, t, d, "video", min, ord, contentOrgId] });
+    ]) await db.execute({ sql: "INSERT INTO lessons (module_id, course_id, title, description, content_type, duration_minutes, sort_order, organization_id) SELECT $1, (SELECT course_id FROM course_modules WHERE id = $1), $2,$3,$4,$5,$6,$7", args: [m4, t, d, "video", min, ord, contentOrgId] });
   }
 
   // ── Add modules/lessons to Course 3 ──
@@ -612,14 +612,14 @@ export async function seedExtraContent(db, orgId) {
       ["Credit Risk Modelling with AI", "How machine learning improves credit-scoring accuracy.", 18, 1],
       ["AI-Powered Fraud Detection", "Real-time anomaly detection and adaptive fraud prevention.", 20, 2],
       ["Regulatory Compliance & Explainable AI", "Meeting GDPR, Basel III and explainability requirements.", 15, 3],
-    ]) await db.execute({ sql: "INSERT INTO lessons (module_id, title, description, content_type, duration_minutes, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5,$6,$7)", args: [m2, t, d, "video", min, ord, contentOrgId] });
+    ]) await db.execute({ sql: "INSERT INTO lessons (module_id, course_id, title, description, content_type, duration_minutes, sort_order, organization_id) SELECT $1, (SELECT course_id FROM course_modules WHERE id = $1), $2,$3,$4,$5,$6,$7", args: [m2, t, d, "video", min, ord, contentOrgId] });
 
     const m3 = (await db.execute({ sql: "INSERT INTO course_modules (course_id, title, description, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5) RETURNING id", args: [c3, "Future of AI in Finance", "Emerging AI use-cases transforming financial services", 3, contentOrgId] })).rows[0].id;
     for (const [t, d, min, ord] of [
       ["Conversational AI & Banking Chatbots", "Virtual assistants, NLP and omnichannel service delivery.", 16, 1],
       ["Robo-Advisory & Wealth Management AI", "Algorithm-driven portfolio management and client onboarding.", 17, 2],
       ["AI Ethics & Responsible Innovation in Finance", "Bias, fairness, accountability and governance in financial AI.", 14, 3],
-    ]) await db.execute({ sql: "INSERT INTO lessons (module_id, title, description, content_type, duration_minutes, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5,$6,$7)", args: [m3, t, d, "video", min, ord, contentOrgId] });
+    ]) await db.execute({ sql: "INSERT INTO lessons (module_id, course_id, title, description, content_type, duration_minutes, sort_order, organization_id) SELECT $1, (SELECT course_id FROM course_modules WHERE id = $1), $2,$3,$4,$5,$6,$7", args: [m3, t, d, "video", min, ord, contentOrgId] });
   }
 
   // ── Course 4: Leadership & Communication ──
@@ -631,28 +631,28 @@ export async function seedExtraContent(db, orgId) {
     ["What Makes a Great Leader?", "Traits, mindsets and behaviours that define effective leaders.", 20, 1],
     ["Leadership Styles & When to Use Them", "Situational, transformational and servant leadership models.", 18, 2],
     ["Building Trust & Credibility", "How leaders build psychological safety and long-term trust.", 17, 3],
-  ]) await db.execute({ sql: "INSERT INTO lessons (module_id, title, description, content_type, duration_minutes, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5,$6,$7)", args: [lc1, t, d, "video", min, ord, contentOrgId] });
+  ]) await db.execute({ sql: "INSERT INTO lessons (module_id, course_id, title, description, content_type, duration_minutes, sort_order, organization_id) SELECT $1, (SELECT course_id FROM course_modules WHERE id = $1), $2,$3,$4,$5,$6,$7", args: [lc1, t, d, "video", min, ord, contentOrgId] });
 
   const lc2 = (await db.execute({ sql: "INSERT INTO course_modules (course_id, title, description, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5) RETURNING id", args: [c4, "Effective Communication", "Communication frameworks for leaders", 2, contentOrgId] })).rows[0].id;
   for (const [t, d, min, ord] of [
     ["Communication Models & Frameworks", "Shannon-Weaver, assertive vs passive vs aggressive styles.", 16, 1],
     ["Active Listening Skills", "Techniques to listen with intent and demonstrate understanding.", 18, 2],
     ["Giving & Receiving Feedback", "SBI model, radical candour and growth-focused feedback cultures.", 20, 3],
-  ]) await db.execute({ sql: "INSERT INTO lessons (module_id, title, description, content_type, duration_minutes, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5,$6,$7)", args: [lc2, t, d, "video", min, ord, contentOrgId] });
+  ]) await db.execute({ sql: "INSERT INTO lessons (module_id, course_id, title, description, content_type, duration_minutes, sort_order, organization_id) SELECT $1, (SELECT course_id FROM course_modules WHERE id = $1), $2,$3,$4,$5,$6,$7", args: [lc2, t, d, "video", min, ord, contentOrgId] });
 
   const lc3 = (await db.execute({ sql: "INSERT INTO course_modules (course_id, title, description, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5) RETURNING id", args: [c4, "Team Dynamics & Conflict", "Building high-performing teams and navigating conflict", 3, contentOrgId] })).rows[0].id;
   for (const [t, d, min, ord] of [
     ["High-Performance Teams", "Tuckman's stages, team charters and psychological safety.", 17, 1],
     ["Managing Conflict at Work", "Thomas-Kilmann model and mediation techniques.", 19, 2],
     ["Motivation & Employee Engagement", "Maslow, Herzberg and intrinsic motivation in the workplace.", 18, 3],
-  ]) await db.execute({ sql: "INSERT INTO lessons (module_id, title, description, content_type, duration_minutes, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5,$6,$7)", args: [lc3, t, d, "video", min, ord, contentOrgId] });
+  ]) await db.execute({ sql: "INSERT INTO lessons (module_id, course_id, title, description, content_type, duration_minutes, sort_order, organization_id) SELECT $1, (SELECT course_id FROM course_modules WHERE id = $1), $2,$3,$4,$5,$6,$7", args: [lc3, t, d, "video", min, ord, contentOrgId] });
 
   const lc4 = (await db.execute({ sql: "INSERT INTO course_modules (course_id, title, description, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5) RETURNING id", args: [c4, "Emotional Intelligence", "Self-awareness, empathy and resilience for leaders", 4, contentOrgId] })).rows[0].id;
   for (const [t, d, min, ord] of [
     ["Understanding Emotional Intelligence (EQ)", "Goleman's five dimensions of EQ and why they matter for leaders.", 16, 1],
     ["Self-Awareness & Self-Regulation", "Identifying triggers, managing reactions and staying composed.", 18, 2],
     ["Empathy & Social Awareness at Work", "Reading the room, perspective-taking and inclusive leadership.", 15, 3],
-  ]) await db.execute({ sql: "INSERT INTO lessons (module_id, title, description, content_type, duration_minutes, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5,$6,$7)", args: [lc4, t, d, "video", min, ord, contentOrgId] });
+  ]) await db.execute({ sql: "INSERT INTO lessons (module_id, course_id, title, description, content_type, duration_minutes, sort_order, organization_id) SELECT $1, (SELECT course_id FROM course_modules WHERE id = $1), $2,$3,$4,$5,$6,$7", args: [lc4, t, d, "video", min, ord, contentOrgId] });
 
   // Assessment for Course 4
   const a4Res = await db.execute({ sql: "INSERT INTO assessments (course_id, title, description, passing_score, organization_id) VALUES ($1,$2,$3,$4,$5) RETURNING id", args: [c4, "Leadership & Communication Quiz", "Test your understanding of leadership styles, communication frameworks and team dynamics.", 60, contentOrgId] });
@@ -963,7 +963,7 @@ export async function seedDraftCourse(db, orgId) {
     ["Introduction to Data Sources",           "Structured vs unstructured data, APIs, databases and flat files.",   15, 1],
     ["Data Cleaning Techniques",               "Handling missing values, outliers and duplicate records.",           18, 2],
     ["Data Transformation & Normalisation",    "Reshaping, encoding and scaling data for downstream analysis.",      16, 3],
-  ]) await db.execute({ sql: "INSERT INTO lessons (module_id, title, description, content_type, duration_minutes, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5,$6,$7)", args: [m1, t, d, "video", min, ord, contentOrgId] });
+  ]) await db.execute({ sql: "INSERT INTO lessons (module_id, course_id, title, description, content_type, duration_minutes, sort_order, organization_id) SELECT $1, (SELECT course_id FROM course_modules WHERE id = $1), $2,$3,$4,$5,$6,$7", args: [m1, t, d, "video", min, ord, contentOrgId] });
 
   // ── Module 2: Exploratory Data Analysis ──
   const m2 = (await db.execute({ sql: "INSERT INTO course_modules (course_id, title, description, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5) RETURNING id", args: [cId, "Exploratory Data Analysis", "Statistical methods and visualisations to understand your data", 2, contentOrgId] })).rows[0].id;
@@ -971,7 +971,7 @@ export async function seedDraftCourse(db, orgId) {
     ["Descriptive Statistics",                 "Mean, median, variance, skewness and percentile analysis.",          17, 1],
     ["Correlation & Distribution Analysis",    "Scatter plots, histograms and identifying relationships in data.",   19, 2],
     ["Identifying Patterns & Anomalies",       "Trend detection, seasonality and spotting outliers at scale.",       16, 3],
-  ]) await db.execute({ sql: "INSERT INTO lessons (module_id, title, description, content_type, duration_minutes, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5,$6,$7)", args: [m2, t, d, "video", min, ord, contentOrgId] });
+  ]) await db.execute({ sql: "INSERT INTO lessons (module_id, course_id, title, description, content_type, duration_minutes, sort_order, organization_id) SELECT $1, (SELECT course_id FROM course_modules WHERE id = $1), $2,$3,$4,$5,$6,$7", args: [m2, t, d, "video", min, ord, contentOrgId] });
 
   // ── Module 3: Data Visualisation & Storytelling ──
   const m3 = (await db.execute({ sql: "INSERT INTO course_modules (course_id, title, description, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5) RETURNING id", args: [cId, "Data Visualisation & Storytelling", "Turning insights into compelling, audience-ready visuals", 3, contentOrgId] })).rows[0].id;
@@ -979,7 +979,7 @@ export async function seedDraftCourse(db, orgId) {
     ["Choosing the Right Chart Type",          "Bar, line, pie, heatmap — when to use which and why.",               14, 1],
     ["Dashboard Design Principles",            "Layout, hierarchy and clarity in data dashboards.",                   18, 2],
     ["Storytelling with Data",                 "Crafting a narrative around insights to drive decisions.",            20, 3],
-  ]) await db.execute({ sql: "INSERT INTO lessons (module_id, title, description, content_type, duration_minutes, sort_order, organization_id) VALUES ($1,$2,$3,$4,$5,$6,$7)", args: [m3, t, d, "video", min, ord, contentOrgId] });
+  ]) await db.execute({ sql: "INSERT INTO lessons (module_id, course_id, title, description, content_type, duration_minutes, sort_order, organization_id) SELECT $1, (SELECT course_id FROM course_modules WHERE id = $1), $2,$3,$4,$5,$6,$7", args: [m3, t, d, "video", min, ord, contentOrgId] });
 }
 
 export async function seedProfileMigration(db) {

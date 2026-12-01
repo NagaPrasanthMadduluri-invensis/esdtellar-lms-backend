@@ -99,6 +99,8 @@ export const organizations = pgTable(
     /** Leaderboard switch + how colleagues are named on it (0064). */
     leaderboardEnabled: integer('leaderboard_enabled').notNull().default(1),
     leaderboardNameDisplay: text('leaderboard_name_display').notNull().default('initial'),
+    /** The language this organisation's people see unless they choose their own (0077). */
+    defaultLocale: text('default_locale').notNull().default('en'),
     /** Non-sequential PUBLIC id for URLs (/platform/organizations/:publicId). 0046. */
     publicId: uuid('public_id').defaultRandom(),
     createdAt: timestamp('created_at', { mode: 'string', withTimezone: true })

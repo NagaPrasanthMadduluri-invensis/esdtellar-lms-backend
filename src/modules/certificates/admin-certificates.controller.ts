@@ -48,6 +48,20 @@ export class AdminCertificatesController {
    * Manual issue. Auto-issue still runs on completion — this is the override
    * for what it cannot see, and it records who granted it.
    */
+  /**
+   * One certificate's full document, for the preview on Issued Certificates
+   * (2026-11-30): the same payload the learner's own view gets. Another
+   * organization's certificate is a 404.
+   */
+  @Get(':id')
+  @Permissions('view_certificates')
+  async detail(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentScope() scope: OrgScope,
+  ) {
+    return { certificate: await this.certificates.getForAdmin(scope, id) };
+  }
+
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @Permissions('manage_certificates')

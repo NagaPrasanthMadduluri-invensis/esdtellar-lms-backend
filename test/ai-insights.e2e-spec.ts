@@ -46,6 +46,8 @@ describe('ai insights', () => {
     for (const r of reqs) {
       const text = JSON.stringify(r.body);
       expect(text).toContain(TENANT_ISOLATION_DIRECTIVE);
+      // AI Terms: only zero-retention hosts that never collect or train on data.
+      expect(r.body.provider).toEqual({ zdr: true, data_collection: 'deny', require_parameters: true });
       for (const person of people()) {
         expect(text).not.toContain(person.email);
         expect(text).not.toContain(person.firstName === 'Learner' || person.firstName === 'Manager' || person.firstName === 'Trainer' ? `${person.firstName} Tester` : person.firstName);

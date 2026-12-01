@@ -37,7 +37,7 @@ function isSafeHttpUrl(value: string | null | undefined): value is string {
 }
 import { createUnsubscribeToken } from './unsubscribe-token';
 import type { OutboxRow } from './email-outbox.repository';
-import type { OutgoingMail } from './mailer/mailer.interface';
+import type { MailAttachment, OutgoingMail } from './mailer/mailer.interface';
 
 /** Thrown when a row must not be sent as rendered. Not retryable. */
 export class RenderRefusedError extends Error {}
@@ -178,6 +178,7 @@ export class EmailRenderService {
     }
 
     const { footerExtraHtml, headers } = this.footerAndHeaders(row);
+    const attachments = parseAttachments(row.attachments);
 
     const { html, text } = renderLayout({
       group,
@@ -234,6 +235,7 @@ export class EmailRenderService {
       html,
       text,
       headers,
+      ...(attachments.length ? { attachments } : {}),
     };
   }
 
@@ -363,4 +365,30 @@ export class EmailRenderService {
       headers,
     };
   }
+}
+
+/**
+ * The files frozen on the row (0078), read defensively like facts: jsonb
+ * written at enqueue, and a malformed value must cost the attachment, never
+ * the email. Capped at 256 KB per file, far above an .ics of a few KB.
+ */
+export function parseAttachments(value: unknown): MailAttachment[] {
+  let parsed: unknown = value;
+  if (typeof value === 'string') {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter(
+      (a): a is MailAttachment =>
+        !!a &&
+        typeof a.filename === 'string' && a.filename.length > 0 &&
+        typeof a.contentType === 'string' &&
+        typeof a.content === 'string' && a.content.length <= 256 * 1024,
+    )
+    .map((a) => ({ filename: a.filename, contentType: a.contentType, content: a.content }));
 }

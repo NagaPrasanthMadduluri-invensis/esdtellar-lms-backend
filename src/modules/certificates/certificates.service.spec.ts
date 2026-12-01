@@ -72,3 +72,30 @@ describe('CertificatesService.issueForSession (§10.66)', () => {
     await expect(service.issueForSession(scope, 5)).resolves.toEqual({ issued: 0 });
   });
 });
+
+describe('CertificatesService.getForAdmin (2026-11-30)', () => {
+  const scope = { organizationId: 7, platformOrganizationId: 1 } as never;
+  const row = {
+    id: 4, userId: 99, certificateCode: 'EDSA2F9BD3', firstName: 'Asha', lastName: 'Rao',
+    courseName: 'Fire safety', journeyName: null, organizationName: 'Acme', organizationLogoUrl: null,
+    signatoryName: null, signatoryTitle: null, issuedAt: '2026-11-20', finalScore: null, isRevoked: 1,
+    category: null, durationMinutes: 60, sessionId: null, journeyId: null,
+  };
+  function make(found: unknown) {
+    const repository = { findDetailById: jest.fn().mockResolvedValue(found) };
+    const service = new CertificatesService(repository as never, {} as never, {} as never, { get: () => 'https://lms.example.com' } as never);
+    return { service, repository };
+  }
+
+  it("opens any certificate in the admin's organization, revoked or not, as the learner's document", async () => {
+    const { service, repository } = make(row);
+    const doc = await service.getForAdmin(scope, 4);
+    expect(repository.findDetailById).toHaveBeenCalledWith(scope, 4);
+    expect(doc).toMatchObject({ id: 4, learnerName: 'Asha Rao', certificateCode: 'EDSA2F9BD3', isRevoked: true, kind: 'course' });
+    expect(doc.qrDataUrl).toMatch(/^data:image\/png;base64,/);
+  });
+
+  it('another organization is a 404, not a 403', async () => {
+    await expect(make(null).service.getForAdmin(scope, 4)).rejects.toThrow('Certificate not found');
+  });
+});

@@ -10,6 +10,7 @@ import {
   CERTIFICATE_PREFIX_MAX,
   CERTIFICATE_PREFIX_PATTERN,
 } from '@/common/certificate-branding';
+import { LOCALES, type Locale } from '@/common/locales';
 
 const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
@@ -142,4 +143,14 @@ export class UpdateOrgSettingsDto {
     message: `leaderboard_name_display must be one of: ${LEADERBOARD_NAME_DISPLAYS.join(', ')}`,
   })
   leaderboard_name_display?: LeaderboardNameDisplay;
+
+  /**
+   * The language this organisation's people see unless they pick their own
+   * (0077, `specs/i18n.md`). Course content is never translated.
+   */
+  @IsOptional()
+  @IsIn(LOCALES as unknown as string[], {
+    message: `default_locale must be one of: ${LOCALES.join(', ')}`,
+  })
+  default_locale?: Locale;
 }

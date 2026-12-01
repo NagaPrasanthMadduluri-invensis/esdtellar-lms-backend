@@ -607,6 +607,9 @@ export class LearnerService {
         nextDeadline: nextDeadline
           ? {
               short: nextDeadline.dueShort,
+              // The raw date too, so the client can format it in the
+              // learner's language (specs/i18n.md); `short` stays English.
+              date: nextDeadline.dueDate,
               courseName: nextDeadline.course.name,
             }
           : null,
@@ -1755,7 +1758,19 @@ export class LearnerService {
         earnedCount: badges.filter((b) => b.earned).length,
       },
       badges,
-      nextBadge: next ? { ...next, hint: badgeHint(BADGES[next.id], stats[BADGES[next.id].metric]) } : null,
+      nextBadge: next
+        ? {
+            ...next,
+            hint: badgeHint(BADGES[next.id], stats[BADGES[next.id].metric]),
+            // The hint's ingredients, so a client can say it in the learner's
+            // language (specs/i18n.md); `hint` stays the English sentence.
+            hint_params: {
+              metric: BADGES[next.id].metric,
+              threshold: BADGES[next.id].threshold,
+              remaining: Math.max(BADGES[next.id].threshold - stats[BADGES[next.id].metric], 0),
+            },
+          }
+        : null,
       pointsHistory,
     };
   }

@@ -40,6 +40,10 @@ export const ACTIVITY_TYPES = {
 
   learning_assigned: { label: 'Learning assigned', group: 'assign' },
   journey_assigned: { label: 'Journey assigned', group: 'assign' },
+  // A learner joined an open course, or booked an open session, from the
+  // Course Catalogue on their own (2026-12-01). Logged so L&D has a lasting
+  // record beside the bell notice, which is read once and gone.
+  self_enrolled: { label: 'Self-enrolled', group: 'assign' },
 
   session_created: { label: 'Session created', group: 'sessions' },
   session_completed: { label: 'Session completed', group: 'sessions' },

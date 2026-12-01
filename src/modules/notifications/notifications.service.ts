@@ -8,6 +8,7 @@ import {
 } from '@/common/notifications';
 
 import { EmailOutboxService } from '@/modules/email/email-outbox.service';
+import type { MailAttachment } from '@/modules/email/mailer/mailer.interface';
 
 import {
   NotificationsRepository,
@@ -48,6 +49,12 @@ export interface NotifyInput {
    * the detail belongs where there is room for it.
    */
   facts?: Array<{ label: string; value: string }> | null;
+  /**
+   * Email attachments per recipient (0078): a session booking's calendar
+   * file, built for each learner's own batches. Email only; the bell has
+   * nowhere to put a file.
+   */
+  attachmentsByUserId?: Map<number, MailAttachment[]>;
   /**
    * The bare NAME of the thing this is about — "AI for Banking" — when the
    * caller has one.
@@ -178,6 +185,7 @@ export class NotificationsService {
       link: input.link ?? null,
       actorName: input.actorName ?? null,
       facts: input.facts ?? null,
+      attachmentsByUserId: input.attachmentsByUserId,
       subjectName: input.subjectName ?? null,
       subjectType: input.subjectType ?? null,
       subjectId: input.subjectId ?? null,

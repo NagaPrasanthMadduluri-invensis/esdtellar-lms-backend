@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { NotificationsModule } from '@/modules/notifications/notifications.module';
+import { FeedbackModule } from '@/modules/feedback/feedback.module';
 
 import { AdminSurveysController } from './admin-surveys.controller';
 import {
@@ -24,7 +25,7 @@ import { SurveysService } from './surveys.service';
  * template when it saves one. The service, never the repository (§3.2).
  */
 @Module({
-  imports: [NotificationsModule],
+  imports: [NotificationsModule, FeedbackModule],
   controllers: [
     AdminSurveysController,
     LearnerSurveysController,

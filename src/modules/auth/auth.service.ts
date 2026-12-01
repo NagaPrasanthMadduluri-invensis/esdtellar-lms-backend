@@ -33,6 +33,7 @@ import type { LoginDto } from './dto/login.dto';
 import type { UpdateProfileDto } from './dto/profile.dto';
 import type { RegisterDto } from './dto/register.dto';
 import { TokenService } from './token.service';
+import { DEFAULT_LOCALE, effectiveLocale, isLocale, type Locale } from '@/common/locales';
 
 /** The user shape the client receives. Never contains the password hash. */
 export interface PublicUser {
@@ -75,6 +76,13 @@ export interface PublicUser {
    * MfaEnrolmentGuard refuses every other route on the API until it is done.
    */
   mfa_setup_required: boolean;
+  /**
+   * The language to show this person (0077): their own choice, else their
+   * organisation's default, else English. `locale_preference` is their own
+   * choice alone (null = following the organisation), for the picker.
+   */
+  locale: Locale;
+  locale_preference: Locale | null;
   /** Present only on `/auth/me`, and only during a support session. */
   impersonation?: { by_name: string; organization_name: string } | null;
 }
@@ -222,6 +230,8 @@ export class AuthService {
           user.consentedAt,
         ),
       mfa_setup_required: await this.mfaSetupRequired(user.role, user.id, undefined, user.email),
+        locale: effectiveLocale(user.locale, user.orgDefaultLocale),
+        locale_preference: isLocale(user.locale) ? user.locale : null,
       },
       roleContext,
     );
@@ -290,6 +300,8 @@ export class AuthService {
           user.consentedAt,
         ),
       mfa_setup_required: await this.mfaSetupRequired(user.role, user.id, undefined, user.email),
+        locale: effectiveLocale(user.locale, user.orgDefaultLocale),
+        locale_preference: isLocale(user.locale) ? user.locale : null,
       },
       roleContext,
     );
@@ -401,6 +413,11 @@ export class AuthService {
         claims?.impersonatorId,
       ),
       mfa_setup_required: await this.mfaSetupRequired(user.role, user.id, claims?.impersonatorId, user.email),
+      // A support session shows English (see `impersonate`).
+      locale: claims?.impersonatorId
+        ? DEFAULT_LOCALE
+        : effectiveLocale(user.locale, user.orgDefaultLocale),
+      locale_preference: isLocale(user.locale) ? user.locale : null,
       is_platform_admin:
         user.role === 'admin' &&
         user.organizationId === this.organizations.getPlatformOrganizationId(),
@@ -563,6 +580,7 @@ export class AuthService {
       avatarUrl,
       leaderboardHidden:
         dto.leaderboard_hidden === undefined ? undefined : dto.leaderboard_hidden ? 1 : 0,
+      locale: dto.locale,
     });
 
     if (avatarUrl !== undefined && profile.avatar_url && profile.avatar_url !== avatarUrl) {
@@ -605,6 +623,7 @@ export class AuthService {
     employee_id: string | null; job_role: string | null;
     job_level: string | null; location: string | null; phone: string | null;
     avatar_url: string | null; leaderboard_hidden: number;
+    locale: string | null; org_default_locale: string;
     is_active: number; organization_id: number; organization_name: string;
     created_at: string; last_active: string | null;
   }) {
@@ -626,6 +645,10 @@ export class AuthService {
       avatar_url: row.avatar_url,
       // The person's own leaderboard opt-out (0064).
       leaderboard_hidden: Number(row.leaderboard_hidden) === 1,
+      // Language (0077): own choice (null = follow the org) and the result.
+      locale_preference: isLocale(row.locale) ? row.locale : null,
+      locale: effectiveLocale(row.locale, row.org_default_locale),
+      organization_default_locale: effectiveLocale(null, row.org_default_locale),
       is_active: row.is_active === 1,
       organization_id: row.organization_id,
       organization_name: row.organization_name,
@@ -728,6 +751,11 @@ export class AuthService {
       consent_required: false,
       // A support session is exempt: the platform admin passed their own second factor.
       mfa_setup_required: false,
+      // Edstellar staff work in English (the platform console is not
+      // translated), so a support session shows English whatever the
+      // tenant's own language is.
+      locale: DEFAULT_LOCALE,
+      locale_preference: null,
     };
 
     const result = this.issue(user, roleContext, {
@@ -832,6 +860,8 @@ export class AuthService {
           platformAdmin.consentedAt,
         ),
       mfa_setup_required: await this.mfaSetupRequired(platformAdmin.role, platformAdmin.id, undefined, platformAdmin.email),
+        locale: effectiveLocale(platformAdmin.locale, platformAdmin.orgDefaultLocale),
+        locale_preference: isLocale(platformAdmin.locale) ? platformAdmin.locale : null,
       },
       roleContext,
     );

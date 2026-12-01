@@ -602,7 +602,23 @@ export class CertificatesService {
     const row = await this.repository.findDetailById(scope, id);
     if (!row) throw new NotFoundException('Certificate not found');
     if (row.userId !== userId) throw new ForbiddenException('Forbidden');
+    return this.documentFor(row);
+  }
 
+  /**
+   * The same document, for an admin previewing any certificate in their own
+   * organization from Issued Certificates (2026-11-30). `findDetailById` is
+   * org-scoped, so another organization's certificate is a 404. A revoked one
+   * still opens: the admin needs to see what they revoked; the dialog says so.
+   */
+  async getForAdmin(scope: OrgScope, id: number) {
+    const row = await this.repository.findDetailById(scope, id);
+    if (!row) throw new NotFoundException('Certificate not found');
+    return this.documentFor(row);
+  }
+
+  /** The certificate document both readers get, built from one detail row. */
+  private async documentFor(row: NonNullable<Awaited<ReturnType<CertificatesRepository['findDetailById']>>>) {
     return {
       id: row.id,
       certificateCode: row.certificateCode,

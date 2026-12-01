@@ -9,6 +9,7 @@ import {
   MIN_RESPONSES_FOR_AVERAGE,
 } from '@/common/feedback';
 import { type OrgScope } from '@/database/org-scope';
+import { formatSessionDates } from '@/common/session-schedule';
 import { NotificationsService } from '@/modules/notifications/notifications.service';
 
 import { FeedbackRepository } from './feedback.repository';
@@ -256,4 +257,108 @@ export class FeedbackService {
   async countByUser(userId: number) {
     return this.repository.countByUser(userId);
   }
+
+  /* ── Asking for it, and the admin's read (2026-11-27) ─────────────────── */
+
+  /**
+   * Ask everyone a completed session credited, and who has not rated it, for
+   * their feedback: one bell notification and one email each
+   * (`session_feedback_requested`), once per person per session however many
+   * times the session is completed or its attendance corrected. Called by
+   * `SessionsService` whenever it credits a completed session. Best-effort
+   * (§8.4): returns how many were asked, 0 on any failure.
+   */
+  async requestForSession(scope: OrgScope, sessionId: number): Promise<{ requested: number }> {
+    try {
+      const [userIds, session] = await Promise.all([
+        this.repository.feedbackRequestCandidates(scope, sessionId),
+        this.repository.sessionFacts(scope, sessionId),
+      ]);
+      if (userIds.length === 0 || !session) return { requested: 0 };
+      const dates = session.dates ? session.dates.split(',') : session.date ? [session.date] : [];
+      const facts: Array<{ label: string; value: string }> = [{ label: 'Session', value: session.title }];
+      if (dates.length) facts.push({ label: dates.length === 1 ? 'Date' : 'Dates', value: formatSessionDates(dates) });
+      if (session.trainer) facts.push({ label: 'Trainer', value: session.trainer });
+      facts.push({ label: 'Takes', value: 'About a minute: three ratings and an optional comment' });
+      void this.notifications.notify({
+        organizationId: scope.organizationId,
+        userIds,
+        type: 'session_feedback_requested',
+        title: `How was "${session.title}"?`,
+        subjectName: session.title,
+        body:
+          `"${session.title}" is complete. Rate the content, the trainer and the delivery `
+          + 'from Surveys & feedback. Your trainer sees the ratings but never your name.',
+        facts,
+        link: '/surveys',
+        subjectType: 'session',
+        subjectId: sessionId,
+        actorName: 'Your L&D team',
+      });
+      return { requested: userIds.length };
+    } catch {
+      return { requested: 0 };
+    }
+  }
+
+  /**
+   * Every session response for the admin's Surveys & feedback page, named,
+   * with the averages over the same filter and the sessions that have any.
+   */
+  async listForAdmin(scope: OrgScope, filters: { sessionId?: number; limit: number; offset: number }) {
+    const [rows, summary, sessions] = await Promise.all([
+      this.repository.listForAdmin(scope, filters),
+      this.repository.summaryForAdmin(scope, filters),
+      this.repository.sessionsWithFeedback(scope),
+    ]);
+    const content = num(summary?.content);
+    const trainer = num(summary?.trainer);
+    const delivery = num(summary?.delivery);
+    const total = Number(summary?.total ?? 0);
+    return {
+      responses: rows.map((r) => {
+        const ratings = {
+          content: Number(r.rating_content),
+          trainer: Number(r.rating_trainer),
+          delivery: Number(r.rating_delivery),
+        };
+        return {
+          id: Number(r.id),
+          session_id: Number(r.session_id),
+          session_title: r.session_title,
+          session_date: r.session_date,
+          trainer: r.trainer,
+          user_id: Number(r.user_id),
+          learner_name: r.learner_name || r.learner_email,
+          learner_email: r.learner_email,
+          department: r.department,
+          ratings,
+          average: Math.round(((ratings.content + ratings.trainer + ratings.delivery) / 3) * 10) / 10,
+          comment: r.comment ?? null,
+          submitted_at: isoTime(r.created_at),
+        };
+      }),
+      total,
+      summary: {
+        count: total,
+        content,
+        trainer,
+        delivery,
+        overall: content === null || trainer === null || delivery === null
+          ? null
+          : Math.round(((content + trainer + delivery) / 3) * 10) / 10,
+      },
+      sessions: sessions.map((x) => ({ id: Number(x.id), title: x.title, date: x.date, responses: Number(x.responses) })),
+      limit: filters.limit,
+      offset: filters.offset,
+    };
+  }
+}
+
+/** A Postgres timestamp ("2026-11-27 07:12:46.1+00") as real ISO for the browser. */
+function isoTime(value: string | Date | null): string | null {
+  if (!value) return null;
+  if (value instanceof Date) return value.toISOString();
+  const parsed = new Date(value.replace(' ', 'T').replace(/\+(\d\d)$/, '+$1:00'));
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toISOString();
 }

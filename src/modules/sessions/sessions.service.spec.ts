@@ -9,7 +9,7 @@ function make(deletable: Set<number>) {
     deleteSession: jest.fn((_s: unknown, id: number) => Promise.resolve(deletable.has(id))),
   };
   const media = { discardCourseThumbnail: jest.fn().mockResolvedValue(undefined) };
-  const service = new SessionsService(repository as never, media as never, { record: jest.fn() } as never, { notify: jest.fn() } as never, { issueForSession: jest.fn().mockResolvedValue({ issued: 0 }) } as never);
+  const service = new SessionsService(repository as never, media as never, { record: jest.fn() } as never, { notify: jest.fn() } as never, { issueForSession: jest.fn().mockResolvedValue({ issued: 0 }) } as never, { requestForSession: jest.fn().mockResolvedValue({ requested: 0 }) } as never);
   return { service, repository };
 }
 
@@ -31,7 +31,7 @@ describe('SessionsService delete', () => {
 });
 
 describe('SessionsService complete issues session certificates (§10.66)', () => {
-  function makeComplete(issued: number) {
+  function makeComplete(issued: number, requested = 0) {
     const repository = {
       findStatus: jest.fn().mockResolvedValue({ status: 'upcoming' }),
       attendanceTally: jest.fn().mockResolvedValue({ credited: 3, marked: 4, total: 4, unmarked: 0 }),
@@ -40,15 +40,17 @@ describe('SessionsService complete issues session certificates (§10.66)', () =>
       findWithCourse: jest.fn().mockResolvedValue({ id: 5, status: 'completed', date: null }),
     };
     const certificates = { issueForSession: jest.fn().mockResolvedValue({ issued }) };
+    const feedback = { requestForSession: jest.fn().mockResolvedValue({ requested }) };
     const service = new SessionsService(
       repository as never,
       {} as never,
       { record: jest.fn() } as never,
       { notify: jest.fn() } as never,
       certificates as never,
+      feedback as never,
     );
     (service as unknown as { assertAttendanceMarked: () => void }).assertAttendanceMarked = () => undefined;
-    return { service, repository, certificates };
+    return { service, repository, certificates, feedback };
   }
 
   it('credits first, then issues, and says how many certificates went out', async () => {
@@ -61,6 +63,16 @@ describe('SessionsService complete issues session certificates (§10.66)', () =>
       .toBeLessThan(certificates.issueForSession.mock.invocationCallOrder[0]);
     expect(res.certificatesIssued).toBe(3);
     expect(res.message).toBe('3 learners credited with this training; 3 certificates issued and emailed.');
+  });
+
+  it('asks the attendees for feedback after crediting, and says so', async () => {
+    const { service, repository, feedback } = makeComplete(3, 3);
+    const res = await service.complete(scope, 5);
+    expect(feedback.requestForSession).toHaveBeenCalledWith(scope, 5);
+    expect(repository.syncCompletions.mock.invocationCallOrder[0])
+      .toBeLessThan(feedback.requestForSession.mock.invocationCallOrder[0]);
+    expect(res.feedbackRequested).toBe(3);
+    expect(res.message).toBe('3 learners credited with this training; 3 certificates issued and emailed. 3 attendees were asked for feedback.');
   });
 
   it('a re-completion that issues nothing says only what was credited', async () => {
@@ -97,7 +109,7 @@ describe('SessionsService schedule (0076)', () => {
     };
     const notifications = { notify: jest.fn() };
     const activity = { record: jest.fn() };
-    const service = new SessionsService(repository as never, {} as never, activity as never, notifications as never, {} as never);
+    const service = new SessionsService(repository as never, {} as never, activity as never, notifications as never, {} as never, {} as never);
     return { service, repository, notifications, activity };
   }
 

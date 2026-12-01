@@ -32,6 +32,7 @@ import {
   PlatformAnalyticsRepository,
   type OrganizationStatsRow,
 } from './platform-analytics.repository';
+import { effectiveLocale } from '@/common/locales';
 
 /** Camel-cased, boolean-normalised shape every endpoint returns for an org. */
 export interface OrganizationDto {
@@ -208,9 +209,10 @@ export class OrganizationsService implements OnModuleInit {
 
     const contract = contractState(row.contract_end);
     const seats = await this.seats.usage(scope);
-    const [communityEnabled, leaderboard] = await Promise.all([
+    const [communityEnabled, leaderboard, defaultLocale] = await Promise.all([
       this.repository.getCommunityEnabled(scope.organizationId),
       this.repository.getLeaderboardSettings(scope.organizationId),
+      this.repository.getDefaultLocale(scope.organizationId),
     ]);
 
     return {
@@ -222,6 +224,8 @@ export class OrganizationsService implements OnModuleInit {
         // Leaderboard privacy (0064). Both writable by this tenant.
         leaderboard_enabled: Number(leaderboard.enabled) === 1,
         leaderboard_name_display: toNameDisplay(leaderboard.nameDisplay),
+        // Default language for people who have not chosen one (0077).
+        default_locale: effectiveLocale(null, defaultLocale),
         slug: row.slug,
         industry: row.industry,
         region: row.region,
@@ -293,6 +297,7 @@ export class OrganizationsService implements OnModuleInit {
             ? 1
             : 0,
       leaderboardNameDisplay: dto.leaderboard_name_display,
+      defaultLocale: dto.default_locale,
     });
     return this.getOwnOrganization(scope);
   }

@@ -142,6 +142,26 @@ describe('organizations', () => {
       expect(a.name).toBe('Org A E2E');
     });
 
+    it('PATCH /admin/organization sets the default language: people without a choice follow it, a personal choice wins', async () => {
+      expect((await O.adminAgent.get('/api/admin/organization').expect(200)).body.organization.default_locale).toBe('en');
+      const follower = await newPerson(O.adminAgent, O);
+      const chooser = await newPerson(O.adminAgent, O);
+      const f = await signIn(app, follower);
+      const c = await signIn(app, chooser);
+      await c.patch('/api/auth/profile').send({ locale: 'fr' }).expect(200);
+
+      const res = await O.adminAgent.patch('/api/admin/organization').send({ default_locale: 'es' }).expect(200);
+      expect(res.body.organization.default_locale).toBe('es');
+      expect((await f.get('/api/auth/me')).body.user).toEqual(expect.objectContaining({ locale: 'es', locale_preference: null }));
+      expect((await c.get('/api/auth/me')).body.user.locale).toBe('fr');
+
+      await O.adminAgent.patch('/api/admin/organization').send({ default_locale: 'de' }).expect(400);
+      await learnerA.patch('/api/admin/organization').send({ default_locale: 'ar' }).expect(403);
+      // Another organisation's people are untouched.
+      expect((await learnerA.get('/api/auth/me')).body.user.locale).toBe('en');
+      await O.adminAgent.patch('/api/admin/organization').send({ default_locale: 'en' }).expect(200);
+    });
+
     it('PATCH /platform/organizations/:id sets contract fields, omitted fields untouched', async () => {
       const end = new Date(Date.now() + 30 * DAY).toISOString().slice(0, 10);
       const res = await sa.patch(`/api/platform/organizations/${O.publicId}`).send({ contractEnd: end, contractValue: 1234.5, plan: 'growth', notes: 'Signed' }).expect(200);

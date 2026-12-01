@@ -30,6 +30,11 @@ describe('learner progress and team learning', () => {
     it('lists the assigned course with its overview and opens its detail by public id', async () => {
       const list = await learner.get('/api/learner/courses').expect(200);
       expect(list.body.overview).toEqual(expect.objectContaining({ totalAssigned: expect.any(Number) }));
+      // A next deadline carries its raw date for the client to format in the
+      // learner's language (specs/i18n.md), beside the English `short`.
+      if (list.body.overview.nextDeadline) {
+        expect(list.body.overview.nextDeadline.date).toMatch(/^\d{4}-\d{2}-\d{2}/);
+      }
       const card = list.body.courses.find((c: { course: { id: number } }) => c.course.id === course.id);
       expect(card.course.public_id).toBe(course.publicId);
       expect(card.status).toBe('assigned');
@@ -110,6 +115,14 @@ describe('learner progress and team learning', () => {
       const firstSteps = a.body.badges.find((b: { id: string }) => b.id === 'first_steps');
       expect(firstSteps.earned).toBe(true);
       expect(Array.isArray(a.body.pointsHistory)).toBe(true);
+      // The next badge carries its hint's ingredients so the client can say it
+      // in the learner's language (specs/i18n.md).
+      if (a.body.nextBadge) {
+        expect(a.body.nextBadge.hint_params).toEqual({
+          metric: expect.any(String), threshold: expect.any(Number), remaining: expect.any(Number),
+        });
+        expect(a.body.nextBadge.hint_params.remaining).toBeGreaterThanOrEqual(0);
+      }
     });
   });
 

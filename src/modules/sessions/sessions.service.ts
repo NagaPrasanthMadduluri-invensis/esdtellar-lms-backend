@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
   UnprocessableEntityException,
   ConflictException,
@@ -34,6 +35,8 @@ import {
   type Sitting,
 } from '@/common/session-schedule';
 import { batchDisplayStatus } from '@/common/session-enrolment';
+import { ICS_CONTENT_TYPE, buildIcs, icsFileName, sessionEvents } from '@/common/session-ics';
+import type { MailAttachment } from '@/modules/email/mailer/mailer.interface';
 import { displayStatus } from './session-status.util';
 import {
   SessionsRepository,
@@ -42,6 +45,7 @@ import {
   type SessionWithCourseRow,
 } from './sessions.repository';
 import { CertificatesService } from '@/modules/certificates/certificates.service';
+import { FeedbackService } from '@/modules/feedback/feedback.service';
 import { NotificationsService } from '@/modules/notifications/notifications.service';
 import { actorLabel } from '@/common/notifications';
 
@@ -71,6 +75,8 @@ const CREDITING_STATUSES = ['present', 'late', 'partial'] as const;
  */
 @Injectable()
 export class SessionsService {
+  private readonly logger = new Logger(SessionsService.name);
+
   constructor(
     private readonly repository: SessionsRepository,
     private readonly media: MediaService,
@@ -80,6 +86,8 @@ export class SessionsService {
     private readonly notifications: NotificationsService,
     /** Session certificates on completion (§10.66). Best-effort, never throws. */
     private readonly certificates: CertificatesService,
+    /** Asks attendees for feedback on completion. Best-effort, never throws. */
+    private readonly feedback: FeedbackService,
   ) {}
 
   /**
@@ -96,9 +104,12 @@ export class SessionsService {
     scope: OrgScope,
     sessionId: number,
     actor?: AuthenticatedUser | null,
-  ): Promise<{ issued: number }> {
+  ): Promise<{ issued: number; feedbackRequested: number }> {
     await this.repository.syncCompletions(scope, sessionId);
-    return this.certificates.issueForSession(scope, sessionId, actor);
+    const issued = await this.certificates.issueForSession(scope, sessionId, actor);
+    // Everyone credited is asked for feedback, once each, by bell and email.
+    const { requested } = await this.feedback.requestForSession(scope, sessionId);
+    return { ...issued, feedbackRequested: requested };
   }
 
   /** The admin's certificate log for a session (§10.66). */
@@ -1116,7 +1127,7 @@ export class SessionsService {
     this.assertAttendanceMarked(tally);
 
     await this.repository.updateSession(scope, sessionId, { status: 'completed' });
-    const { issued } = await this.creditCompleted(scope, sessionId, actor);
+    const { issued, feedbackRequested } = await this.creditCompleted(scope, sessionId, actor);
 
     const session = await this.repository.findWithCourse(scope, sessionId);
     const credited =
@@ -1127,10 +1138,14 @@ export class SessionsService {
       session: this.withDisplayStatus(session),
       credited: tally.credited,
       certificatesIssued: issued,
+      feedbackRequested,
       message:
-        issued === 0
+        (issued === 0
           ? `${credited}.`
-          : `${credited}; ${issued === 1 ? '1 certificate' : `${issued} certificates`} issued and emailed.`,
+          : `${credited}; ${issued === 1 ? '1 certificate' : `${issued} certificates`} issued and emailed.`)
+        + (feedbackRequested > 0
+          ? ` ${feedbackRequested === 1 ? '1 attendee was' : `${feedbackRequested} attendees were`} asked for feedback.`
+          : ''),
     };
   }
 
@@ -1202,11 +1217,15 @@ export class SessionsService {
     void (async () => {
       const full = await this.repository.findWithCourse(scope, sessionId);
       if (!full) return;
-      const { facts, link } = await this.sessionLearnerDetails(scope, full);
+      const [{ facts, link }, attachmentsByUserId] = await Promise.all([
+        this.sessionLearnerDetails(scope, full),
+        this.calendarFiles(scope, full, added),
+      ]);
       void this.notifications.notify({
         userIds: added,
         organizationId: scope.organizationId,
         type: 'session_enrolled',
+        attachmentsByUserId,
         title: `You are booked on "${full.title ?? 'a session'}"`,
         subjectName: String(full.title ?? 'a session'),
         body:
@@ -1370,11 +1389,15 @@ export class SessionsService {
     user: AuthenticatedUser,
   ): Promise<void> {
     const title = String(session.title ?? 'a session');
-    const { facts, link } = await this.sessionLearnerDetails(scope, session);
+    const [{ facts, link }, attachmentsByUserId] = await Promise.all([
+      this.sessionLearnerDetails(scope, session),
+      this.calendarFiles(scope, session, [user.userId]),
+    ]);
     void this.notifications.notify({
       userIds: [user.userId],
       organizationId: scope.organizationId,
       type: 'session_enrolled',
+      attachmentsByUserId,
       title: `You booked a place on "${title}"`,
       subjectName: title,
       body:
@@ -2027,6 +2050,76 @@ export class SessionsService {
    * "Venue" and the button goes to My Sessions. Batches (sittings) are listed
    * so a learner who self-enrolled without picking one still sees the dates.
    */
+  /**
+   * The calendar file (.ics) each booked learner's email carries (0078):
+   * one event per date they attend, their own batch on each date. The same
+   * events and UIDs as the Add to calendar button (common/session-ics.ts),
+   * so importing both updates one set of entries.
+   *
+   * Three reads for the whole list of learners (§7.1). A learner with
+   * nothing datable yet (no dates set, or not placed in a batch) gets no
+   * file rather than an empty calendar. Never throws: the email is the
+   * point, the file is extra.
+   *
+   * `trainer: true` is the session trainer's schedule instead: every batch
+   * they run, which is every batch except one given its own trainer.
+   */
+  private async calendarFiles(
+    scope: OrgScope,
+    session: SessionWithCourseRow,
+    userIds: number[],
+    { trainer = false }: { trainer?: boolean } = {},
+  ): Promise<Map<number, MailAttachment[]>> {
+    const out = new Map<number, MailAttachment[]>();
+    try {
+      const id = Number(session.id);
+      const [sittingsById, dateRows, members, batches] = await Promise.all([
+        this.sittingsFor(scope, [session as Record<string, unknown>]),
+        this.repository.listDatesForSessions(scope, [id]),
+        trainer ? Promise.resolve([]) : this.repository.membersFor(scope, [id]),
+        trainer ? this.repository.listBatchesForSessions(scope, [id]) : Promise.resolve([]),
+      ]);
+      const sittings = sittingsById.get(id) ?? [];
+      const schedule = dateRows.map((d) => ({ id: Number(d.id), date: String(d.date), change: d.change ?? null }));
+      const title = String(session.title ?? 'Session');
+      for (const userId of userIds) {
+        const mine = trainer
+          ? batches
+              .filter((b) => b.trainer_user_id == null || Number(b.trainer_user_id) === userId)
+              .map((b) => Number(b.id))
+          : members.filter((m) => Number(m.user_id) === userId).map((m) => Number(m.batch_id));
+        const events = sessionEvents(
+          {
+            id,
+            public_id: typeof session.public_id === 'string' ? session.public_id : null,
+            title,
+            description: typeof session.description === 'string' ? session.description : null,
+            trainer: session.trainer,
+            venue: session.venue,
+            venue_url: typeof session.venue_url === 'string' ? session.venue_url : null,
+            status: String(session.status ?? ''),
+          },
+          sittings,
+          schedule,
+          mine,
+        );
+        if (events.length === 0) continue;
+        out.set(userId, [{
+          filename: icsFileName(title),
+          contentType: ICS_CONTENT_TYPE,
+          content: buildIcs(events, { calendarName: title }),
+        }]);
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Calendar file not built for session ${String(session.id)}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    return out;
+  }
+
   private async sessionLearnerDetails(
     scope: OrgScope,
     session: SessionWithCourseRow,
@@ -2088,6 +2181,15 @@ export class SessionsService {
   ): Promise<void> {
     const name = `${user.firstName ?? ''} ${user.lastName ?? ''}`.trim() || 'A learner';
     const title = String(session.title ?? 'a session');
+    // A lasting record for L&D beside the bell notice (2026-12-01).
+    void this.activity.record(scope, {
+      type: 'self_enrolled',
+      title: what === 'booked a place on' ? `Self-booked "${title}"` : `Joined the waitlist for "${title}"`,
+      detail: 'From the Course Catalogue',
+      actor: user,
+      subjectType: 'session',
+      subjectId: Number(session.id),
+    });
     void this.notifications.notify({
       userIds: await this.notifications.adminsOf(scope.organizationId),
       organizationId: scope.organizationId,
@@ -2236,10 +2338,16 @@ export class SessionsService {
     const when = input.date ? ` on ${input.date}` : '';
 
     if (input.trainerUserId) {
+      // Their schedule as a calendar file (0078): every date they run.
+      const full = await this.repository.findWithCourse(scope, input.sessionId);
+      const attachmentsByUserId = full
+        ? await this.calendarFiles(scope, full, [input.trainerUserId], { trainer: true })
+        : undefined;
       void this.notifications.notify({
         userIds: [input.trainerUserId],
         organizationId: scope.organizationId,
         type: 'session_assigned_trainer',
+        attachmentsByUserId,
         title: `You are running "${input.title}"`,
         body: `Scheduled${when}. Open your sessions to see the participants.`,
         link: '/trainer/sessions',

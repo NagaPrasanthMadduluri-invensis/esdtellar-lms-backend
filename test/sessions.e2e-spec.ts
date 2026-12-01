@@ -73,6 +73,15 @@ describe('sessions', () => {
       await settle();
       const n = await notificationsOf(fx.A.trainer.id, 'session_assigned_trainer');
       expect(n.some((x) => x.title.includes(s.body.title) || (x.body ?? '').includes(s.body.title))).toBe(true);
+
+      // The trainer's email carries their schedule as a calendar file (0078).
+      const [mail] = await dbQuery<{ attachments: Array<{ filename: string; content: string }> | null }>(
+        "SELECT o.attachments FROM email_outbox o JOIN notifications n ON n.id = o.notification_id WHERE o.user_id = $1 AND o.type = 'session_assigned_trainer' AND n.subject_id = $2",
+        [fx.A.trainer.id, s.id]);
+      expect(mail.attachments).toHaveLength(1);
+      const flat = mail.attachments![0].content.replace(/\r\n /g, '');
+      expect(flat).toContain('DTSTART:20300115T');
+      expect(flat.match(/BEGIN:VEVENT/g)).toHaveLength(1);
     });
 
     it('rejects an unknown format', async () => {
@@ -151,6 +160,22 @@ describe('sessions', () => {
       expect(note.link).toBe('https://meet.example.test/xyz');
       // c was told once even though the department add came after.
       expect(await notificationsOf(c.id, 'session_enrolled')).toHaveLength(1);
+
+      // The booking email carries the calendar file (0078), with the same
+      // event UID as the Add to calendar button, and the join link.
+      const [mail] = await dbQuery<{ attachments: Array<{ filename: string; contentType: string; content: string }> }>(
+        "SELECT attachments FROM email_outbox WHERE user_id = $1 AND type = 'session_enrolled'", [c.id]);
+      expect(mail.attachments).toHaveLength(1);
+      const [ics] = mail.attachments;
+      expect(ics.filename).toMatch(/\.ics$/);
+      expect(ics.contentType).toContain('text/calendar');
+      expect(ics.content).toMatch(/^BEGIN:VCALENDAR\r\n/);
+      expect(ics.content.replace(/\r\n /g, '')).toContain('URL:https://meet.example.test/xyz');
+      const [{ public_id: pid }] = await dbQuery<{ public_id: string }>('SELECT public_id FROM sessions WHERE id = $1', [s.id]);
+      expect(ics.content.replace(/\r\n /g, '')).toMatch(new RegExp(`UID:session-${pid}-\\d+-\\d+@spectra-lms\\.edstellar\\.com`));
+      // Only booking and trainer emails carry a file.
+      const others = await dbQuery("SELECT 1 FROM email_outbox WHERE attachments IS NOT NULL AND type NOT IN ('session_enrolled', 'session_assigned_trainer')");
+      expect(others).toHaveLength(0);
 
       // The learner's calendar shows the booking.
       const cal = await (await signIn(app, c)).get('/api/learner/sessions').expect(200);

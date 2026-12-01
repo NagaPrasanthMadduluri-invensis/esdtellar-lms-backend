@@ -1956,7 +1956,7 @@ final score stays off all three, on the owner's earlier instruction.
 A session certificate is issued when the session is completed
 (`issueForSession`, §10.66); `issueManually` remains for the cases it cannot see.
 
-The printable document (`client/components/learner/certificate-print-view.jsx`)
+The printable document (`client/components/shared/certificate-print-view.jsx`)
 was rebuilt to the owner's reference `openCert` HTML on 2026-10-16 — its gold
 seal above the signature is the one element it had lacked — while keeping the
 TENANT's branding and signatory rather than the reference's hardcoded Edstellar
@@ -5953,3 +5953,87 @@ Pinned by `session-schedule.spec.ts`, the schedule block of
 `sessions.service.spec.ts`, the 0076 tests in `test/sessions.e2e-spec.ts`, and
 `client/e2e/session-batches.spec.mjs`.
 
+### 10.68 Completing a session asks for feedback; admins read it in Surveys & feedback (2026-11-27)
+
+**The gap.** Completing a session credited the attendees and issued their
+certificates, but nobody was asked to rate it, and the admin's Surveys &
+feedback page listed course feedback only, so session feedback was readable
+only inside each session's details.
+
+**The request.** `SessionsService.creditCompleted` (every path that credits a
+completed session) now calls `FeedbackService.requestForSession` after the
+certificates. It notifies `session_feedback_requested` (transactional: bell and
+email, button "Give feedback", link `/surveys`) to every present, late or
+partial learner who has not rated the session and has not been asked before.
+"Asked before" is an existing notification of that type for that session, so a
+re-completion or an attendance correction never asks twice. The body repeats
+the anonymity promise ("your trainer sees the ratings but never your name").
+Best-effort (§8.4). `POST :id/complete` returns `feedbackRequested` and says it
+in its message.
+
+**The admin read.** `GET admin/surveys/session-responses` (`manage_courses`,
+like the rest of the page): every session response in the organization, newest
+first, NAMED (the admin is the one reader who sees names; the trainer's view
+stays anonymous, CONTEXT §9), filterable by `session_id`, with the count and
+averages over the same filter and the sessions that have any. Implemented in
+the feedback module (`FeedbackService.listForAdmin`), which owns
+`session_feedback`; the surveys controller delegates. The page's Responses tab
+gained a Course feedback / Session feedback switch.
+
+Pinned by `feedback.service.spec.ts`, the completion block of
+`sessions.service.spec.ts`, the session-feedback block of
+`test/feedback-surveys.e2e-spec.ts`, and `client/e2e/session-flow.spec.mjs`.
+
+
+### 10.69 Product languages: personal choice over organisation default (0077, 2026-11-30)
+
+The owner asked for the app in the marketing site's five languages (en, es,
+fr, ar, pt-BR); `specs/i18n.md` holds the four locked decisions. The server
+side of phase 1a:
+
+- `users.locale` (NULL = follow the organisation) and
+  `organizations.default_locale` (NOT NULL, 'en'), both CHECK-constrained to
+  `common/locales.ts`. Effective language = personal ?? organisation ?? 'en',
+  computed in ONE place (`effectiveLocale`) and sent on `/auth/me` and the
+  login response as `locale`, with `locale_preference` for the picker.
+- Written through the existing routes, not new ones: `PATCH /auth/profile`
+  takes `locale` (null clears it), `PATCH /admin/organization` takes
+  `default_locale` under `manage_organization`. No new permission: choosing
+  your own language is part of editing your own profile, and the org default
+  is an organisation setting like the leaderboard switch.
+- A support session always reports 'en': Edstellar staff work in English and
+  the platform console is not translated, so a tenant's Arabic default must
+  not flip the impersonator's screen.
+- The client resolves the language per request from `/auth/me` (memoised per
+  request with React `cache`, so the layouts and next-intl share one call);
+  the `lms_locale` cookie only matters before sign-in. URLs never carry a
+  locale.
+
+Not yet: server-written text (emails, notifications, error messages, AI
+narrative, certificates, spreadsheets) is still English; that is phase 1c.
+
+### 10.70 The booking email carries the calendar file (0078, 2026-12-01)
+
+`session_enrolled` emails (admin roster add and catalogue self-booking) attach
+an `.ics` built by `common/session-ics.ts`: one event per date the learner
+attends, their own batch on each date (`membersFor`), the session's sittings
+(`sittingsFor`) and dates (`listDatesForSessions`), three reads for the whole
+list of recipients. `SessionsService.calendarFiles` never throws: a failure
+logs and the email goes without the file.
+
+- **Frozen at enqueue**, like facts (0041): `email_outbox.attachments` jsonb,
+  a list of `{filename, contentType, content}`. Per recipient, through
+  `notify({ attachmentsByUserId })` to `EmailOutboxService.enqueue`. The drain
+  renders it through `parseAttachments` (malformed costs the file, never the
+  email) and `composeMime` turns the message into multipart/mixed.
+- **Same UIDs as the browser's Add to calendar** (`client/lib/ics.js`):
+  `session-<public_id>-<batch|s>-<date id|date>`. Change one, change both.
+- `METHOD:PUBLISH`, not `REQUEST`: it is a file to add, not a meeting
+  invitation to accept, so no RSVP flows back.
+- **The trainer too:** `announceTrainer` attaches the session trainer's
+  schedule to `session_assigned_trainer` (`calendarFiles(..., { trainer: true })`):
+  every batch except one with its own `trainer_user_id`. A batch's own
+  trainer is not emailed at all today, so gets no file.
+- Not attached: a learner with nothing datable (no dates, or no batch yet),
+  and every other email type. Rescheduled and cancelled emails carry none yet.
+- The worker sends it: a deploy needs the worker restarted as well as the API.

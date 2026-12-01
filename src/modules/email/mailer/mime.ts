@@ -45,6 +45,12 @@ export async function composeMime(input: {
     text: mail.text,
     html: mail.html,
     headers: mail.headers,
+    // Turns the message into multipart/mixed around the alternative parts.
+    attachments: mail.attachments?.map((a) => ({
+      filename: a.filename,
+      contentType: a.contentType,
+      content: a.content,
+    })),
     messageId: `<${messageId}@spectra-lms>`,
   });
 

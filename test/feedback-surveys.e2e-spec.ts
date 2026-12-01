@@ -226,6 +226,27 @@ describe('feedback and surveys', () => {
       ]);
     });
 
+    it('completing asks each attendee for feedback once, by bell and email; never the absent; never twice', async () => {
+      const asked = await waitFor(async () => {
+        const rows = await dbQuery("SELECT user_id FROM notifications WHERE type = 'session_feedback_requested' AND subject_type = 'session' AND subject_id = $1", [session.id]);
+        return rows.length >= 3 ? rows : null;
+      });
+      expect((asked ?? []).map((r) => r.user_id).sort()).toEqual(attendees.map((p) => p.id).sort());
+      const [n] = await notificationsFor(attendees[0].id, 'session_feedback_requested');
+      expect(n.title).toBe(`How was "${session.title}"?`);
+      expect(n.link).toBe('/surveys');
+      const mail = await dbQuery("SELECT facts::text AS facts FROM email_outbox WHERE user_id = $1 AND type = 'session_feedback_requested'", [attendees[0].id]);
+      expect(mail).toHaveLength(1);
+      expect(mail[0].facts).toContain(session.title);
+      // Re-completing and correcting attendance do not ask again.
+      await adminA.post(`/api/admin/sessions/${session.id}/complete`).expect(200);
+      await adminA.put(`/api/admin/sessions/${session.id}/attendance`).send({ records: [{ user_id: attendees[0].id, status: 'late' }] }).expect(200);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(await dbQuery("SELECT 1 FROM notifications WHERE type = 'session_feedback_requested' AND subject_id = $1", [session.id])).toHaveLength(3);
+      expect(await notificationsFor(absent.id, 'session_feedback_requested')).toHaveLength(0);
+      await adminA.put(`/api/admin/sessions/${session.id}/attendance`).send({ records: [{ user_id: attendees[0].id, status: 'present' }] }).expect(200);
+    });
+
     it('lists the completed session for an attendee and accepts their ratings (200, upsert)', async () => {
       const me = await signIn(app, attendees[0]);
       const list = await me.get('/api/learner/feedback/sessions').expect(200);
@@ -269,6 +290,27 @@ describe('feedback and surveys', () => {
     it('session feedback submit returns 200 (upsert)', async () => {
       const me = await signIn(app, attendees[2]);
       await me.post(`/api/learner/feedback/sessions/${session.id}`).send({ rating_content: 4, rating_trainer: 5, rating_delivery: 4 }).expect(200);
+    });
+
+    it('the admin reads every session response in Surveys & feedback, named, filtered by session; refusals', async () => {
+      const r = await adminA.get('/api/admin/surveys/session-responses').query({ session_id: session.id }).expect(200);
+      expect(r.body.total).toBe(3);
+      expect(r.body.summary).toEqual(expect.objectContaining({ count: 3, trainer: 5 }));
+      const names = r.body.responses.map((x: { learner_email: string }) => x.learner_email).sort();
+      expect(names).toEqual(attendees.map((p) => p.email).sort());
+      expect(r.body.responses[0]).toEqual(expect.objectContaining({ session_id: session.id, session_title: session.title, ratings: expect.any(Object), average: expect.any(Number) }));
+      expect(r.body.sessions.map((x: { id: number }) => x.id)).toContain(session.id);
+      const all = await adminA.get('/api/admin/surveys/session-responses').expect(200);
+      expect(all.body.total).toBeGreaterThanOrEqual(3);
+
+      // Another org sees none of it; a learner and an admin without manage_courses are refused.
+      const rb = await adminB.get('/api/admin/surveys/session-responses').query({ session_id: session.id }).expect(200);
+      expect(rb.body.total).toBe(0);
+      expect(JSON.stringify((await adminB.get('/api/admin/surveys/session-responses').expect(200)).body)).not.toContain(session.title);
+      await (await signIn(app, attendees[0])).get('/api/admin/surveys/session-responses').expect(403);
+      const { agent: noCourses } = await limitedAdmin(app, adminA, fx.A, ['view_reports']);
+      await noCourses.get('/api/admin/surveys/session-responses').expect(403);
+      await adminA.get('/api/admin/surveys/session-responses').query({ session_id: 'x' }).expect(400);
     });
 
     it('the trainer reads averages (three responses) and comments with no learner names', async () => {

@@ -147,6 +147,28 @@ describe('auth', () => {
       expect(row.department).toBe('Engineering');
       expect(row.role).toBe('learner');
     });
+
+    it('lets a person choose their own language, refuses an unknown one, and null follows the organisation again', async () => {
+      const p = await newPerson(adminA, fx.A);
+      const me = await signIn(app, p);
+      const before = (await me.get('/api/auth/me')).body.user;
+      expect(before.locale_preference).toBeNull();
+      expect(before.locale).toBe('en');
+
+      await me.patch('/api/auth/profile').send({ locale: 'ar' }).expect(200);
+      expect((await me.get('/api/auth/me')).body.user).toEqual(expect.objectContaining({ locale: 'ar', locale_preference: 'ar' }));
+      expect((await me.get('/api/auth/profile')).body.profile).toEqual(expect.objectContaining({ locale: 'ar', locale_preference: 'ar' }));
+      // The login response carries it too, so the first page is already right.
+      const login = await anon(app).post('/api/auth/login').send({ email: p.email, password: p.password }).expect(200);
+      expect(login.body.user.locale).toBe('ar');
+
+      await me.patch('/api/auth/profile').send({ locale: 'xx' }).expect(400);
+      await me.patch('/api/auth/profile').send({ locale: 'AR' }).expect(400);
+      await me.patch('/api/auth/profile').send({ locale: null }).expect(200);
+      expect((await me.get('/api/auth/me')).body.user).toEqual(expect.objectContaining({ locale: 'en', locale_preference: null }));
+      const [row] = await dbQuery('SELECT locale FROM users WHERE id = $1', [p.id]);
+      expect(row.locale).toBeNull();
+    });
   });
 
   describe('passwords', () => {

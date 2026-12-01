@@ -15,9 +15,11 @@ import { type OrgScope } from '@/database/org-scope';
 
 import {
   ListResponsesQueryDto,
+  ListSessionResponsesQueryDto,
   SaveTemplateDto,
 } from './dto/survey.dto';
 import { SurveysService } from './surveys.service';
+import { FeedbackService } from '@/modules/feedback/feedback.service';
 
 /**
  * Surveys & Feedback, the admin's side: edit the forms, read the answers.
@@ -37,7 +39,10 @@ import { SurveysService } from './surveys.service';
 @Roles('admin')
 @Permissions('manage_courses')
 export class AdminSurveysController {
-  constructor(private readonly surveys: SurveysService) {}
+  constructor(
+    private readonly surveys: SurveysService,
+    private readonly feedback: FeedbackService,
+  ) {}
 
   /* ── Templates ── */
 
@@ -87,6 +92,23 @@ export class AdminSurveysController {
     return this.surveys.listResponses(scope, {
       courseId: query.course_id,
       templateId: query.template_id,
+      limit: Math.min(query.limit ?? 50, 100),
+      offset: query.offset ?? 0,
+    });
+  }
+
+  /**
+   * Session feedback, every session in the organization, named (the admin is
+   * the one reader who sees names; the trainer's view stays anonymous).
+   * The Responses tab's second view (2026-11-27).
+   */
+  @Get('session-responses')
+  async sessionResponses(
+    @CurrentScope() scope: OrgScope,
+    @Query() query: ListSessionResponsesQueryDto,
+  ) {
+    return this.feedback.listForAdmin(scope, {
+      sessionId: query.session_id,
       limit: Math.min(query.limit ?? 50, 100),
       offset: query.offset ?? 0,
     });

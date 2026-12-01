@@ -1,5 +1,6 @@
 import { Transform } from 'class-transformer';
-import { IsBoolean, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsString, MaxLength, MinLength, ValidateIf } from 'class-validator';
+import { LOCALES, type Locale } from '@/common/locales';
 
 
 const trim = ({ value }: { value: unknown }) =>
@@ -85,4 +86,15 @@ export class UpdateProfileDto {
    * rather than behind an admin.
    */
   @IsOptional() @IsBoolean() leaderboard_hidden?: boolean;
+
+  /**
+   * The person's own language (0077). One of LOCALES, or null to follow the
+   * organisation's default. Course content is unaffected.
+   */
+  @IsOptional()
+  @ValidateIf((_o, v) => v !== null)
+  @IsIn(LOCALES as unknown as string[], {
+    message: `locale must be one of: ${LOCALES.join(', ')}`,
+  })
+  locale?: Locale | null;
 }

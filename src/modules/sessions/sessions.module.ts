@@ -7,6 +7,7 @@ import { ActivityModule } from '@/modules/activity/activity.module';
 import { MediaModule } from '@/modules/media/media.module';
 
 import { CertificatesModule } from '@/modules/certificates/certificates.module';
+import { FeedbackModule } from '@/modules/feedback/feedback.module';
 
 import {
   AdminSessionsController,
@@ -19,7 +20,7 @@ import { SessionsService } from './sessions.service';
 @Module({
   // MediaService validates a thumbnail before it is stored on the training
   // course, and deletes the file when it is replaced or the session goes.
-  imports: [ActivityModule, CertificatesModule, MediaModule, NotificationsModule],
+  imports: [ActivityModule, CertificatesModule, FeedbackModule, MediaModule, NotificationsModule],
   controllers: [
     AdminSessionsController,
     LearnerSessionsController,

@@ -98,12 +98,23 @@ export function parseTimestamp(iso: string): Date {
   return new Date(iso);
 }
 
+/**
+ * "Today", "Yesterday", "3 days ago"... counted in CALENDAR DAYS on the
+ * server's clock. It used to subtract the exact timestamp from `today()` read
+ * as UTC midnight, so anything done earlier today was a fraction of a day in
+ * the FUTURE and floored to "-1 days ago" (seen on Home's Recent activity).
+ * Both sides are now reduced to a local calendar day first; a future-dated
+ * row (clock skew) reads as "Today", never a negative count.
+ */
 export function relativeTime(iso: string | null): string {
   if (!iso) return '';
-  const diff = Math.floor(
-    (new Date(today()).getTime() - parseTimestamp(iso).getTime()) / 86_400_000,
+  const at = parseTimestamp(iso);
+  if (Number.isNaN(at.getTime())) return '';
+  const [y, m, d] = today().split('-').map(Number);
+  const diff = Math.round(
+    (Date.UTC(y, m - 1, d) - Date.UTC(at.getFullYear(), at.getMonth(), at.getDate())) / 86_400_000,
   );
-  if (diff === 0) return 'Today';
+  if (diff <= 0) return 'Today';
   if (diff === 1) return 'Yesterday';
   if (diff < 7) return `${diff} days ago`;
   if (diff < 30) {

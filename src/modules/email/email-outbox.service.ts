@@ -10,6 +10,7 @@ import {
   type NewOutboxRow,
   type RecipientRow,
 } from './email-outbox.repository';
+import type { MailAttachment } from './mailer/mailer.interface';
 import {
   DIRECT_EMAIL_TYPES,
   UNSUPPRESSABLE,
@@ -32,6 +33,12 @@ export interface EnqueueInput {
    * case for a credential batch.
    */
   linkByUserId?: Map<number, string>;
+  /**
+   * Files for each recipient, keyed by user id (0078). Per recipient because
+   * a session booking's calendar file holds that learner's own batches.
+   * A recipient absent from the map gets no attachment.
+   */
+  attachmentsByUserId?: Map<number, MailAttachment[]>;
   /** Display facts for the email's panel, frozen at enqueue (0041). */
   facts?: Array<{ label: string; value: string }> | null;
   /** The bare name of the subject, for the email's subheading (0042). */
@@ -271,6 +278,9 @@ export class EmailOutboxService {
         orgLogoUrl: r.org_logo_url,
         // Serialised once here, frozen with the rest (0041).
         facts: input.facts?.length ? JSON.stringify(input.facts) : null,
+        attachments: input.attachmentsByUserId?.get(r.user_id)?.length
+          ? JSON.stringify(input.attachmentsByUserId.get(r.user_id))
+          : null,
         subjectName: input.subjectName ?? null,
         orgName: r.org_name,
         subject,
