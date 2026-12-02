@@ -82,7 +82,7 @@ export class ScormStorageService {
     packageDir: string,
     buffer: Buffer,
     organizationId: number,
-  ): Promise<{ manifestXml: string; storagePrefix: string | null } | null> {
+  ): Promise<{ manifestXml: string; manifestName: string; storagePrefix: string | null } | null> {
     return this.driver.extract(packageDir, buffer, organizationId);
   }
 

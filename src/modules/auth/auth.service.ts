@@ -23,7 +23,7 @@ import type {
 
 import { ActivityService } from '@/modules/activity/activity.service';
 import { MediaService } from '@/modules/media/media.service';
-import { OrgOptionsService } from '@/modules/org-options/org-options.service';
+import { OrgOptionsService, type OptionRef } from '@/modules/org-options/org-options.service';
 
 import { OrganizationsService } from '../organizations/organizations.service';
 import { AuthRepository } from './auth.repository';
@@ -535,7 +535,7 @@ export class AuthService {
     const profile = await this.repository.findProfile(userId);
     if (!profile) throw new NotFoundException('User not found');
 
-    let location: string | null | undefined;
+    let location: OptionRef | null | undefined;
     let jobLevel: string | null | undefined;
     try {
       location =

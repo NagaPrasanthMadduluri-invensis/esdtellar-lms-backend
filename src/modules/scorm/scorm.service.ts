@@ -21,6 +21,7 @@ import type {
 } from './dto/scorm.dto';
 import { parseInteractions } from './interactions.util';
 import { parseManifest } from './manifest.parser';
+import { ManifestError, parseCmi5Manifest, parseTincanManifest, type XapiManifest } from '@/common/xapi-package';
 import type { OrgScope } from '@/database/org-scope';
 import { JourneysService } from '@/modules/journeys/journeys.service';
 
@@ -102,7 +103,7 @@ export class ScormService {
     }
     if (!file.originalname.toLowerCase().endsWith('.zip')) {
       throw new UnprocessableEntityException(
-        'File must be a .zip SCORM package',
+        'File must be a .zip SCORM or xAPI package',
       );
     }
 
@@ -147,15 +148,23 @@ export class ScormService {
       );
       if (extracted === null) {
         throw new UnprocessableEntityException(
-          'imsmanifest.xml not found — not a valid SCORM package',
+          'No imsmanifest.xml, cmi5.xml or tincan.xml at the top of the zip: not a SCORM or xAPI package',
         );
       }
       storagePrefix = extracted.storagePrefix;
 
-      const parsed = parseManifest(extracted.manifestXml);
+      // SCORM, or an xAPI package beside it (0091, §10.73): Tin Can or cmi5.
+      const xapi = readXapiManifest(extracted.manifestName, extracted.manifestXml);
+      const parsed = xapi
+        ? { version: '2004' as const, title: xapi.title, entryPoint: xapi.entryPoint, durationMinutes: null }
+        : parseManifest(extracted.manifestXml);
       const created = await this.repository.createPackage(scope, {
         title: body.title?.trim() || parsed.title,
         version: parsed.version,
+        standard: xapi?.standard ?? 'scorm',
+        activityId: xapi?.activityId ?? null,
+        cmi5MoveOn: xapi?.moveOn ?? null,
+        cmi5MasteryScore: xapi?.masteryScore === null || xapi?.masteryScore === undefined ? null : String(xapi.masteryScore),
         entryPoint: parsed.entryPoint,
         packageDir,
         // Null on the local driver; the key prefix on s3. This is what makes
@@ -710,6 +719,23 @@ export class ScormService {
   }
 
   /**
+   * An xAPI package a learner may launch now (0091), for the xAPI module's
+   * launch route. Same access and journey gate as every SCORM route, and 404
+   * (not 403) for a package that is not an xAPI package or not reachable.
+   */
+  async xapiLaunchTarget(scope: OrgScope, userId: number, packageId: number) {
+    const pkg = await this.repository.findLaunchPackage(scope, packageId);
+    if (!pkg || pkg.standard === 'scorm') throw new NotFoundException('xAPI package not found');
+    await this.assertAccess(scope, userId, packageId);
+    return pkg;
+  }
+
+  /** The learner's current tracking row, for an xAPI statement's previous state. */
+  async currentTracking(scope: OrgScope, userId: number, packageId: number) {
+    return this.repository.findTracking(scope, userId, packageId);
+  }
+
+  /**
    * The one chokepoint every learner-facing SCORM route already goes through,
    * which is why the journey gate belongs here rather than on each route: a
    * package attached to a locked lesson must not launch, track or commit, and
@@ -730,6 +756,20 @@ export class ScormService {
     if (courseId !== null) {
       await this.gate.assertUnlocked(scope, userId, courseId);
     }
+  }
+}
+
+/**
+ * The xAPI manifest of a Tin Can or cmi5 package, or null for SCORM. A
+ * manifest that cannot be read is a 422 naming what is wrong.
+ */
+function readXapiManifest(name: string, xml: string): XapiManifest | null {
+  if (name !== 'tincan.xml' && name !== 'cmi5.xml') return null;
+  try {
+    return name === 'cmi5.xml' ? parseCmi5Manifest(xml) : parseTincanManifest(xml);
+  } catch (e) {
+    if (e instanceof ManifestError) throw new UnprocessableEntityException(e.message);
+    throw e;
   }
 }
 

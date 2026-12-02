@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 
 import { COMPETENCY_LEVELS, levelRank } from '@/common/competencies';
+import { tidyAiOutput } from './tidy-ai-output';
 import {
   JOB_FUNCTION_LABELS,
   jobFunctionOf,
@@ -358,6 +359,7 @@ export class LearnerInsightsService {
         subject: `learner=${userId}`,
       });
       if (!payload) return null;
+      Object.assign(payload, tidyAiOutput(payload));
       // Belt and braces: keep only courses from the role-filtered list.
       payload.recommendedCourses = keepAllowed(
         payload.recommendedCourses,
@@ -630,6 +632,8 @@ export class LearnerInsightsService {
       if (lens === 'learning_report') {
         Object.assign(payload, keepKnownCourseNotes(payload, userJson));
       }
+      // The owner's rules, enforced: no repeated suggestion, bold kept rare.
+      payload = tidyAiOutput(payload);
       await this.ai.storeInsight(scope, 'learner', userId, spec.kind, payload, usedModel);
       return payload;
     } catch (error) {

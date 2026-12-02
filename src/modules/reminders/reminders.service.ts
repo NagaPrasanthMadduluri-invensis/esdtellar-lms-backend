@@ -119,8 +119,54 @@ export class RemindersService {
     );
     return (
       `You have not finished this course yet and it is due on ${when}. ` +
-      'Pick up where you left off — your progress is saved.'
+      'Pick up where you left off, your progress is saved.'
     );
+  }
+
+  /**
+   * OVERDUE (2026-12-02): the day after the due date, once per course, to a
+   * learner who has not finished it. Its own type so the bell shows it red
+   * and pops it up; deduped over 7 days so a re-run can never send it twice.
+   * Never throws (§8.4).
+   */
+  async sendOverdue(): Promise<{ sent: number; skipped: number }> {
+    const result = { sent: 0, skipped: 0 };
+    try {
+      const rows = await this.repository.overdueSinceYesterday();
+      if (rows.length === 0) return result;
+      const already = await this.repository.recentlyReminded(7, 'course_overdue');
+      for (const row of rows) {
+        if (already.has(`${row.user_id}:${row.course_id}`)) {
+          result.skipped += 1;
+          continue;
+        }
+        const when = new Date(`${String(row.due_date).slice(0, 10)}T00:00:00Z`).toLocaleDateString(
+          'en-GB',
+          { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' },
+        );
+        await this.notifications.notify({
+          organizationId: row.organization_id,
+          userIds: [row.user_id],
+          type: 'course_overdue',
+          title: `"${row.course_name}" is overdue`,
+          body:
+            `This course was due on ${when} and is not finished yet. ` +
+            'Your progress is saved, so pick up where you left off and complete it soon.',
+          link: `/my-courses/${row.course_id}`,
+          subjectType: 'course',
+          subjectId: row.course_id,
+        });
+        result.sent += 1;
+      }
+      if (result.sent > 0) {
+        this.logger.log(`Overdue notices: ${result.sent} sent, ${result.skipped} skipped.`);
+      }
+    } catch (error) {
+      this.logger.error(
+        `Overdue sweep failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return result;
   }
 
   /**

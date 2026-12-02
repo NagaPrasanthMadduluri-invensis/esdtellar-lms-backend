@@ -27,9 +27,28 @@ export const users = pgTable(
     role: text('role', { enum: ['admin', 'learner', 'trainer'] })
       .notNull()
       .default('learner'),
+    /**
+     * The NAME of the person's Department, kept as a copy of
+     * `organization_departments.name` for every existing reader (reports,
+     * leaderboard, assign-by-department). Written in the same statement as
+     * `department_id`, which is the real link (0079).
+     */
     department: text('department'),
+    /** Composite FK `(organization_id, department_id)` → organization_departments (0079). */
+    departmentId: integer('department_id'),
     employeeId: text('employee_id'),
+    /** Name copy of `organization_locations.name`; `location_id` is the link (0079). */
     location: text('location'),
+    /** Composite FK `(organization_id, location_id)` → organization_locations (0079). */
+    locationId: integer('location_id'),
+    /**
+     * HRIS ids (0080). `hubId` is the HRIS Hub's stable id for this employee,
+     * the key a future HRMS sync matches on; `remoteId` is their id inside the
+     * HR system itself. NULL for everyone not synced from an HRMS (manual and
+     * bulk-imported people, trainers, platform admins). Unique per org when set.
+     */
+    hubId: text('hub_id'),
+    remoteId: text('remote_id'),
     jobRole: text('job_role'),
     /**
      * Free text, and the person's own to edit (`0029`). No `manager_id`
@@ -144,6 +163,11 @@ export const users = pgTable(
     // the migration is what executes (§6.3).
     index('idx_users_manager').on(table.managerId),
     index('idx_users_org_location').on(table.organizationId, table.location),
+    // Partial in the migration (WHERE ... IS NOT NULL), 0079.
+    index('idx_users_org_department_id').on(table.organizationId, table.departmentId),
+    index('idx_users_org_location_id').on(table.organizationId, table.locationId),
+    // Unique and partial (WHERE hub_id IS NOT NULL) in the migration, 0080.
+    index('idx_users_org_hub_id').on(table.organizationId, table.hubId),
   ],
 );
 

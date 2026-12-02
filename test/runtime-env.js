@@ -36,6 +36,8 @@ function runtimeEnv(databaseUrl, extra = {}) {
     CLIQ_WEBHOOK_TOKEN: '',
     CLIQ_CHANNEL_URL: '',
     UPLOAD_STORAGE_PATH: path.join(RUNTIME_DIR, 'uploads'),
+    // No R2 in tests: raw xAPI statements go to a file store under uploads/.
+    XAPI_STORE_DRIVER: 'file',
     ...extra,
   };
 }

@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { AlertsModule } from '@/modules/alerts/alerts.module';
+import { XapiStoreModule } from '@/modules/xapi/storage/xapi-store.module';
 
 import { RetentionRepository } from './retention.repository';
 import { RetentionFilesService } from './retention-files.service';
@@ -12,7 +13,7 @@ import { RetentionService } from './retention.service';
  * DatabaseModule is @Global, so the repository needs no explicit import.
  */
 @Module({
-  imports: [AlertsModule],
+  imports: [AlertsModule, XapiStoreModule],
   providers: [RetentionRepository, RetentionService, RetentionFilesService],
   exports: [RetentionService],
 })

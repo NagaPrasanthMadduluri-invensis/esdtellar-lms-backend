@@ -97,6 +97,16 @@ export async function dbQuery<T = any>(text: string, params: unknown[] = []): Pr
 export async function newPerson(adminAgent: Agent, org: OrgFixture, roleKey = 'learner', extra: Record<string, unknown> = {}): Promise<Person> {
   const first = `T${Math.random().toString(36).slice(2, 8)}`;
   const email = `${first.toLowerCase()}@${org.slug}.e2e.test`;
+  // Departments are a closed list (0079): whichever one this person gets (the
+  // default, or a spec's own isolating name) is put on the org's list first,
+  // including in throwaway orgs that only have the ten defaults.
+  const department = typeof extra.department === 'string' ? extra.department.trim() : 'Engineering';
+  if (department) {
+    await dbQuery(
+      'INSERT INTO organization_departments (organization_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+      [org.id, department],
+    );
+  }
   const res = await adminAgent.post('/api/admin/users').send({ first_name: first, last_name: 'Temp', email, role_id: org.roles[roleKey], department: 'Engineering', ...extra });
   if (res.status >= 300) throw new Error(`newPerson ${email}: ${res.status} ${JSON.stringify(res.body)}`);
   const { hashPassword } = await import('@/common/crypto/password.util');

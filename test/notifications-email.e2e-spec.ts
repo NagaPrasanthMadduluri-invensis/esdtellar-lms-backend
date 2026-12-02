@@ -11,6 +11,11 @@ import { createUnsubscribeToken } from '@/modules/email/unsubscribe-token';
 import { createTestApp } from './app';
 import { anon, dbQuery, fixtures, newPerson, signIn, type Agent } from './helpers';
 import { limitedAdmin, tag, waitNotifications } from './support/5';
+import { assign, buildCourse } from './support/2';
+import { RemindersService } from '@/modules/reminders/reminders.service';
+import { RemindersRepository } from '@/modules/reminders/reminders.repository';
+import { DatabaseService } from '@/database/database.service';
+import { NotificationsService } from '@/modules/notifications/notifications.service';
 
 describe('notifications and email', () => {
   let app: NestExpressApplication;
@@ -218,5 +223,30 @@ describe('notifications and email', () => {
       expect(await dbQuery('SELECT 1 FROM email_suppressions WHERE email = $1', [victim.toLowerCase()])).toHaveLength(0);
       ok(r);
     });
+  });
+
+  /*
+   * The OVERDUE notice (2026-12-02): the day after the due date, an unfinished
+   * course gets ONE course_overdue notification (bell + transactional email),
+   * which the client pops up red. A second sweep the same week sends nothing.
+   */
+  it('the overdue sweep notifies an unfinished course once, the day after it was due', async () => {
+    const admin = await signIn(app, fx.A.admin);
+    const person = await newPerson(admin, fx.A);
+    const course = await buildCourse(admin, { lessons: 2 });
+    await assign(admin, course.id, [person.id]);
+    await dbQuery(
+      "UPDATE user_course_assignments SET due_date = to_char(CURRENT_DATE - 1, 'YYYY-MM-DD') WHERE user_id = $1 AND course_id = $2",
+      [person.id, course.id],
+    );
+    // The sweep runs in the WORKER, not the HTTP app: build it from the app's own services.
+    const reminders = new RemindersService(new RemindersRepository(app.get(DatabaseService)), app.get(NotificationsService));
+    const first = await reminders.sendOverdue();
+    expect(first.sent).toBeGreaterThanOrEqual(1);
+    const rows = await dbQuery("SELECT title FROM notifications WHERE user_id = $1 AND type = 'course_overdue' AND subject_id = $2", [person.id, course.id]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].title).toContain('is overdue');
+    await reminders.sendOverdue();
+    expect(await dbQuery("SELECT 1 FROM notifications WHERE user_id = $1 AND type = 'course_overdue'", [person.id])).toHaveLength(1);
   });
 });

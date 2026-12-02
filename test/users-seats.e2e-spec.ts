@@ -66,7 +66,11 @@ describe('users and seats', () => {
       const byId = new Map(res.body.users.map((u: { id: number }) => [u.id, u]));
       expect(byId.get(fx.A.admin.id)).toEqual(expect.objectContaining({ can_manage: false }));
       expect(byId.get(fx.A.learner.id)).toEqual(expect.objectContaining({ can_manage: true, manager_id: fx.A.manager.id }));
-      expect(byId.get(fx.A.manager.id)).toEqual(expect.objectContaining({ reports_count: 2 }));
+      // Other specs may give this manager more reports (competencies, external-certs),
+      // so the count is checked against the database rather than a fixed 2.
+      const [{ n }] = await dbQuery<{ n: number }>('SELECT count(*)::int AS n FROM users WHERE manager_id = $1 AND is_active = 1', [fx.A.manager.id]);
+      expect(n).toBeGreaterThanOrEqual(2);
+      expect(byId.get(fx.A.manager.id)).toEqual(expect.objectContaining({ reports_count: n }));
       expect(byId.has(fx.B.learner.id)).toBe(false);
       const page = await adminA.get('/api/admin/users/directory').query({ limit: 1, offset: 0 }).expect(200);
       expect(page.body.users).toHaveLength(1);
@@ -238,6 +242,82 @@ describe('users and seats', () => {
       await T.adminAgent.put(`/api/platform/organizations/${T.id}/options/locations`).send({ locations: [] }).expect(403);
       await adminA.get(`/api/platform/organizations/${fx.A.id}/options`).expect(403);
       await learnerA.get('/api/admin/organization/options').expect(403);
+    });
+
+    it('Departments are an id list: defaults on a new tenant, people linked by id, a rename keeps the id and updates the name everywhere', async () => {
+      await sa.put(`/api/platform/organizations/${T.id}/options/locations`).send({ locations: [{ name: 'Pune' }] }).expect(200);
+
+      // A new tenant starts with the ten default departments.
+      const start = await T.adminAgent.get('/api/admin/organization/options').expect(200);
+      const names = start.body.departments.map((d: { name: string }) => d.name);
+      expect(names).toEqual(expect.arrayContaining(['Sales', 'HR', 'Technology', 'Customer Support']));
+      const sales = start.body.departments.find((d: { name: string }) => d.name === 'Sales');
+
+      // A person is stored with the id and the list's spelling.
+      const email = `${uniq('d')}@${T.slug}.e2e.test`;
+      await T.adminAgent.post('/api/admin/users').send({ first_name: 'D', last_name: 'X', email, department: 'sales', location: 'Pune' }).expect(201);
+      const [before] = await dbQuery('SELECT u.department, u.department_id, u.location, u.location_id, l.name AS loc_name FROM users u LEFT JOIN organization_locations l ON l.id = u.location_id WHERE u.email = $1', [email]);
+      expect(before).toMatchObject({ department: 'Sales', department_id: sales.id, location: 'Pune', loc_name: 'Pune' });
+
+      // Off the list is refused, by the form and by bulk import (row by row).
+      await T.adminAgent.post('/api/admin/users').send({ first_name: 'D', last_name: 'Y', email: `${uniq('d')}@${T.slug}.e2e.test`, department: 'Nowhere' }).expect(422);
+      const bulk = await T.adminAgent.post('/api/admin/users/bulk').send({
+        users: [
+          { first_name: 'B', last_name: 'Ok', email: `${uniq('b')}@${T.slug}.e2e.test`, department: 'HR' },
+          { first_name: 'B', last_name: 'Bad', email: `${uniq('b')}@${T.slug}.e2e.test`, department: 'Nowhere' },
+        ],
+      });
+      expect(bulk.body.created).toBe(1);
+      expect(JSON.stringify(bulk.body.failed)).toContain('Department must be one of');
+
+      // Rename by id: same record, new name on the person's copy too. Drop
+      // Legal (retired, not deleted), add Analytics.
+      const keep = start.body.departments
+        .filter((d: { name: string }) => d.name !== 'Legal')
+        .map((d: { id: number; name: string }) => ({ id: d.id, name: d.id === sales.id ? 'Sales & Growth' : d.name }));
+      const put = await sa.put(`/api/platform/organizations/${T.id}/options/departments`)
+        .send({ departments: [...keep, { name: 'Analytics' }] }).expect(200);
+      const after = put.body.departments;
+      expect(after.find((d: { id: number }) => d.id === sales.id)).toMatchObject({ name: 'Sales & Growth', is_active: true });
+      expect(after.find((d: { name: string }) => d.name === 'Legal').is_active).toBe(false);
+      expect(after.find((d: { name: string }) => d.name === 'Analytics').is_active).toBe(true);
+      const [renamed] = await dbQuery('SELECT department, department_id FROM users WHERE email = $1', [email]);
+      expect(renamed).toEqual({ department: 'Sales & Growth', department_id: sales.id });
+
+      // A retired department is not offered to forms.
+      const mine = await T.adminAgent.get('/api/admin/organization/options').expect(200);
+      expect(mine.body.departments.map((d: { name: string }) => d.name)).not.toContain('Legal');
+      await T.adminAgent.post('/api/admin/users').send({ first_name: 'D', last_name: 'Z', email: `${uniq('d')}@${T.slug}.e2e.test`, department: 'Legal' }).expect(422);
+
+      // Duplicates, renaming onto another entry, and another org's id are refused.
+      await sa.put(`/api/platform/organizations/${T.id}/options/departments`).send({ departments: [{ name: 'Ops' }, { name: 'ops' }] }).expect(409);
+      await sa.put(`/api/platform/organizations/${T.id}/options/departments`).send({ departments: [{ id: sales.id, name: 'Legal' }] }).expect(409);
+      const [foreign] = await dbQuery('SELECT id FROM organization_departments WHERE organization_id = $1 LIMIT 1', [fx.A.id]);
+      await sa.put(`/api/platform/organizations/${T.id}/options/departments`).send({ departments: [{ id: foreign.id, name: 'Stolen' }] }).expect(422);
+      const [untouched] = await dbQuery('SELECT organization_id, name FROM organization_departments WHERE id = $1', [foreign.id]);
+      expect(untouched.organization_id).toBe(fx.A.id);
+      expect(untouched.name).not.toBe('Stolen');
+
+      // Only the platform curates.
+      await T.adminAgent.put(`/api/platform/organizations/${T.id}/options/departments`).send({ departments: [] }).expect(403);
+    });
+
+    it('people carry optional HRIS ids: empty by default, one hub_id per organization (0080)', async () => {
+      // Nobody created through the LMS has one.
+      const [{ n }] = await dbQuery('SELECT count(*)::int AS n FROM users WHERE organization_id = $1 AND (hub_id IS NOT NULL OR remote_id IS NOT NULL)', [fx.A.id]);
+      expect(n).toBe(0);
+
+      const a1 = await newPerson(adminA, fx.A);
+      const a2 = await newPerson(adminA, fx.A);
+      const b1 = await newPerson(adminB, fx.B);
+      const hub = `hub-${uniq('e')}`;
+      await dbQuery('UPDATE users SET hub_id = $2, remote_id = $3 WHERE id = $1', [a1.id, hub, 'BHR-1']);
+      // The same HR record cannot be linked to a second person in the same org...
+      await expect(dbQuery('UPDATE users SET hub_id = $2 WHERE id = $1', [a2.id, hub])).rejects.toThrow(/idx_users_org_hub_id/);
+      // ...but another organization's employee may carry the same id.
+      await dbQuery('UPDATE users SET hub_id = $2 WHERE id = $1', [b1.id, hub]);
+      // remote_id is not a key: two people may share one (e.g. across HR systems).
+      await dbQuery('UPDATE users SET remote_id = $2 WHERE id = $1', [a2.id, 'BHR-1']);
     });
 
     it('serves industries, countries and a country cities to the platform only', async () => {

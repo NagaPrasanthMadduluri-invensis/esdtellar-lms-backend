@@ -12,6 +12,7 @@ import { PasswordResetService } from '@/modules/auth/password-reset.service';
 import {
   OptionNotOfferedError,
   OrgOptionsService,
+  type OptionRef,
 } from '@/modules/org-options/org-options.service';
 import { RolesService } from '@/modules/roles/roles.service';
 import { ActivityService } from '@/modules/activity/activity.service';
@@ -77,16 +78,17 @@ export class UsersService {
   ) {}
 
   /**
-   * The exact Location and Job Level spellings this tenant accepts, for the
+   * The exact Department, Location and Job Level spellings this tenant accepts, for the
    * bulk-upload template. Active only, matching what `optionCheckers` enforces
    * on import, so the "Valid Values" sheet can never offer a value the upload
    * would then reject.
    */
   async uploadTemplateOptions(
     scope: OrgScope,
-  ): Promise<{ locations: string[]; jobLevels: string[] }> {
+  ): Promise<{ departments: string[]; locations: string[]; jobLevels: string[] }> {
     const options = await this.orgOptions.optionsFor(scope.organizationId);
     return {
+      departments: options.departments.map((d) => d.name),
       locations: options.locations.map((l) => l.name),
       jobLevels: options.job_levels.map((j) => j.name),
     };
@@ -325,7 +327,7 @@ export class UsersService {
       // Nobody's password is known to the admin: the person sets it from the
       // welcome email sent below (2026-11-18).
       passwordHash: await hashPassword(unknownPassword()),
-      department: dto.department ?? null,
+      department: workforce.department,
       location: workforce.location,
       jobRole: dto.job_role ?? null,
       jobLevel: workforce.jobLevel,
@@ -340,7 +342,7 @@ export class UsersService {
     await this.activity.record(scope, {
       type: 'user_created',
       detail: `Added ${dto.first_name} ${dto.last_name} (${role.label.toLowerCase()}${
-        dto.department ? `, ${dto.department}` : ''
+        workforce.department ? `, ${workforce.department.name}` : ''
       })`,
       actor: actor ?? null,
       subjectType: 'user',
@@ -377,8 +379,8 @@ export class UsersService {
         organizationId: scope.organizationId,
         type: 'learner_onboarded',
         title: `${dto.first_name} ${dto.last_name} was onboarded`,
-        body: dto.department
-          ? `Added to ${dto.department}. They can sign in now.`
+        body: workforce.department
+          ? `Added to ${workforce.department.name}. They can sign in now.`
           : 'They can sign in now.',
         link: '/admin/users',
         subjectType: 'user',
@@ -405,7 +407,7 @@ export class UsersService {
       firstName: dto.first_name,
       lastName: dto.last_name,
       email: dto.email,
-      department: dto.department ?? null,
+      department: workforce.department,
       location: workforce.location,
       jobRole: dto.job_role ?? null,
       jobLevel: workforce.jobLevel,
@@ -786,8 +788,22 @@ export class UsersService {
        * spelling, which is what the alias table used to do for
        * Bengaluru/Bangalore and now happens for every value automatically.
        */
-      let location: string | null;
+      let department: OptionRef | null;
+      let location: OptionRef | null;
       let jobLevel: string | null;
+      try {
+        department = options.department(row.department ?? null);
+      } catch (error) {
+        failed.push({
+          row: rowNum,
+          email,
+          reason:
+            error instanceof OptionNotOfferedError
+              ? error.message
+              : 'Department could not be validated',
+        });
+        continue;
+      }
       try {
         location = options.location(row.location ?? null);
       } catch (error) {
@@ -871,7 +887,7 @@ export class UsersService {
           lastName: row.last_name,
           email,
           passwordHash,
-          department: row.department ?? null,
+          department,
           location,
           jobRole: row.job_role ?? null,
           jobLevel,
@@ -1056,20 +1072,26 @@ export class UsersService {
 
   private async resolveWorkforceFields(
     scope: OrgScope,
-    dto: { location?: string | null; job_level?: string | null },
-  ): Promise<{ location: string | null; jobLevel: string | null }> {
+    dto: { department?: string | null; location?: string | null; job_level?: string | null },
+  ): Promise<{
+    department: OptionRef | null;
+    location: OptionRef | null;
+    jobLevel: string | null;
+  }> {
     try {
-      const [location, jobLevel] = await Promise.all([
+      const [department, location, jobLevel] = await Promise.all([
+        this.orgOptions.assertDepartment(scope.organizationId, dto.department),
         this.orgOptions.assertLocation(scope.organizationId, dto.location),
         this.orgOptions.assertJobLevel(scope.organizationId, dto.job_level),
       ]);
-      return { location, jobLevel };
+      return { department, location, jobLevel };
     } catch (error) {
       throw new UnprocessableEntityException(
         error instanceof Error ? error.message : 'Invalid value',
       );
     }
   }
+
 
 }
 

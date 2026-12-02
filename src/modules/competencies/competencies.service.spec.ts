@@ -193,3 +193,37 @@ describe('CompetenciesService.skillsAnalytics', () => {
     expect(out.untaggedCourses).toEqual([{ id: 'u3', name: 'Etiquette', learners: 5 }]);
   });
 });
+
+describe('Skills per person (2026-12-01)', () => {
+  it('skillsOfPerson is a 404 for someone outside the organization', async () => {
+    const repo = makeRepo({ userInOrg: jest.fn().mockResolvedValue(false) });
+    const svc = new CompetenciesService(repo, makeCerts(true));
+    await expect(svc.skillsOfPerson(scope, 99)).rejects.toBeInstanceOf(NotFoundException);
+    expect(repo.listUserCompetencies).not.toHaveBeenCalled();
+  });
+
+  it('skillsOfPerson returns their gained skills', async () => {
+    const rows = [{ skill: 'SQL', level: 'advanced' }];
+    const repo = makeRepo({ userInOrg: jest.fn().mockResolvedValue(true), listUserCompetencies: jest.fn().mockResolvedValue(rows) });
+    const svc = new CompetenciesService(repo, makeCerts(true));
+    await expect(svc.skillsOfPerson(scope, 5)).resolves.toBe(rows);
+  });
+
+  it('skillsByUser groups rows per person and drops the user id from each row', async () => {
+    const repo = makeRepo({
+      listCompetenciesForUsers: jest.fn().mockResolvedValue([
+        { user_id: 1, skill: 'A', level: 'beginner' },
+        { user_id: 2, skill: 'B', level: 'advanced' },
+        { user_id: 1, skill: 'C', level: 'intermediate' },
+      ]),
+    });
+    const out = await new CompetenciesService(repo, makeCerts(true)).skillsByUser(scope, [1, 2]);
+    expect(out.get(1)).toEqual([{ skill: 'A', level: 'beginner' }, { skill: 'C', level: 'intermediate' }]);
+    expect(out.get(2)).toEqual([{ skill: 'B', level: 'advanced' }]);
+  });
+
+  it('skillCountsByUser keys the counts by user id', async () => {
+    const repo = makeRepo({ skillCountsByUser: jest.fn().mockResolvedValue([{ user_id: 3, skills: 4 }]) });
+    expect(await new CompetenciesService(repo, makeCerts(true)).skillCountsByUser(scope)).toEqual({ 3: 4 });
+  });
+});

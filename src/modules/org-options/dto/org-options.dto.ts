@@ -1,6 +1,6 @@
 import { Transform, Type } from 'class-transformer';
 import {
-  ArrayMaxSize, IsArray, IsOptional, IsString, MaxLength, MinLength,
+  ArrayMaxSize, IsArray, IsInt, IsOptional, IsString, MaxLength, MinLength,
   ValidateNested,
 } from 'class-validator';
 
@@ -41,4 +41,22 @@ export class SetJobLevelsDto {
   @IsArray() @ArrayMaxSize(40, { message: 'at most 40 job levels' })
   @IsString({ each: true })
   job_levels!: string[];
+}
+
+export class DepartmentEntryDto {
+  /** Present for an existing department (a rename keeps it); absent for a new one. */
+  @IsOptional() @IsInt()
+  id?: number | null;
+
+  @IsString() @MinLength(1, { message: 'a department needs a name' })
+  @MaxLength(120) @Transform(trim)
+  name!: string;
+}
+
+/** The whole set, not a diff, like locations; ids make a rename keep its record. */
+export class SetDepartmentsDto {
+  @IsArray() @ArrayMaxSize(200, { message: 'at most 200 departments' })
+  @ValidateNested({ each: true })
+  @Type(() => DepartmentEntryDto)
+  departments!: DepartmentEntryDto[];
 }

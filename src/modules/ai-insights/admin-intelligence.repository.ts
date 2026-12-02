@@ -97,7 +97,7 @@ export class AdminIntelligenceRepository {
       FROM courses c
       WHERE ${contentScope('c', scope)}
         AND c.is_active = 1 AND c.archived_at IS NULL
-        AND c.session_id IS NULL AND c.external_certification_id IS NULL
+        AND c.session_id IS NULL AND c.external_certification_id IS NULL AND c.xapi_completion_id IS NULL
         AND EXISTS (SELECT 1 FROM user_course_assignments uca2
                       WHERE uca2.course_id = c.id AND ${orgScope('uca2', scope)})
       ORDER BY enrolled DESC

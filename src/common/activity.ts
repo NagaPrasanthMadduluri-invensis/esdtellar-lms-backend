@@ -70,6 +70,12 @@ export const ACTIVITY_TYPES = {
   },
 
   service_requested: { label: 'Edstellar service requested', group: 'services' },
+  // xAPI receive (0090): the connection lifecycle and the two decisions an
+  // Admin takes on a statement Spectra could not match to a person.
+  xapi_connection_created: { label: 'xAPI connection created', group: 'services' },
+  xapi_connection_revoked: { label: 'xAPI connection revoked', group: 'services' },
+  xapi_statement_matched: { label: 'xAPI statement matched', group: 'services' },
+  xapi_statement_discarded: { label: 'xAPI statement discarded', group: 'services' },
   referral_submitted: { label: 'Referral submitted', group: 'services' },
 } as const;
 

@@ -102,3 +102,28 @@ describe('RetentionService.sweep', () => {
     expect(res.purged.audit_log).toBe(5012);
   });
 });
+
+describe('RetentionService: raw xAPI statements (0090, decision R1)', () => {
+  const key = 'xapi/7/2025/11/3d4ff3a1-6b8e-4a0b-9c2e-1f2a3b4c5d6e.json';
+
+  it('deletes the R2 object of every index row it purges, rows first', async () => {
+    let xapiCalls = 0;
+    const purgeBatch = jest.fn(async (k: string): Promise<{ deleted: number; files: string[] }> =>
+      (k === 'xapi_statements' && ++xapiCalls === 1 ? { deleted: 1, files: [key] } : { deleted: 0, files: [] }));
+    const store = { put: jest.fn(), get: jest.fn(), delete: jest.fn() };
+    const f = files();
+    const res = await new RetentionService(on(false), makeRepo({ purgeBatch }), f, undefined, store).sweep();
+    expect(res.purged.xapi_statements).toBe(1);
+    expect(store.delete).toHaveBeenCalledWith(key);
+    expect(f.remove).not.toHaveBeenCalledWith({ shared: [key] });
+  });
+
+  it('in dry-run only counts xAPI statements and deletes no object', async () => {
+    const store = { put: jest.fn(), get: jest.fn(), delete: jest.fn() };
+    const repo = makeRepo({ countDue: jest.fn().mockResolvedValue(4) });
+    const res = await new RetentionService(on(true), repo, files(), undefined, store).sweep();
+    expect(res.purged.xapi_statements).toBe(4);
+    expect(store.delete).not.toHaveBeenCalled();
+    expect(repo.purgeBatch).not.toHaveBeenCalled();
+  });
+});

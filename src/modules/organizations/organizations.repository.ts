@@ -65,6 +65,15 @@ export class OrganizationsRepository {
     return rows[0] ?? { enabled: 1, nameDisplay: 'initial' };
   }
 
+  /** The organisation's LinkedIn Company Page ID (0081), or null. */
+  async getLinkedInPageId(id: number): Promise<string | null> {
+    const rows = await this.db
+      .select({ v: organizations.linkedinPageId })
+      .from(organizations)
+      .where(eq(organizations.id, id));
+    return rows[0]?.v ?? null;
+  }
+
   /** The organisation's default language (0077). */
   async getDefaultLocale(id: number): Promise<string> {
     const rows = await this.db
@@ -299,9 +308,11 @@ export class OrganizationsRepository {
       leaderboardEnabled?: number;
       leaderboardNameDisplay?: string;
       defaultLocale?: string;
+      linkedinPageId?: string | null;
     },
   ): Promise<OrganizationRow | null> {
     const values: Record<string, unknown> = {};
+    if (input.linkedinPageId !== undefined) values.linkedinPageId = input.linkedinPageId;
     if (input.defaultLocale !== undefined) values.defaultLocale = input.defaultLocale;
     if (input.name !== undefined) values.name = input.name;
     if (input.slug !== undefined) values.slug = input.slug;
@@ -407,7 +418,8 @@ export class OrganizationsRepository {
       roleId: number;
       /** The role's `portal` — `users.role` stays the portal selector (§3.4). */
       role: RolePortal;
-      department: string | null;
+      /** The list entry: id is the link, name its copy (0079). */
+      department: { id: number; name: string } | null;
       jobRole: string | null;
     },
   ) {
@@ -421,7 +433,8 @@ export class OrganizationsRepository {
         password: input.passwordHash,
         role: input.role,
         roleId: input.roleId,
-        department: input.department,
+        department: input.department?.name ?? null,
+        departmentId: input.department?.id ?? null,
         jobRole: input.jobRole,
       })
       .returning({

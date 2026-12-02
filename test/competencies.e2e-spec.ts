@@ -201,4 +201,49 @@ describe('competencies', () => {
     await noCourses.get('/api/admin/skills/analytics').expect(403);
     await learnerA.get('/api/admin/skills/analytics').expect(403);
   });
+
+  /*
+   * Skills per person (2026-12-01): an admin sees each person's gained skills
+   * (Users list count, detail popup, Individual report) with view_employees /
+   * view_reports, and a manager sees their direct reports' skills in Team
+   * Learning. Never another organization's person.
+   */
+  it("admin sees each person's skills and counts; a manager sees their direct reports' skills", async () => {
+    const person = await newPerson(adminA, fx.A);
+    await dbQuery('UPDATE users SET manager_id = $2 WHERE id = $1', [person.id, fx.A.manager.id]);
+    const shared = (await adminA.get('/api/admin/skills').expect(200)).body.skills.filter((s: Skill) => s.is_shared).slice(0, 2) as Skill[];
+    for (const [i, sk] of shared.entries()) {
+      await dbQuery(
+        `INSERT INTO user_skills (organization_id, user_id, skill_id, level, earned_at, last_reinforced_at)
+         VALUES ($1, $2, $3, $4, now(), now())`,
+        [fx.A.id, person.id, sk.id, i === 0 ? 'advanced' : 'beginner'],
+      );
+    }
+
+    // The detail popup's read.
+    const one = await adminA.get(`/api/admin/skills/people/${person.id}`).expect(200);
+    expect(one.body.skills.map((s: { skill: string }) => s.skill).sort()).toEqual(shared.map((s) => s.name).sort());
+    expect(one.body.skills[0]).toEqual(expect.objectContaining({ level: expect.any(String), earned_at: expect.anything() }));
+    // The Users list's counts.
+    const counts = await adminA.get('/api/admin/skills/people').expect(200);
+    expect(counts.body.counts[person.id]).toBe(2);
+
+    // Permission and tenancy: a learner is refused; another org gets 404 / nothing.
+    await learnerA.get(`/api/admin/skills/people/${person.id}`).expect(403);
+    await noCourses.get('/api/admin/skills/people').expect(403);
+    await adminB.get(`/api/admin/skills/people/${person.id}`).expect(404);
+    const other = await adminB.get('/api/admin/skills/people').expect(200);
+    expect(other.body.counts[person.id]).toBeUndefined();
+
+    // The Individual report carries them as a second table.
+    const ind = await adminA.post('/api/admin/reports/individual').send({ user_id: person.id }).expect(200);
+    expect(ind.body.skillsReport).toEqual(expect.objectContaining({ columns: ['Skill', 'Area', 'Level', 'From course', 'Earned'], totalRows: 2 }));
+
+    // The manager's Team Learning shows the same skills on that report.
+    const mgr = await signIn(app, fx.A.manager);
+    const team = await mgr.get('/api/learner/team').expect(200);
+    const member = team.body.team.find((m: { id: number }) => m.id === person.id);
+    expect(member.skills.map((s: { skill: string }) => s.skill).sort()).toEqual(shared.map((s) => s.name).sort());
+    expect(member.skills.find((s: { level: string }) => s.level === 'advanced')).toBeDefined();
+  });
 });

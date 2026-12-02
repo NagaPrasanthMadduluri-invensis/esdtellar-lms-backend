@@ -275,7 +275,7 @@ export class LearnerRepository {
         JOIN courses c ON c.id = mine.course_id
         WHERE mine.user_id = ${userId}
           AND c.session_id IS NULL
-          AND c.external_certification_id IS NULL
+          AND c.external_certification_id IS NULL AND c.xapi_completion_id IS NULL
           AND ${orgScope('u', scope)}
         ORDER BY u.id, mine.assigned_at DESC
       ) p
@@ -467,7 +467,9 @@ export class LearnerRepository {
              AND t.is_passed = 1
            GROUP BY t.assessment_id) bp) AS best_passed_scores
       FROM user_course_assignments uca
-      JOIN courses c ON c.id = uca.course_id AND c.is_active = 1
+      -- xAPI External completions (0090) have their own tab, not a row here
+      -- (owner decision X2): their companion course is left out.
+      JOIN courses c ON c.id = uca.course_id AND c.is_active = 1 AND c.xapi_completion_id IS NULL
       LEFT JOIN sessions s ON s.id = c.session_id
       WHERE uca.user_id = ${userId} AND ${orgScope('uca', scope)}
       ORDER BY uca.assigned_at ASC

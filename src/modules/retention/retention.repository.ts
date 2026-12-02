@@ -289,6 +289,8 @@ export class RetentionRepository {
         return { table: 'activity_log', where: sql`created_at < ${before}` };
       case 'scorm_datamodel_log':
         return { table: 'scorm_datamodel_log', where: sql`created_at < ${before}` };
+      case 'xapi_statements':
+        return { table: 'xapi_statements', where: sql`received_at < ${before}` };
       case 'notifications_read':
         return { table: 'notifications', where: sql`read_at IS NOT NULL AND created_at < ${before}` };
       case 'notifications_unread':
@@ -334,7 +336,11 @@ export class RetentionRepository {
     const t = sql.identifier(table);
     const rows = await this.db.all<{ file_path: string | null }>(sql`
       DELETE FROM ${t} WHERE ctid IN (SELECT ctid FROM ${t} WHERE ${where} LIMIT ${limit})
-      RETURNING ${key === 'removed_community_posts' ? sql`file_path` : sql`NULL::text AS file_path`}`);
+      RETURNING ${key === 'removed_community_posts' ? sql`file_path`
+        // xAPI (0090): the R2 key of each deleted index row, so the sweep
+        // removes the raw statement object with it.
+        : key === 'xapi_statements' ? sql`r2_key AS file_path`
+        : sql`NULL::text AS file_path`}`);
     return {
       deleted: rows.length,
       files: rows.map((r) => r.file_path).filter((p): p is string => Boolean(p)),

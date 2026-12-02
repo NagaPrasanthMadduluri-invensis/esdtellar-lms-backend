@@ -588,8 +588,9 @@ export class UsersRepository {
       lastName: string;
       email: string;
       passwordHash: string;
-      department: string | null;
-      location: string | null;
+      /** The list entry: the id is the link, the name its copy (0079). */
+      department: { id: number; name: string } | null;
+      location: { id: number; name: string } | null;
       jobRole: string | null;
       jobLevel: string | null;
       managerId?: number | null;
@@ -618,8 +619,10 @@ export class UsersRepository {
         password: input.passwordHash,
         role: input.role,
         roleId: input.roleId,
-        department: input.department,
-        location: input.location,
+        department: input.department?.name ?? null,
+        departmentId: input.department?.id ?? null,
+        location: input.location?.name ?? null,
+        locationId: input.location?.id ?? null,
         jobRole: input.jobRole,
         jobLevel: input.jobLevel,
         managerId: input.managerId ?? null,
@@ -643,8 +646,8 @@ export class UsersRepository {
       firstName: string;
       lastName: string;
       email: string;
-      department: string | null;
-      location: string | null;
+      department: { id: number; name: string } | null;
+      location: { id: number; name: string } | null;
       jobRole: string | null;
       jobLevel: string | null;
       managerId: number | null;
@@ -656,8 +659,10 @@ export class UsersRepository {
         firstName: input.firstName,
         lastName: input.lastName,
         email: input.email,
-        department: input.department,
-        location: input.location,
+        department: input.department?.name ?? null,
+        departmentId: input.department?.id ?? null,
+        location: input.location?.name ?? null,
+        locationId: input.location?.id ?? null,
         jobRole: input.jobRole,
         jobLevel: input.jobLevel,
         managerId: input.managerId,
@@ -671,7 +676,9 @@ export class UsersRepository {
         last_name: users.lastName,
         email: users.email,
         department: users.department,
+        department_id: users.departmentId,
         location: users.location,
+        location_id: users.locationId,
         job_role: users.jobRole,
         job_level: users.jobLevel,
         manager_id: users.managerId,

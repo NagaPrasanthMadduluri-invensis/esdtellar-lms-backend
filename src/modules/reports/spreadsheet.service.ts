@@ -68,9 +68,11 @@ export class SpreadsheetService {
    * their own from the welcome email, so the file never carries a credential.
    */
   buildLearnerUploadTemplate(options?: {
+    departments?: string[];
     locations?: string[];
     jobLevels?: string[];
   }): Buffer {
+    const departments = options?.departments ?? [];
     const locations = options?.locations ?? [];
     const jobLevels = options?.jobLevels ?? [];
     const workbook = XLSX.utils.book_new();
@@ -79,18 +81,19 @@ export class SpreadsheetService {
     const sampleJobLevel = jobLevels[0] ?? '';
     const altLocation = locations[1] ?? locations[0] ?? '';
     const altJobLevel = jobLevels[1] ?? jobLevels[0] ?? '';
+    const dept = (i: number) => departments[i] ?? departments[0] ?? '';
 
     const sheet = XLSX.utils.aoa_to_sheet([
       [
         'Instructions: one learner per row. Each person is emailed a link to set their own password, so there is no password column. '
         + 'Manager Email is optional: enter the EMAIL ADDRESS of an existing active user, not their name, or leave it blank. '
-        + 'Location and Job Level must match the "Valid Values" sheet exactly (see the second tab).',
+        + 'Department, Location and Job Level must match the "Valid Values" sheet exactly (see the second tab).',
         '', '', '', '', '', '', '', '',
       ],
       ['Employee ID', 'First Name', 'Last Name', 'Email', 'Department', 'Location', 'Job Role', 'Job Level', 'Manager Email'],
-      ['EMP-001', 'Alice', 'Johnson', 'alice@company.com', 'Engineering', sampleLocation, 'Software Engineer', sampleJobLevel, 'priya.n@company.com'],
-      ['EMP-002', 'Bob', 'Smith', 'bob@company.com', 'Sales', altLocation, 'Sales Manager', altJobLevel, 'priya.n@company.com'],
-      ['EMP-003', 'Carol', 'Williams', 'carol@company.com', 'HR', sampleLocation, 'HR Coordinator', sampleJobLevel, ''],
+      ['EMP-001', 'Alice', 'Johnson', 'alice@company.com', dept(0), sampleLocation, 'Software Engineer', sampleJobLevel, 'priya.n@company.com'],
+      ['EMP-002', 'Bob', 'Smith', 'bob@company.com', dept(1), altLocation, 'Sales Manager', altJobLevel, 'priya.n@company.com'],
+      ['EMP-003', 'Carol', 'Williams', 'carol@company.com', dept(2), sampleLocation, 'HR Coordinator', sampleJobLevel, ''],
     ]);
 
     sheet['!cols'] = [
@@ -101,21 +104,22 @@ export class SpreadsheetService {
     XLSX.utils.book_append_sheet(workbook, sheet, 'Learner Upload');
 
     /*
-     * A second sheet listing the exact spellings. Two independent columns, so
+     * A second sheet listing the exact spellings. Independent columns, so
      * the longer list is not padded against the shorter one. An empty list says
      * so in words rather than leaving a blank column that reads as a glitch:
      * a tenant Edstellar has not given branch locations genuinely has none.
      */
-    const rows = Math.max(locations.length, jobLevels.length, 1);
-    const validValues: string[][] = [['Valid Locations', 'Valid Job Levels']];
+    const rows = Math.max(departments.length, locations.length, jobLevels.length, 1);
+    const validValues: string[][] = [['Valid Departments', 'Valid Locations', 'Valid Job Levels']];
     for (let i = 0; i < rows; i++) {
       validValues.push([
+        departments[i] ?? (i === 0 && departments.length === 0 ? '(none set up yet)' : ''),
         locations[i] ?? (i === 0 && locations.length === 0 ? '(none set up yet)' : ''),
         jobLevels[i] ?? (i === 0 && jobLevels.length === 0 ? '(none set up yet)' : ''),
       ]);
     }
     const ref = XLSX.utils.aoa_to_sheet(validValues);
-    ref['!cols'] = [{ wch: 28 }, { wch: 28 }];
+    ref['!cols'] = [{ wch: 28 }, { wch: 28 }, { wch: 28 }];
     XLSX.utils.book_append_sheet(workbook, ref, 'Valid Values');
 
     return XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer;

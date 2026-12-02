@@ -1,3 +1,4 @@
+import { CompetenciesModule } from '@/modules/competencies/competencies.module';
 import { Module } from '@nestjs/common';
 
 import { OrgOptionsModule } from '@/modules/org-options/org-options.module';
@@ -19,7 +20,7 @@ import { SpreadsheetService } from './spreadsheet.service';
  * bulk-upload template download.
  */
 @Module({
-  imports: [ActivityModule, LearningHoursModule, LeaderboardModule, OrgOptionsModule, NotificationsModule],
+  imports: [ActivityModule, LearningHoursModule, LeaderboardModule, OrgOptionsModule, NotificationsModule, CompetenciesModule],
   controllers: [ReportsController],
   providers: [
     AnalyticsService,

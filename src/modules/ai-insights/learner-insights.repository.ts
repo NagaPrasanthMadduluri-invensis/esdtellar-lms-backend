@@ -86,7 +86,7 @@ export class LearnerInsightsRepository {
         AND c.is_active = 1
         AND c.archived_at IS NULL
         AND c.session_id IS NULL
-        AND c.external_certification_id IS NULL
+        AND c.external_certification_id IS NULL AND c.xapi_completion_id IS NULL
         AND NOT EXISTS (
           SELECT 1 FROM user_course_assignments uca
           WHERE uca.course_id = c.id

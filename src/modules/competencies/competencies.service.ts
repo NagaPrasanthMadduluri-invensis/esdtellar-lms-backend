@@ -251,6 +251,36 @@ export class CompetenciesService {
   }
 
   /**
+   * One person's gained skills, for an admin (2026-12-01). Another
+   * organization's person is a 404, never an empty list that looks real.
+   */
+  async skillsOfPerson(scope: OrgScope, userId: number) {
+    if (!(await this.repository.userInOrg(scope, userId))) {
+      throw new NotFoundException('User not found.');
+    }
+    return this.repository.listUserCompetencies(scope, userId);
+  }
+
+  /** Skills held per person, keyed by user id (people with none are absent). */
+  async skillCountsByUser(scope: OrgScope): Promise<Record<number, number>> {
+    const rows = await this.repository.skillCountsByUser(scope);
+    return Object.fromEntries(rows.map((r) => [Number(r.user_id), Number(r.skills)]));
+  }
+
+  /** Gained skills grouped by person, for a manager's team (callers pass ids they may see). */
+  async skillsByUser(scope: OrgScope, userIds: number[]) {
+    const rows = await this.repository.listCompetenciesForUsers(scope, userIds);
+    const out = new Map<number, Omit<(typeof rows)[number], 'user_id'>[]>();
+    for (const { user_id, ...rest } of rows) {
+      const key = Number(user_id);
+      const list = out.get(key);
+      if (list) list.push(rest);
+      else out.set(key, [rest]);
+    }
+    return out;
+  }
+
+  /**
    * Record competencies when a course completes. Called best-effort at the three
    * completion seams (scorm, assessments, learner) beside `autoIssue` and
    * `onCourseProgress`. It re-derives completion through the one definition, so a

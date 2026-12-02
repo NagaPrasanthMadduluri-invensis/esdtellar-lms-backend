@@ -1,3 +1,4 @@
+import { text } from 'express';
 import { join } from 'node:path';
 
 import { Logger, ValidationPipe } from '@nestjs/common';
@@ -49,6 +50,17 @@ export function configureApp(app: NestExpressApplication): void {
   app.use(securityHeaders(config.getOrThrow<string[]>('clientOrigins')));
 
   app.use(cookieParser());
+
+  /**
+   * xAPI State API documents (0091) may be plain text or binary-as-text, not
+   * just JSON (Tin Can content stores its resume data however it likes). Nest's
+   * default parsers read JSON and forms only, so the State API route gets a
+   * text parser for everything that is not JSON. Scoped to that one path.
+   */
+  app.use(
+    '/api/xapi/activities/state',
+    text({ type: (req) => !/json/i.test(String(req.headers['content-type'] ?? '')), limit: '1mb' }),
+  );
 
   /**
    * CORS. `CLIENT_ORIGIN` may name SEVERAL origins, comma-separated, which

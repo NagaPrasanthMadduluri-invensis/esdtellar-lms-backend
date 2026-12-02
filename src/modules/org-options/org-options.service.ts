@@ -1,9 +1,13 @@
-import { Injectable } from '@nestjs/common';
+import {
+  ConflictException, Injectable, UnprocessableEntityException,
+} from '@nestjs/common';
 
 import type { OrgScope } from '@/database/org-scope';
 
 import { OrgOptionsRepository } from './org-options.repository';
-import type { SetJobLevelsDto, SetLocationsDto } from './dto/org-options.dto';
+import type {
+  SetDepartmentsDto, SetJobLevelsDto, SetLocationsDto,
+} from './dto/org-options.dto';
 
 /**
  * What a new tenant starts with, so its admin is never handed an empty
@@ -19,14 +23,33 @@ export const DEFAULT_JOB_LEVELS = [
   'Executive', 'Senior', 'Manager', 'Mid', 'Junior', 'Intern',
 ];
 
+/**
+ * Every new tenant's departments: the ten the Add User form offered as a
+ * constant before departments had ids (0079). Edstellar edits them per tenant
+ * from the Workforce lists like any other entry.
+ */
+export const DEFAULT_DEPARTMENTS = [
+  'Sales', 'HR', 'Technology', 'Finance', 'Marketing',
+  'Operations', 'Legal', 'Customer Support', 'Product', 'Design',
+];
+
+/** A list entry a person can point at: the id is the link, the name is the copy. */
+export interface OptionRef {
+  id: number;
+  name: string;
+}
+
+type OptionField = 'location' | 'department' | 'job_level';
+
 @Injectable()
 export class OrgOptionsService {
   constructor(private readonly repository: OrgOptionsRepository) {}
 
-  /** Everything a form needs, in one call — two lists, one round trip. */
+  /** Everything a form needs, in one call. */
   async optionsFor(organizationId: number, activeOnly = true) {
-    const [locations, jobLevels] = await Promise.all([
+    const [locations, departments, jobLevels] = await Promise.all([
       this.repository.listLocations(organizationId, activeOnly),
+      this.repository.listDepartments(organizationId, activeOnly),
       this.repository.listJobLevels(organizationId, activeOnly),
     ]);
     return {
@@ -37,6 +60,11 @@ export class OrgOptionsService {
         country_name: l.country_name ?? null,
         state_name: l.state_name ?? null,
         is_active: l.is_active === 1,
+      })),
+      departments: departments.map((d) => ({
+        id: d.id,
+        name: d.name,
+        is_active: d.is_active === 1,
       })),
       job_levels: jobLevels.map((j) => ({
         id: j.id,
@@ -79,9 +107,82 @@ export class OrgOptionsService {
     return this.optionsFor(organizationId, false);
   }
 
+  /**
+   * Replace the departments, keeping ids. An entry with an `id` is an
+   * existing department (renamed if its name changed); one without is new.
+   * See `replaceDepartments` for why a rename must keep the id.
+   */
+  async setDepartments(organizationId: number, dto: SetDepartmentsDto) {
+    const current = await this.repository.listDepartments(organizationId, false);
+    const byId = new Map(current.map((d) => [d.id, d]));
+
+    const seenNames = new Set<string>();
+    const seenIds = new Set<number>();
+    const items: { id: number | null; name: string }[] = [];
+    for (const entry of dto.departments) {
+      const name = entry.name.trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      const id = entry.id ?? null;
+
+      if (id !== null) {
+        // Another organization's id is simply not one of ours: same answer
+        // as an id that does not exist, so nothing about it leaks.
+        if (!byId.has(id)) {
+          throw new UnprocessableEntityException(`Unknown department id ${id}`);
+        }
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+      }
+      if (seenNames.has(key)) {
+        throw new ConflictException(`"${name}" is listed twice`);
+      }
+      seenNames.add(key);
+
+      // A NEW entry spelled like an existing record is that record, so the
+      // id is reused rather than a second row attempted.
+      const existing = id === null
+        ? current.find((d) => d.name.toLowerCase() === key)
+        : undefined;
+      items.push({ id: existing?.id ?? id, name: existing?.name ?? name });
+    }
+
+    // Renaming onto the name of a department that is not in this set
+    // (retired, or removed by this save) would collide with it in the unique
+    // index: that one should be restored instead.
+    const keptIds = new Set(items.map((i) => i.id).filter((i) => i !== null));
+    for (const it of items) {
+      const clash = current.find(
+        (d) => d.name.toLowerCase() === it.name.toLowerCase()
+          && d.id !== it.id && !keptIds.has(d.id),
+      );
+      if (clash) {
+        throw new ConflictException(
+          `Another department is already called "${it.name}". Restore that one instead of renaming this one to it.`,
+        );
+      }
+    }
+
+    try {
+      await this.repository.replaceDepartments(organizationId, items);
+    } catch (error) {
+      // Two entries swapping names in one save can still meet in the unique
+      // index mid-statement. Rare, and a second save in two steps works.
+      if ((error as { code?: string })?.code === '23505'
+        || (error as { cause?: { code?: string } })?.cause?.code === '23505') {
+        throw new ConflictException('Two departments would have the same name. Save the renames one at a time.');
+      }
+      throw error;
+    }
+    return this.optionsFor(organizationId, false);
+  }
+
   /** Called when a tenant is created. */
   async seedDefaults(organizationId: number) {
-    await this.repository.seedJobLevels(organizationId, DEFAULT_JOB_LEVELS);
+    await Promise.all([
+      this.repository.seedJobLevels(organizationId, DEFAULT_JOB_LEVELS),
+      this.repository.seedDepartments(organizationId, DEFAULT_DEPARTMENTS),
+    ]);
   }
 
   /* ── Validation, replacing the old `@IsIn` on a constant ───────────────
@@ -93,19 +194,36 @@ export class OrgOptionsService {
    * (§3: business rules are the service's).
    */
 
-  /** Is this a branch location this organization actually offers? */
+  /**
+   * Is this a branch location this organization actually offers? Returns the
+   * entry, so the caller stores its id and the list's spelling together.
+   */
   async assertLocation(
     organizationId: number,
     value: string | null | undefined,
-  ): Promise<string | null> {
-    return this.assertOneOf(organizationId, value, 'location');
+  ): Promise<OptionRef | null> {
+    if (isBlank(value)) return null;
+    const rows = await this.repository.listLocations(organizationId, true);
+    return match(value, rows, 'location');
+  }
+
+  /** Same, for a Department (0079). */
+  async assertDepartment(
+    organizationId: number,
+    value: string | null | undefined,
+  ): Promise<OptionRef | null> {
+    if (isBlank(value)) return null;
+    const rows = await this.repository.listDepartments(organizationId, true);
+    return match(value, rows, 'department');
   }
 
   async assertJobLevel(
     organizationId: number,
     value: string | null | undefined,
   ): Promise<string | null> {
-    return this.assertOneOf(organizationId, value, 'job_level');
+    if (isBlank(value)) return null;
+    const rows = await this.repository.listJobLevels(organizationId, true);
+    return match(value, rows, 'job_level')?.name ?? null;
   }
 
   /**
@@ -127,33 +245,25 @@ export class OrgOptionsService {
    * a spelling the form refuses.
    */
   async optionCheckers(organizationId: number): Promise<{
-    location: (value: string | null | undefined) => string | null;
+    location: (value: string | null | undefined) => OptionRef | null;
+    department: (value: string | null | undefined) => OptionRef | null;
     jobLevel: (value: string | null | undefined) => string | null;
   }> {
-    const [locations, jobLevels] = await Promise.all([
+    const [locations, departments, jobLevels] = await Promise.all([
       this.repository.listLocations(organizationId, true),
+      this.repository.listDepartments(organizationId, true),
       this.repository.listJobLevels(organizationId, true),
     ]);
     return {
       location: (value) => match(value, locations, 'location'),
-      jobLevel: (value) => match(value, jobLevels, 'job_level'),
+      department: (value) => match(value, departments, 'department'),
+      jobLevel: (value) => match(value, jobLevels, 'job_level')?.name ?? null,
     };
   }
+}
 
-  private async assertOneOf(
-    organizationId: number,
-    value: string | null | undefined,
-    field: 'location' | 'job_level',
-  ): Promise<string | null> {
-    if (value === undefined || value === null || value === '') return null;
-
-    const rows =
-      field === 'location'
-        ? await this.repository.listLocations(organizationId, true)
-        : await this.repository.listJobLevels(organizationId, true);
-
-    return match(value, rows, field);
-  }
+function isBlank(value: string | null | undefined): boolean {
+  return value === undefined || value === null || String(value).trim() === '';
 }
 
 /**
@@ -168,15 +278,15 @@ export class OrgOptionsService {
  */
 function match(
   value: string | null | undefined,
-  rows: { name: string }[],
-  field: 'location' | 'job_level',
-): string | null {
-  if (value === undefined || value === null || value === '') return null;
+  rows: { id: number; name: string }[],
+  field: OptionField,
+): OptionRef | null {
+  if (isBlank(value)) return null;
 
   const hit = rows.find(
     (r) => r.name.toLowerCase() === String(value).trim().toLowerCase(),
   );
-  if (hit) return hit.name;
+  if (hit) return { id: hit.id, name: hit.name };
 
   throw new OptionNotOfferedError(field, rows.map((r) => r.name));
 }
@@ -186,15 +296,21 @@ function match(
  * HTTP shape. A repository never throws HTTP (§3.1) and neither should this —
  * the bulk importer wants to report it per row, not fail the request.
  */
+const FIELD_LABELS: Record<OptionField, { one: string; many: string }> = {
+  location: { one: 'Location', many: 'branch locations' },
+  department: { one: 'Department', many: 'departments' },
+  job_level: { one: 'Job level', many: 'job levels' },
+};
+
 export class OptionNotOfferedError extends Error {
   constructor(
-    readonly field: 'location' | 'job_level',
+    readonly field: OptionField,
     readonly valid: string[],
   ) {
     super(
       valid.length === 0
-        ? `No ${field === 'location' ? 'branch locations' : 'job levels'} have been set up for this organization yet. Ask Edstellar to add them.`
-        : `${field === 'location' ? 'Location' : 'Job level'} must be one of: ${valid.join(', ')}`,
+        ? `No ${FIELD_LABELS[field].many} have been set up for this organization yet. Ask Edstellar to add them.`
+        : `${FIELD_LABELS[field].one} must be one of: ${valid.join(', ')}`,
     );
   }
 }

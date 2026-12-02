@@ -209,10 +209,11 @@ export class OrganizationsService implements OnModuleInit {
 
     const contract = contractState(row.contract_end);
     const seats = await this.seats.usage(scope);
-    const [communityEnabled, leaderboard, defaultLocale] = await Promise.all([
+    const [communityEnabled, leaderboard, defaultLocale, linkedinPageId] = await Promise.all([
       this.repository.getCommunityEnabled(scope.organizationId),
       this.repository.getLeaderboardSettings(scope.organizationId),
       this.repository.getDefaultLocale(scope.organizationId),
+      this.repository.getLinkedInPageId(scope.organizationId),
     ]);
 
     return {
@@ -235,6 +236,9 @@ export class OrganizationsService implements OnModuleInit {
         certificate_prefix: row.certificate_prefix ?? null,
         certificate_signatory_name: row.certificate_signatory_name ?? null,
         certificate_signatory_title: row.certificate_signatory_title ?? null,
+        // LinkedIn Company Page ID (0081): makes the employer the issuer, with
+        // its logo, when a learner adds a certificate to LinkedIn.
+        linkedin_page_id: linkedinPageId,
         created_at: row.created_at,
 
         /** Read-only here. Written only by `@PlatformAdmin()` routes. */
@@ -298,6 +302,7 @@ export class OrganizationsService implements OnModuleInit {
             : 0,
       leaderboardNameDisplay: dto.leaderboard_name_display,
       defaultLocale: dto.default_locale,
+      linkedinPageId: dto.linkedin_page_id,
     });
     return this.getOwnOrganization(scope);
   }
@@ -636,6 +641,16 @@ export class OrganizationsService implements OnModuleInit {
       throw new ConflictException('Email already in use');
     }
 
+    // The same closed list the tenant's own forms use, stored by id (0079).
+    let department: { id: number; name: string } | null;
+    try {
+      department = await this.orgOptions.assertDepartment(organizationId, input.department);
+    } catch (error) {
+      throw new UnprocessableEntityException(
+        error instanceof Error ? error.message : 'Invalid department',
+      );
+    }
+
     const user = await this.repository.createUser(organizationId, {
       firstName: input.firstName,
       lastName: input.lastName,
@@ -643,7 +658,7 @@ export class OrganizationsService implements OnModuleInit {
       passwordHash: await hashPassword(input.password),
       roleId: input.roleId,
       role: input.role,
-      department: input.department ?? null,
+      department,
       jobRole: input.jobRole ?? null,
     });
 

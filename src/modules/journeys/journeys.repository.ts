@@ -391,11 +391,13 @@ export class JourneysRepository {
       SELECT id, name,
              CASE WHEN session_id IS NOT NULL
                   THEN 'it is a live session, which learners join through its roster'
+                  WHEN xapi_completion_id IS NOT NULL
+                  THEN 'it is a course completed outside Spectra LMS'
                   ELSE 'it is an externally completed certification' END AS reason
       FROM courses
       WHERE id IN ${idList(courseIds)}
         AND ${contentScope('courses', scope)}
-        AND (session_id IS NOT NULL OR external_certification_id IS NOT NULL)
+        AND (session_id IS NOT NULL OR external_certification_id IS NOT NULL OR xapi_completion_id IS NOT NULL)
       ORDER BY name
     `);
   }

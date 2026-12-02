@@ -1,0 +1,24 @@
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+
+import { UpdateOrgSettingsDto } from './org-settings.dto';
+
+async function errorsFor(value: unknown) {
+  const dto = plainToInstance(UpdateOrgSettingsDto, { linkedin_page_id: value });
+  return (await validate(dto)).filter((e) => e.property === 'linkedin_page_id');
+}
+
+describe('UpdateOrgSettingsDto.linkedin_page_id (0081)', () => {
+  it('accepts a numeric LinkedIn Company Page ID', async () => {
+    expect(await errorsFor('1234567')).toHaveLength(0);
+  });
+  it('accepts null and an empty string, which clear it', async () => {
+    expect(await errorsFor(null)).toHaveLength(0);
+    const dto = plainToInstance(UpdateOrgSettingsDto, { linkedin_page_id: '  ' });
+    expect(dto.linkedin_page_id).toBeNull();
+  });
+  it('refuses anything that is not digits', async () => {
+    expect(await errorsFor('lumen-works')).toHaveLength(1);
+    expect(await errorsFor('123 456')).toHaveLength(1);
+  });
+});

@@ -33,6 +33,26 @@ import {
 @Controller('admin/skills')
 @Roles('admin')
 export class AdminSkillsController {
+  /**
+   * Skills held per person (the Users list's Skills column, 2026-12-01).
+   * `view_employees`, the same permission as the Users page itself.
+   */
+  @Get('people')
+  @Permissions('view_employees')
+  async peopleCounts(@CurrentScope() scope: OrgScope) {
+    return { counts: await this.competencies.skillCountsByUser(scope) };
+  }
+
+  /** One person's gained skills (their detail popup). Another org's person is 404. */
+  @Get('people/:userId')
+  @Permissions('view_employees')
+  async person(
+    @CurrentScope() scope: OrgScope,
+    @Param('userId', ParseIntPipe) userId: number,
+  ) {
+    return { skills: await this.competencies.skillsOfPerson(scope, userId) };
+  }
+
   constructor(
     private readonly competencies: CompetenciesService,
     private readonly publicId: PublicIdService,

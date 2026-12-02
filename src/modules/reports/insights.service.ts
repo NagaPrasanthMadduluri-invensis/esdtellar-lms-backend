@@ -14,6 +14,7 @@ import {
   type TruncUnit,
 } from './insights.repository';
 import type { InsightTone } from './analytics.service';
+import { CompetenciesService } from '@/modules/competencies/competencies.service';
 import {
   buildPeriods,
   foldByPeriod,
@@ -127,6 +128,8 @@ export class InsightsService {
     private readonly orgOptions: OrgOptionsService,
     /** The Action Required panel's Nudge button sends through here (§10.30). */
     private readonly notifications: NotificationsService,
+    /** Gained skills for the Individual report (2026-12-01). */
+    private readonly competencies: CompetenciesService,
   ) {}
 
   // ═══════════════════════════ ANALYTICS ═══════════════════════════════
@@ -425,14 +428,38 @@ export class InsightsService {
   /** An Individual report — one person, every course and attempt they have. */
   async buildIndividual(scope: OrgScope, userId: number, windowKey: string) {
     const w = reportWindow(windowKey);
-    const [learners, assignments, attempts, minutes] = await Promise.all([
+    const [learners, assignments, attempts, minutes, skills] = await Promise.all([
       this.repository.learnersFiltered(scope, {}, userId),
       this.repository.assignmentsFiltered(scope, {}, userId),
       this.repository.attemptsFiltered(scope, {}, userId),
       this.hours.minutesByUserInWindow(scope, w.from, w.to),
+      this.competencies.listMyCompetencies(scope, userId),
     ]);
     const person = learners[0] ?? null;
-    if (!person) return { window: w.label, person: null, report: null };
+    if (!person) return { window: w.label, person: null, report: null, skillsReport: null };
+
+    /*
+     * Their gained skills, all-time (a skill held is held whatever the window),
+     * as a second table that rides along in the spreadsheet too (2026-12-01).
+     */
+    const skillsReport: BuiltReport = {
+      key: 'individual_skills',
+      title: `Skills held: ${person.first_name} ${person.last_name}`,
+      kpis: [
+        { label: 'Skills held', value: String(skills.length) },
+        { label: 'Advanced', value: String(skills.filter((s) => s.level === 'advanced').length) },
+        { label: 'Skill areas', value: String(new Set(skills.map((s) => s.domain ?? '')).size) },
+      ],
+      columns: ['Skill', 'Area', 'Level', 'From course', 'Earned'],
+      rows: skills.map((s) => [
+        s.skill,
+        s.domain ?? '—',
+        s.level.charAt(0).toUpperCase() + s.level.slice(1),
+        s.source_course ?? '—',
+        String(s.earned_at).slice(0, 10),
+      ]),
+      totalRows: skills.length,
+    };
 
     const inWindow = assignments.filter((a) =>
       within(a.last_completed_at ?? a.assigned_at, w),
@@ -474,6 +501,7 @@ export class InsightsService {
         job_level: person.job_level,
       },
       report,
+      skillsReport,
     };
   }
 

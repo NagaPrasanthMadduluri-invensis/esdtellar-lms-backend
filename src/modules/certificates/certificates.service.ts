@@ -1,3 +1,4 @@
+import { addToProfileUrl, shareUrl, type LinkedInIssuer } from '@/common/linkedin';
 import { formatSessionDates } from '@/common/session-schedule';
 
 import {
@@ -585,17 +586,47 @@ export class CertificatesService {
   }
 
   async listForLearner(scope: OrgScope, userId: number) {
-    const rows = await this.repository.listForLearner(scope, userId);
-    return rows.map((row) => ({
-      id: row.id,
-      certificateCode: row.certificateCode,
-      courseName: row.courseName,
-      journeyName: row.journeyName,
-      kind: this.certificateKind(row),
-      issuedAt: row.issuedAt,
-      finalScore: row.finalScore,
-      isRevoked: row.isRevoked === 1,
-    }));
+    const [rows, org] = await Promise.all([
+      this.repository.listForLearner(scope, userId),
+      this.repository.linkedInIssuer(scope),
+    ]);
+    const issuer: LinkedInIssuer = {
+      name: org?.name ?? '',
+      pageId: org?.pageId ?? null,
+      isPlatform: Boolean(org?.isPlatform),
+    };
+    return rows.map((row) => {
+      const isRevoked = row.isRevoked === 1;
+      const verify = this.verifyUrl(row.certificateCode);
+      return {
+        id: row.id,
+        certificateCode: row.certificateCode,
+        courseName: row.courseName,
+        journeyName: row.journeyName,
+        kind: this.certificateKind(row),
+        issuedAt: row.issuedAt,
+        finalScore: row.finalScore,
+        isRevoked,
+        verifyUrl: verify,
+        // LinkedIn's public links (owner, 2026-12-02). None for a revoked
+        // certificate: adding a revoked credential to a profile is the one
+        // thing these links must not help with.
+        linkedin: isRevoked
+          ? null
+          : {
+              addToProfileUrl: addToProfileUrl(
+                {
+                  title: row.courseName || row.journeyName || 'Certificate',
+                  code: row.certificateCode,
+                  issuedAt: row.issuedAt ?? null,
+                  verifyUrl: verify,
+                },
+                issuer,
+              ),
+              shareUrl: shareUrl(verify),
+            },
+      };
+    });
   }
 
   async getForLearner(scope: OrgScope, id: number, userId: number) {

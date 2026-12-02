@@ -405,7 +405,7 @@ export class SurveysRepository {
          AND c.is_active = 1
          AND c.archived_at IS NULL
          AND c.session_id IS NULL
-         AND c.external_certification_id IS NULL
+         AND c.external_certification_id IS NULL AND c.xapi_completion_id IS NULL
          AND c.feedback_enabled = 1
          AND c.organization_id IN (${scope.organizationId}, ${scope.platformOrganizationId})
          -- Finished: has lessons, and none of them outstanding.

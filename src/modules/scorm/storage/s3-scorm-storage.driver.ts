@@ -1,3 +1,4 @@
+import { detectStandard } from '@/common/xapi-package';
 import type { Readable } from 'node:stream';
 
 import { Injectable, Logger } from '@nestjs/common';
@@ -99,7 +100,7 @@ export class S3ScormStorageDriver implements ScormStorageDriver {
     packageDir: string,
     buffer: Buffer,
     organizationId: number,
-  ): Promise<{ manifestXml: string; storagePrefix: string } | null> {
+  ): Promise<{ manifestXml: string; manifestName: string; storagePrefix: string } | null> {
     // Touches `this.r2.requireConfigured()` first so a missing credential is a
     // clean 503 before the CPU is spent decompressing a 100 MB archive.
     this.r2.requireConfigured();
@@ -125,9 +126,10 @@ export class S3ScormStorageDriver implements ScormStorageDriver {
 
     if (entries.length === 0) return null;
 
-    const manifestEntry = entries.find(
-      ({ name }) => name.toLowerCase() === 'imsmanifest.xml',
-    );
+    // imsmanifest.xml (SCORM), else cmi5.xml or tincan.xml (xAPI packages,
+    // 0091), at the root of the zip. detectStandard decides the precedence.
+    const detected = detectStandard(entries.map(({ name }) => name).filter((n) => !n.includes('/')));
+    const manifestEntry = detected ? entries.find(({ name }) => name === detected.manifest) : undefined;
     if (!manifestEntry) return null;
 
     const written: string[] = [];
@@ -158,6 +160,7 @@ export class S3ScormStorageDriver implements ScormStorageDriver {
 
       return {
         manifestXml: manifestEntry.entry.getData().toString('utf-8'),
+        manifestName: manifestEntry.name.toLowerCase(),
         storagePrefix,
       };
     } catch (error) {

@@ -145,6 +145,17 @@ export class UpdateOrgSettingsDto {
   leaderboard_name_display?: LeaderboardNameDisplay;
 
   /**
+   * The organisation's LinkedIn Company Page ID (0081): the number in the page's
+   * admin address, linkedin.com/company/<number>/admin. It makes the employer
+   * the issuer, with its logo, when a learner adds a certificate to LinkedIn.
+   * Digits only; null or an empty string clears it.
+   */
+  @IsOptional()
+  @Transform(nullable)
+  @Matches(/^\d{1,20}$/, { message: 'linkedin_page_id must be the numeric LinkedIn Company Page ID' })
+  linkedin_page_id?: string | null;
+
+  /**
    * The language this organisation's people see unless they pick their own
    * (0077, `specs/i18n.md`). Course content is never translated.
    */

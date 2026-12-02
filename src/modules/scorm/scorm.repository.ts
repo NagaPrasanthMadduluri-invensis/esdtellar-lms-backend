@@ -302,6 +302,7 @@ export class ScormRepository {
         id: scormPackages.id,
         title: scormPackages.title,
         version: scormPackages.version,
+        standard: scormPackages.standard,
       })
       .from(scormPackages)
       .where(
@@ -434,7 +435,7 @@ export class ScormRepository {
 
   async listForLearner(scope: OrgScope, userId: number) {
     return this.db.all(sql`
-      SELECT sp.id, sp.public_id, sp.title, sp.version, sp.entry_point, sp.package_dir,
+      SELECT sp.id, sp.public_id, sp.title, sp.version, sp.standard, sp.entry_point, sp.package_dir,
              sp.created_at, c.name AS course_name, usa.assigned_at,
              st.lesson_status, st.completion_status, st.success_status,
              st.score_raw, st.score_max, st.total_time,
@@ -489,13 +490,38 @@ export class ScormRepository {
     return rows.length > 0;
   }
 
+  /**
+   * What launching an xAPI package needs (0091): its standard, files and
+   * activity. Content-scoped like every package read; access is checked by the
+   * service before this is reached.
+   */
+  async findLaunchPackage(scope: OrgScope, packageId: number) {
+    const rows = await this.db.all<{
+      id: number;
+      title: string;
+      standard: 'scorm' | 'tincan' | 'cmi5';
+      entry_point: string;
+      package_dir: string;
+      activity_id: string | null;
+      cmi5_move_on: string | null;
+      cmi5_mastery_score: string | null;
+    }>(sql`
+      SELECT sp.id, sp.title, sp.standard, sp.entry_point, sp.package_dir, sp.activity_id,
+             sp.cmi5_move_on, sp.cmi5_mastery_score
+      FROM scorm_packages sp
+      WHERE sp.id = ${packageId} AND sp.is_active = 1 AND ${contentScope('sp', scope)}
+      LIMIT 1
+    `);
+    return rows[0] ?? null;
+  }
+
   async findAccessiblePackage(
     scope: OrgScope,
     userId: number,
     packageId: number,
   ) {
     const rows = await this.db.all(sql`
-      SELECT sp.id, sp.public_id, sp.title, sp.version, sp.entry_point, sp.package_dir,
+      SELECT sp.id, sp.public_id, sp.title, sp.version, sp.standard, sp.entry_point, sp.package_dir,
              c.name AS course_name
       FROM scorm_packages sp
       LEFT JOIN courses c ON c.id = sp.course_id

@@ -560,6 +560,8 @@ paragraphs. That is courtesy; this is enforcement.
 | `RETENTION_DRY_RUN` | no (`true`) | When enabled, `true` only COUNTS and logs; set `false` to actually anonymise. Review the dry-run count first |
 | `RETENTION_DEACTIVATED_USER_DAYS` | no (365) | Days after deactivation before a user's PII is anonymised |
 | `RETENTION_AUDIT_LOG_DAYS` · `_ACTIVITY_LOG_DAYS` · `_SCORM_LOG_DAYS` | no (365 each) | Time limits for everybody (§10.48) |
+| `RETENTION_XAPI_STATEMENT_DAYS` | no (365) | Raw xAPI statements: R2 object and index row deleted together (§10.73) |
+| `XAPI_STORE_DRIVER` | no (`r2`) | Where raw xAPI statements go: `r2` (the media R2 bucket) or `file` (under `UPLOAD_STORAGE_PATH`; the e2e suite) (§10.73) |
 | `RETENTION_READ_NOTIFICATION_DAYS` · `_UNREAD_NOTIFICATION_DAYS` | no (180 · 365) | Read notifications 6 months, unread 12 |
 | `RETENTION_FAILED_EMAIL_DAYS` · `_DATA_REQUEST_DAYS` · `_RESET_TOKEN_DAYS` | no (180 · 1095 · 30) | Failed emails, closed privacy requests, expired reset tokens |
 | `RETENTION_REMOVED_COMMUNITY_DAYS` · `_REFERRAL_DAYS` · `_CERTIFICATE_FILE_DAYS` | no (30 · 365 · 365) | Removed posts purged, unconverted referrals, external-certificate scans after the decision |
@@ -6038,3 +6040,141 @@ logs and the email goes without the file.
 - Not attached: a learner with nothing datable (no dates, or no batch yet),
   and every other email type. Rescheduled and cancelled emails carry none yet.
 - The worker sends it: a deploy needs the worker restarted as well as the API.
+
+### 10.71 Departments and Locations by id (0079, 2026-12-01)
+
+**Decision (owner):** Departments become records with an id, and a person points
+at their Department and Location by id, so a later HRIS integration matches by
+id rather than by spelling. Nothing else from the HRIS schema was adopted.
+
+- `organization_departments` is the third Workforce list, built like
+  `organization_locations` / `organization_job_levels` (0031): platform-curated,
+  replace-not-diff, removal is a deactivation. Plain names, no type or hierarchy.
+  New tenants are seeded with the ten names the Add User form used to hard-code.
+- `users.department_id` / `users.location_id` carry composite FKs to
+  `(organization_id, id)`, so a person can only point at their own org's entry.
+- **The name columns stay as copies.** `users.department` / `users.location` are
+  written in the same statement as the id, and a department rename rewrites the
+  copy for every member in the same transaction. That is why reports, the
+  leaderboard, assign-by-department, session audiences and AI insights changed
+  zero lines. Nothing new may read the name columns.
+- `PUT /platform/organizations/:id/options/departments` takes `{ id?, name }`:
+  an entry with its id keeps that record (renamed if the name changed); one
+  without is new, or reuses a retired record of the same name. Another org's id
+  is a 422; a duplicate or a rename onto an entry outside the set is a 409.
+- Departments are now validated like Locations on every write path (Add/Edit
+  User, Bulk import per row, platform-created users). Free text that used to be
+  accepted is refused. The migration backfilled every existing name, merging
+  case-only variants into one entry, so no existing person lost theirs.
+- `hub_id` / `remote_id` on both lists are reserved for the HRIS (hub `id` and
+  HR-system `remote_id`); nothing writes them yet.
+- The migration's backfill statements run on every boot (they are idempotent),
+  which also links rows inserted by scripts that write only the name.
+- **People too (0080):** `users.hub_id` / `users.remote_id`, same meaning as on
+  the lists. Nullable by design: only people synced from an HRMS get them;
+  manual and bulk-imported people, outside trainers, platform admins and every
+  organization without an HRMS stay NULL. `hub_id` is unique per organization
+  when set (partial index), so one HR record can never link to two accounts;
+  `remote_id` is not a key. Nothing writes either yet.
+
+
+### 10.72 LinkedIn links for certificates (0081, 2026-12-02)
+
+Owner decision: learners add a certificate to their LinkedIn profile, and share it,
+with the EMPLOYER as issuer. Both links are LinkedIn's public ones (Add to Profile,
+share-offsite), so no partnership or API key is involved.
+
+- **Built server-side.** `GET /learner/certificates` returns `verifyUrl` and
+  `linkedin: { addToProfileUrl, shareUrl }` per certificate, from `common/linkedin.ts`.
+  The browser renders links; it never assembles issuer or URL logic.
+- **Issuer.** `organizations.linkedin_page_id` (0081, nullable text, digits only,
+  written through `PATCH /admin/organization` under `manage_organization`). With it the
+  link sends `organizationId` (LinkedIn shows the employer's logo); without it,
+  `organizationName`. The Platform organization uses `EDSTELLAR_LINKEDIN_PAGE_ID`, a
+  placeholder until the owner supplies it, falling back to the name "Edstellar".
+- **Revoked certificates get no links** (`linkedin: null`).
+- **Verify page preview.** `/verify/[code]` renders Open Graph and Twitter tags from the
+  public verify endpoint (server-side `generateMetadata`, revalidated every 5 minutes),
+  limited to what the page already shows publicly.
+- **LinkedIn Learning** is a client-side preset on the external certification claim
+  (awarding body "LinkedIn Learning"); no schema change, no new route. xAPI and the
+  LinkedIn Learning enterprise routes are deferred to a pilot customer (owner, Q5).
+
+### 10.73 xAPI receive: Spectra LMS as a Learning Record Store (0090, 2026-12-02)
+
+Owner decisions X1 to X6 and R1, R2. Module `modules/xapi`, three controllers for
+three audiences: `LrsController` (the provider's server), `AdminIntegrationsController`
+(`manage_integrations`, a new permission granted to every system admin role by the
+migration, with the 0052 perm_version bump), `LearnerExternalCompletionsController`.
+
+- **Authentication is the connection, not a person.** The LRS routes are `@Public()`
+  in the session sense and guarded by `XapiClientGuard`: a one-hour HMAC bearer from
+  `POST xapi/oauth/token` (client credentials, the grant LinkedIn Learning uses), or
+  HTTP Basic with the client id and secret. The secret is stored as a scrypt hash
+  (`password.util`) and shown once. The connection decides the organisation every
+  statement is written into; nothing in the request can choose it. Rate limited per IP.
+- **Raw JSON in R2, an index row in Postgres (R1).** `xapi/<org>/<yyyy>/<mm>/<id>.json`
+  through `XapiStatementStore` (`storage/`), whose R2 driver reuses MediaModule's
+  `R2StorageService`; `XAPI_STORE_DRIVER=file` swaps in a disk driver (the e2e suite has
+  no R2). `XapiStoreModule` stands alone so the worker's retention sweep can delete
+  objects without the rest of the module.
+- **Never lose a completion because storage is down (R2).** The row is written with the
+  JSON in `raw_pending`, the completion is recorded, THEN the object is uploaded and the
+  pending copy cleared. A failed upload leaves it pending; `flushPending()` runs after
+  every LRS request and stops at the first failure. The admin detail route and matching
+  read the pending copy when there is one, else R2 (503 when R2 is unreachable).
+- **What a statement does.** Idempotent on statement id per organisation. `completed` or
+  `passed` for an ACTIVE person (email, case-insensitive) upserts an `external_completions`
+  row (first completion date kept, best score kept) and builds a companion course the way
+  an approved External certification does (§10.26): course with `xapi_completion_id`,
+  one `external` lesson of the statement's duration (else the connection's default hours,
+  else 0), assignment and lesson completion dated at the statement. No certificate is
+  issued (the SQL path never calls `autoIssue`). `failed`/`progressed` are recorded
+  against the person; other verbs are `ignored`; an unknown email is `unmatched` and waits
+  for an Admin to match or discard it. Never creates an account.
+- **Where those companion courses appear.** Every list that excludes External
+  certification companions now also excludes `xapi_completion_id` ones (catalogue, course
+  library, reminders, surveys, skills, AI insights, peers, paths refuse them), AND the
+  learner's `assignedCourses` leaves them out at the repository, unlike sessions (§10.7):
+  the owner put them in their own My Courses tab, so they drop out of the Home and
+  progress course counts too. Learning hours read `user_lesson_completions` and still
+  count them. Points: `course_completed` is paid (owner decision X2), `finished_early` is
+  not (the assignment is dated at the completion, so it would always look early).
+- **Retention.** `xapi_statements` is a purge category (`received_at`); the batch returns
+  each row's `r2_key` and the sweep deletes those objects after the rows (dry-run counts
+  only). External completions stay.
+
+### 10.74 xAPI packages beside SCORM (0091, 2026-12-02)
+
+Owner decision X1b/X2: admins upload Tin Can and cmi5 packages into the SCORM library, and
+their completions count EXACTLY like SCORM.
+
+- **One library, one storage, one player.** `scorm_packages` gains `standard`
+  (`scorm|tincan|cmi5`), `activity_id`, `cmi5_move_on`, `cmi5_mastery_score`. The R2 driver
+  detects the root manifest (`common/xapi-package.ts` `detectStandard`; imsmanifest wins if a
+  zip has both) and the upload parses `tincan.xml` (the activity with a `<launch>`) or
+  `cmi5.xml` (the first AU; an AU hosted outside the zip is refused with a 422).
+- **Scored by ScormService, not a parallel path.** A launched package's statement is turned
+  into the CMI record a SCORM 2004 commit would produce (`statementToCmi`) and handed to
+  `ScormService.saveTracking`, so lesson completion, attempts, certificates, journeys,
+  competencies and hours are the SCORM code, unchanged. XapiModule imports ScormModule (no
+  cycle). Progressed never regresses a finish; a later failed never undoes a pass.
+- **Per-launch credential.** `xapi_launches` row per launch: HTTP Basic `lx<id>:<secret>`,
+  secret = HMAC(server key, id + registration) so a cmi5 fetch can hand it out once without
+  storing it; only its sha256 is stored. Scoped to one learner + one package + org, 8 hours.
+  The guard routes `lx<digits>` users to it; connection credentials never reach the State API
+  (403). The statement's actor is ignored: the launch decides the learner.
+- **Statements stored like the rest** (index row, raw to R2, pending fallback, retention), with
+  `connection_id` NULL and `launch_id` + `package_id` set; the admin Received list (connection
+  statements) does not show them, the SCORM attempts dialog does (via `scorm_attempts`).
+- **Endpoint from the client.** The launch body carries the LRS URL as the browser knows it
+  (`NEXT_PUBLIC_SERVER_URL` + `/api/xapi/`), validated to end in `/api/xapi/`, because the API
+  may sit behind a proxy and cannot know its own public origin.
+- **State API** (`xapi_state`): GET/PUT/POST(JSON merge)/DELETE by activityId + stateId +
+  registration for the launch's learner and package; a text body parser is mounted on that
+  one path because content stores resume data as plain text.
+- **Deferred:** multi-AU cmi5 courses (first AU only), cmi5 `abandoned`/`waived` and moveOn
+  evaluation by the LMS (the content's own completed/passed is honoured), agent profile and
+  statement query (GET statements) APIs, and an upload test with real bytes (the e2e stack has
+  no R2: rows are written directly, like scorm.e2e-spec).
+

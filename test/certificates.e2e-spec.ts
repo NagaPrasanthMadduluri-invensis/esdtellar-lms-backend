@@ -105,6 +105,35 @@ describe('certificates', () => {
     expect(u.body).toEqual(expect.objectContaining({ found: false, valid: false, learnerName: null }));
   });
 
+  it('GET /learner/certificates carries LinkedIn links naming the learner\'s organisation; a revoked one carries none', async () => {
+    const { cert, me, course } = await completed();
+    const [row] = (await me.get('/api/learner/certificates').expect(200)).body.certificates.filter((c: { id: number }) => c.id === cert.id);
+    expect(row.verifyUrl).toMatch(new RegExp(`/verify/${cert.certificate_code}$`));
+    const add = new URL(row.linkedin.addToProfileUrl);
+    expect(add.origin + add.pathname).toBe('https://www.linkedin.com/profile/add');
+    expect(add.searchParams.get('name')).toBe(course.name);
+    expect(add.searchParams.get('certId')).toBe(cert.certificate_code);
+    expect(add.searchParams.get('certUrl')).toBe(row.verifyUrl);
+    // No page ID set for Org A: the employer is named, not Edstellar.
+    expect(add.searchParams.get('organizationName')).toBe('Org A E2E');
+    expect(row.linkedin.shareUrl).toBe(`https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(row.verifyUrl)}`);
+
+    // With the organisation's LinkedIn page ID set, the link carries the ID.
+    await adminA.patch('/api/admin/organization').send({ linkedin_page_id: '7654321' }).expect(200);
+    const again = (await me.get('/api/learner/certificates')).body.certificates.find((c: { id: number }) => c.id === cert.id);
+    expect(new URL(again.linkedin.addToProfileUrl).searchParams.get('organizationId')).toBe('7654321');
+    // Org B's setting never reaches Org A's learners.
+    await adminB.patch('/api/admin/organization').send({ linkedin_page_id: '1111111' }).expect(200);
+    const still = (await me.get('/api/learner/certificates')).body.certificates.find((c: { id: number }) => c.id === cert.id);
+    expect(new URL(still.linkedin.addToProfileUrl).searchParams.get('organizationId')).toBe('7654321');
+    await adminA.patch('/api/admin/organization').send({ linkedin_page_id: null }).expect(200);
+    await adminB.patch('/api/admin/organization').send({ linkedin_page_id: null }).expect(200);
+
+    await adminA.delete(`/api/admin/certificates/${cert.id}`).expect(200);
+    const revoked = (await me.get('/api/learner/certificates')).body.certificates.find((c: { id: number }) => c.id === cert.id);
+    expect(revoked.linkedin).toBeNull();
+  });
+
   it('revoke keeps the row and shows revoked on verify; reinstate gives a new code and the old one stops verifying', async () => {
     const { cert, me } = await completed();
     await learnerA.delete(`/api/admin/certificates/${cert.id}`).expect(403);

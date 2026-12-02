@@ -226,7 +226,7 @@ export class ReportsController {
       response,
       'Individual report',
       built.window,
-      built.report ? [built.report] : [],
+      [built.report, built.skillsReport].filter((r): r is NonNullable<typeof r> => !!r),
       person,
       built.person?.name,
     );

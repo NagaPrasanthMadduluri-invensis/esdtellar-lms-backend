@@ -79,7 +79,7 @@ export interface ScormStorageDriver {
     packageDir: string,
     buffer: Buffer,
     organizationId: number,
-  ): Promise<{ manifestXml: string; storagePrefix: string | null } | null>;
+  ): Promise<{ manifestXml: string; manifestName: string; storagePrefix: string | null } | null>;
 
   /** Best-effort teardown of everything under a package. Never throws. */
   remove(location: PackageLocation): Promise<void>;

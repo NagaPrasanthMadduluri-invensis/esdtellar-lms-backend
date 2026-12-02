@@ -276,10 +276,10 @@ describe('roles and permissions', () => {
 
     it('creates a person on a chosen role, with no password set by anyone and a welcome link', async () => {
       const email = `${uniq('deleg')}@${R.slug}.e2e.test`;
-      const res = await sa.post(`/api/platform/organizations/${R.publicId}/users`).send({ firstName: 'Del', lastName: 'Egated', email, roleId: R.roles.manager, department: 'Ops', password: 'Typed-Passw0rd!' }).expect(201);
+      const res = await sa.post(`/api/platform/organizations/${R.publicId}/users`).send({ firstName: 'Del', lastName: 'Egated', email, roleId: R.roles.manager, department: 'Operations', password: 'Typed-Passw0rd!' }).expect(201);
       expect(res.body.user).toEqual(expect.objectContaining({ email, role: 'learner', roleId: R.roles.manager, isActive: true }));
       const [row] = await dbQuery('SELECT organization_id, role_id, department FROM users WHERE email = $1', [email]);
-      expect(row).toEqual({ organization_id: R.id, role_id: R.roles.manager, department: 'Ops' });
+      expect(row).toEqual({ organization_id: R.id, role_id: R.roles.manager, department: 'Operations' });
       // A typed password is stripped: it does not work.
       await expect(signIn(app, { email, password: 'Typed-Passw0rd!' })).rejects.toThrow(/login failed/);
       expect(await lastOutbox(email, 'welcome')).toBeDefined();

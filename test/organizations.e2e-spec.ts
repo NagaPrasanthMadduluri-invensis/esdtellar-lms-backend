@@ -162,6 +162,19 @@ describe('organizations', () => {
       await O.adminAgent.patch('/api/admin/organization').send({ default_locale: 'en' }).expect(200);
     });
 
+    it('PATCH /admin/organization sets and clears the LinkedIn Company Page ID (0081), digits only, own org only', async () => {
+      const res = await O.adminAgent.patch('/api/admin/organization').send({ linkedin_page_id: ' 1234567 ' }).expect(200);
+      expect(res.body.organization.linkedin_page_id).toBe('1234567');
+      expect((await O.adminAgent.get('/api/admin/organization')).body.organization.linkedin_page_id).toBe('1234567');
+      await O.adminAgent.patch('/api/admin/organization').send({ linkedin_page_id: 'lumen-works' }).expect(400);
+      await learnerA.patch('/api/admin/organization').send({ linkedin_page_id: '1' }).expect(403);
+      // Another organisation is untouched.
+      const [a] = await dbQuery('SELECT linkedin_page_id FROM organizations WHERE id = $1', [fx.A.id]);
+      expect(a.linkedin_page_id).toBeNull();
+      const cleared = await O.adminAgent.patch('/api/admin/organization').send({ linkedin_page_id: '' }).expect(200);
+      expect(cleared.body.organization.linkedin_page_id).toBeNull();
+    });
+
     it('PATCH /platform/organizations/:id sets contract fields, omitted fields untouched', async () => {
       const end = new Date(Date.now() + 30 * DAY).toISOString().slice(0, 10);
       const res = await sa.patch(`/api/platform/organizations/${O.publicId}`).send({ contractEnd: end, contractValue: 1234.5, plan: 'growth', notes: 'Signed' }).expect(200);

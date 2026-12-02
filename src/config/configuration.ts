@@ -107,6 +107,10 @@ export interface AppConfig {
      */
     days: Record<string, number>;
   };
+  xapi: {
+    /** 'r2' keeps raw statements in Cloudflare R2; 'file' on local disk (tests). */
+    storeDriver: 'r2' | 'file';
+  };
   media: {
     /** Cloudflare R2, addressed through its S3-compatible API. */
     r2: {
@@ -332,6 +336,8 @@ export default (): AppConfig => ({
       audit_log: Number(process.env.RETENTION_AUDIT_LOG_DAYS ?? 365),
       activity_log: Number(process.env.RETENTION_ACTIVITY_LOG_DAYS ?? 365),
       scorm_datamodel_log: Number(process.env.RETENTION_SCORM_LOG_DAYS ?? 365),
+      // Raw xAPI statements (0090). The progress they produced stays.
+      xapi_statements: Number(process.env.RETENTION_XAPI_STATEMENT_DAYS ?? 365),
       notifications_read: Number(process.env.RETENTION_READ_NOTIFICATION_DAYS ?? 180),
       notifications_unread: Number(process.env.RETENTION_UNREAD_NOTIFICATION_DAYS ?? 365),
       failed_emails: Number(process.env.RETENTION_FAILED_EMAIL_DAYS ?? 180),
@@ -342,6 +348,11 @@ export default (): AppConfig => ({
       stale_referrals: Number(process.env.RETENTION_REFERRAL_DAYS ?? 365),
       certificate_files: Number(process.env.RETENTION_CERTIFICATE_FILE_DAYS ?? 365),
     },
+  },
+  // xAPI receive (0090): where raw statements are kept. 'r2' (default) or
+  // 'file' (under UPLOAD_STORAGE_PATH, for tests and machines without R2).
+  xapi: {
+    storeDriver: process.env.XAPI_STORE_DRIVER === 'file' ? 'file' : 'r2',
   },
   media: {
     r2: {

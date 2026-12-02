@@ -103,7 +103,12 @@ export class LeaderboardRepository {
     return sql`(
       WITH course_done AS (
         SELECT a.user_id, c.name AS course_name, a.assigned_at,
-               MAX(ulc.completed_at) AS done_at
+               MAX(ulc.completed_at) AS done_at,
+               -- An xAPI External completion (0090) earns the course points
+               -- (owner decision X2) but never "finished early": its
+               -- assignment is dated at the completion, so it would always
+               -- look early.
+               (c.xapi_completion_id IS NOT NULL) AS from_xapi
         FROM user_course_assignments a
         JOIN courses c ON c.id = a.course_id
          AND c.session_id IS NULL
@@ -113,7 +118,7 @@ export class LeaderboardRepository {
         LEFT JOIN user_lesson_completions ulc
           ON ulc.lesson_id = l.id AND ulc.user_id = a.user_id
         WHERE ${orgScope('a', scope)} ${forUser('a')}
-        GROUP BY a.user_id, a.course_id, c.name, a.assigned_at
+        GROUP BY a.user_id, a.course_id, c.name, a.assigned_at, c.xapi_completion_id
         HAVING COUNT(ulc.lesson_id) = COUNT(*)
       ),
       best_pass AS (
@@ -132,6 +137,7 @@ export class LeaderboardRepository {
              done_at, course_name
       FROM course_done
       WHERE done_at::date <= (assigned_at::date + ${DUE_DAYS}::int)
+        AND NOT from_xapi
 
       UNION ALL
       SELECT b.user_id,

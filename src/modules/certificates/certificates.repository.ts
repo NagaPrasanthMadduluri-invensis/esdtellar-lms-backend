@@ -340,6 +340,22 @@ export class CertificatesRepository {
    * `journeyName`, a journey certificate the reverse. Additive: existing
    * readers that only look at `courseName` are unaffected (§5).
    */
+  /**
+   * The issuer a learner's LinkedIn links name: their own organisation, its
+   * LinkedIn Company Page ID (0081) and whether it is the Platform org.
+   */
+  async linkedInIssuer(scope: OrgScope) {
+    const rows = await this.db
+      .select({
+        name: organizations.name,
+        pageId: organizations.linkedinPageId,
+        isPlatform: organizations.isPlatform,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, scope.organizationId));
+    return rows[0] ?? null;
+  }
+
   async listForLearner(scope: OrgScope, userId: number) {
     return this.db
       .select({

@@ -99,3 +99,33 @@ describe('CertificatesService.getForAdmin (2026-11-30)', () => {
     await expect(make(null).service.getForAdmin(scope, 4)).rejects.toThrow('Certificate not found');
   });
 });
+
+describe('CertificatesService.listForLearner LinkedIn links (2026-12-02)', () => {
+  const scope = { organizationId: 7, platformOrganizationId: 1 } as never;
+  const rows = [
+    { id: 1, certificateCode: 'EDSA', courseName: 'Fire safety', journeyName: null, sessionId: null, journeyId: null, issuedAt: '2026-11-02 09:00:00+00', finalScore: 90, isRevoked: 0 },
+    { id: 2, certificateCode: 'EDSB', courseName: 'Old course', journeyName: null, sessionId: null, journeyId: null, issuedAt: '2026-10-02 09:00:00+00', finalScore: 80, isRevoked: 1 },
+  ];
+  function make(org: unknown) {
+    const repository = {
+      listForLearner: jest.fn().mockResolvedValue(rows),
+      linkedInIssuer: jest.fn().mockResolvedValue(org),
+    };
+    const service = new CertificatesService(repository as never, {} as never, {} as never, { get: () => 'https://lms.example' } as never);
+    return service;
+  }
+
+  it('gives a valid certificate both links, naming the employer by page ID', async () => {
+    const list = await make({ name: 'Lumen Works', pageId: '42', isPlatform: false }).listForLearner(scope, 5);
+    const add = new URL(list[0].linkedin!.addToProfileUrl);
+    expect(add.searchParams.get('organizationId')).toBe('42');
+    expect(add.searchParams.get('certUrl')).toBe('https://lms.example/verify/EDSA');
+    expect(list[0].linkedin!.shareUrl).toContain(encodeURIComponent('https://lms.example/verify/EDSA'));
+  });
+
+  it('gives a revoked certificate no LinkedIn links', async () => {
+    const list = await make({ name: 'Lumen Works', pageId: null, isPlatform: false }).listForLearner(scope, 5);
+    expect(list[1].linkedin).toBeNull();
+    expect(new URL(list[0].linkedin!.addToProfileUrl).searchParams.get('organizationName')).toBe('Lumen Works');
+  });
+});

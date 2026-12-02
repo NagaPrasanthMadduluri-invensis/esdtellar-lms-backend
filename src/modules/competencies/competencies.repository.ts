@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { sql, type SQL } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
+import { idList } from '@/database/id-list';
 import {
   contentScope,
   orgScope,
@@ -241,6 +242,44 @@ export class CompetenciesRepository {
     `);
   }
 
+  /**
+   * Gained skills for several people at once (the manager's team, 2026-12-01).
+   * ACTIVITY, so `orgScope`: another organization's person yields nothing.
+   */
+  async listCompetenciesForUsers(
+    scope: OrgScope,
+    userIds: number[],
+  ): Promise<(UserCompetencyRow & { user_id: number })[]> {
+    if (userIds.length === 0) return [];
+    return this.db.all<UserCompetencyRow & { user_id: number }>(sql`
+      SELECT us.user_id, us.skill_id, s.name AS skill, s.domain, us.level,
+             us.earned_at, us.last_reinforced_at, c.name AS source_course
+      FROM user_skills us
+      JOIN skills s ON s.id = us.skill_id
+      LEFT JOIN courses c ON c.id = us.source_course_id
+      WHERE ${orgScope('us', scope)} AND us.user_id IN ${idList(userIds)}
+      ORDER BY s.domain NULLS LAST, s.name
+    `);
+  }
+
+  /** How many skills each person in the organization holds (the Users list). */
+  async skillCountsByUser(scope: OrgScope): Promise<{ user_id: number; skills: number }[]> {
+    return this.db.all<{ user_id: number; skills: number }>(sql`
+      SELECT us.user_id, COUNT(*)::int AS skills
+      FROM user_skills us
+      WHERE ${orgScope('us', scope)}
+      GROUP BY us.user_id
+    `);
+  }
+
+  /** Whether this person belongs to the caller's organization (404 otherwise). */
+  async userInOrg(scope: OrgScope, userId: number): Promise<boolean> {
+    const rows = await this.db.all<{ one: number }>(sql`
+      SELECT 1 AS one FROM users u WHERE u.id = ${userId} AND ${orgScope('u', scope)} LIMIT 1
+    `);
+    return rows.length > 0;
+  }
+
   // ── Award-on-save (2026-11-24) ────────────────────────────────────────────
 
   /**
@@ -426,7 +465,7 @@ export class CompetenciesRepository {
                WHERE uca.course_id = c.id AND ${orgScope('uca', scope)})::int AS learners
       FROM courses c
       WHERE ${orgScope('c', scope)} AND c.is_active = 1 AND c.archived_at IS NULL
-        AND c.session_id IS NULL AND c.external_certification_id IS NULL
+        AND c.session_id IS NULL AND c.external_certification_id IS NULL AND c.xapi_completion_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM course_skills cs WHERE cs.course_id = c.id)
       ORDER BY learners DESC, c.name
       LIMIT 20

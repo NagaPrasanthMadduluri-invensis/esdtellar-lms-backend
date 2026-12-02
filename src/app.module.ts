@@ -35,6 +35,7 @@ import { IncidentsModule } from './modules/incidents/incidents.module';
 import { AlertsModule } from './modules/alerts/alerts.module';
 import { AlertsApiWatchModule } from './modules/alerts/alerts-api-watch.module';
 import { HealthModule } from './modules/health/health.module';
+import { XapiModule } from './modules/xapi/xapi.module';
 import { BadgesModule } from './modules/badges/badges.module';
 import { CertificatesModule } from './modules/certificates/certificates.module';
 import { CompetenciesModule } from './modules/competencies/competencies.module';
@@ -107,6 +108,8 @@ import { AuditMiddleware } from '@/modules/audit/audit.middleware';
     AlertsModule,
     AlertsApiWatchModule,
     HealthModule,
+    // 0090: xAPI receive (Learning Record Store, connections, External completions).
+    XapiModule,
   ],
   providers: [
     // Order matters, and all four are global so a new controller is covered

@@ -71,3 +71,6 @@ export * from './ai-insights.schema';
 
 /** Daily engagement (active time) accumulator, compared to learning hours (0072). */
 export * from './engagement.schema';
+
+/** xAPI receive: connections, statements, external completions (0090). */
+export * from './xapi.schema';

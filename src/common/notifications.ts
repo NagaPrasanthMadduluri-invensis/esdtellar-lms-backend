@@ -127,6 +127,18 @@ export const NOTIFICATION_TYPES = {
     cta: 'Start now and finish today',
     aspiration: 'One focused sitting today and the certificate is yours.',
   },
+  /* OVERDUE (2026-12-02, owner): the day after the due date passed and the
+     course is still unfinished. Sent ONCE per course (no daily nagging), by
+     the worker's overdue sweep. It is the red popup's main source. */
+  course_overdue: {
+    label: 'Course overdue',
+    group: 'learning',
+    icon: 'AlertTriangle',
+    audience: ['learner'],
+    email: 'transactional',
+    cta: 'Finish the course',
+    aspiration: 'It is not too late. Your progress is saved, so pick up where you left off.',
+  },
   /* An admin asked this learner to finish a specific course, from the
      dashboard's Action Required panel. Transactional (an obligation addressed
      to one person), unlike manager_nudge which is an announcement. */

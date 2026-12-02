@@ -49,6 +49,26 @@ export const NARRATIVE_SECTIONS_SCHEMA: Record<string, unknown> = {
  * here so the learner and admin prompts give identical formatting rules; each
  * prompt adds its own rules about WHICH facts to draw on.
  */
+/**
+ * Owner's rules (2026-12-02), shared by every AI prompt:
+ *  - NO REPEATS: a suggestion appears once in the whole output, never restated
+ *    in another section or in other words;
+ *  - BOLD IS RARE: at most one bold phrase per point or sentence, and only for
+ *    what really matters (a key number, a course name, a deadline). Most
+ *    points carry no bold at all.
+ * The server enforces both after the model answers (`tidy-ai-output.ts`).
+ */
+export const BOLD_AND_REPEAT_RULES = [
+  'Never repeat a suggestion. Each recommendation, action or piece of advice',
+  'appears ONCE in the whole output. Do not restate it in another section, list',
+  'or field, not even in different words; if two sections need it, keep it in',
+  'the most fitting one and leave it out of the other.',
+  'Bold is rare. Wrap at most ONE phrase per point or sentence in **double',
+  'asterisks**, and only when it is truly important to the reader (a key number,',
+  'a course name, a deadline). Most points should have no bold at all. Never',
+  'bold a whole sentence, a heading, or ordinary words.',
+].join('\n');
+
 export const NARRATIVE_SECTIONS_INSTRUCTIONS = [
   'Lead the output with `sections`: 2 to 4 clearly-titled parts that EXPLAIN the',
   'situation in plain words, not just a list of fragments. Each section has:',
@@ -60,10 +80,8 @@ export const NARRATIVE_SECTIONS_INSTRUCTIONS = [
   '    "positive" for genuine good news or momentum worth celebrating, "warning"',
   '    for a watch-out, and "neutral" otherwise. Be honest: do not call a problem',
   '    positive, and do not over-alarm.',
-  'Emphasise the words that carry the meaning, the key numbers, and the course,',
-  'skill, department or badge names, by wrapping them in **double asterisks** for',
-  'bold. Use bold sparingly, on the few words that matter in a point, never a',
-  'whole sentence. Order the sections from most to least important. Every figure',
+  BOLD_AND_REPEAT_RULES,
+  'Order the sections from most to least important. Every figure',
   'and every name must come from the context given; never invent one.',
   'Write in a warm, professional and aspirational voice: motivating and',
   'forward-looking, celebrating real progress and framing next steps as',

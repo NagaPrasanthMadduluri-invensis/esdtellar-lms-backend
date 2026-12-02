@@ -118,6 +118,10 @@ export const PERMISSIONS = {
   // a commercial conversation on its behalf. (The platform queue is
   // `@PlatformAdmin()` and carries no permission, like the services queue.)
   manage_referrals: 'Refer companies to Edstellar',
+  // xAPI receive (0090): create and revoke xAPI connections (a credential that
+  // can WRITE completions), and match or discard unmatched statements. Every
+  // route in `modules/xapi/admin-integrations.controller.ts` carries it.
+  manage_integrations: 'Manage integrations (xAPI connections)',
 } as const;
 
 /** Every valid permission id. */
@@ -169,6 +173,7 @@ export const PERMISSION_PORTALS: Record<Permission, readonly RolePortal[]> = {
   manage_organization: ['admin'],
   moderate_community: ['admin'],
   manage_referrals: ['admin'],
+  manage_integrations: ['admin'],
 };
 
 /** True when granting `permission` to a role on `portal` has any effect. */

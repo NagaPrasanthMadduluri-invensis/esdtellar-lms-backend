@@ -71,3 +71,4 @@ test/runtime/
 test/.coverage/
 test/runtime-*/
 test/.coverage-*/
+.local-test-credentials

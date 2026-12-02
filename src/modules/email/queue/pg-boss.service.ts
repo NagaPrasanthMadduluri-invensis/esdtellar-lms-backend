@@ -93,6 +93,7 @@ export class PgBossService implements OnModuleInit, OnApplicationShutdown {
     await this.registerPrune();
     await this.registerDueSoon();
     await this.registerDueToday();
+    await this.registerOverdue();
     await this.registerFailureAlerts();
     await this.registerWelcomeReconcile();
     await this.registerRetentionSweep();
@@ -160,6 +161,19 @@ export class PgBossService implements OnModuleInit, OnApplicationShutdown {
    * The due-TODAY, not-started push. At 08:00 UTC, an hour before the due-soon
    * sweep, so a learner who gets both on the last day reads "due today" first.
    */
+  /** The once-only OVERDUE notice (2026-12-02), daily at 08:30 UTC. */
+  private async registerOverdue(): Promise<void> {
+    const boss = this.boss!;
+    const queue = 'course-overdue';
+    await boss.createQueue(queue);
+    await boss.work(queue, async () => {
+      await this.reminders.sendOverdue();
+    });
+    await boss.schedule(queue, '30 8 * * *', undefined, {
+      singletonKey: 'course-overdue',
+    });
+  }
+
   private async registerDueToday(): Promise<void> {
     const boss = this.boss!;
     const queue = 'course-due-today';

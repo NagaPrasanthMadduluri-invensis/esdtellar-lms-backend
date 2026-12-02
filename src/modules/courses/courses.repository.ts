@@ -1,11 +1,12 @@
 import { Injectable } from '@nestjs/common';
-import { type SQL, and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { type SQL, and, asc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
 import { contentScope, orgScope, type OrgScope } from '@/database/org-scope';
 import {
   courseModules,
   courses,
+  scormPackages,
   lessons,
   userCourseAssignments,
   lessonResources,
@@ -136,7 +137,7 @@ export class CoursesRepository {
         -- own. Listing it here offered an admin a row where almost every
         -- control was refused. Sessions & Attendance is where they live.
         AND c.session_id IS NULL
-         AND c.external_certification_id IS NULL
+         AND c.external_certification_id IS NULL AND c.xapi_completion_id IS NULL
       ORDER BY c.created_at DESC
     `);
   }
@@ -149,7 +150,7 @@ export class CoursesRepository {
         -- Same predicate as the list above, or the badge promises rows the
         -- toggle will not show.
         AND c.session_id IS NULL
-         AND c.external_certification_id IS NULL
+         AND c.external_certification_id IS NULL AND c.xapi_completion_id IS NULL
     `);
     return Number(rows[0]?.n ?? 0);
   }
@@ -175,7 +176,7 @@ export class CoursesRepository {
        WHERE c.id IN ${idList(ids)}
          AND c.organization_id = ${scope.organizationId}
          AND c.session_id IS NULL
-         AND c.external_certification_id IS NULL
+         AND c.external_certification_id IS NULL AND c.xapi_completion_id IS NULL
       RETURNING c.id
     `);
     return rows.length;
@@ -201,7 +202,7 @@ export class CoursesRepository {
        WHERE c.id IN ${idList(ids)}
          AND c.organization_id = ${scope.organizationId}
          AND c.session_id IS NULL
-         AND c.external_certification_id IS NULL
+         AND c.external_certification_id IS NULL AND c.xapi_completion_id IS NULL
          AND c.archived_at IS NULL
       RETURNING c.id
     `);
@@ -624,9 +625,13 @@ export class CoursesRepository {
   /* ── Lessons ── */
 
   async listLessonsByModule(scope: OrgScope, moduleId: number) {
+    // The package's standard rides along (scorm, tincan or cmi5, 0091) so the
+    // editor can label an xAPI package lesson as such; a lesson stores both as
+    // content_type 'scorm' (the shared package path), so the label comes from here.
     return this.db
-      .select()
+      .select({ ...getTableColumns(lessons), packageStandard: scormPackages.standard })
       .from(lessons)
+      .leftJoin(scormPackages, eq(scormPackages.id, lessons.scormPackageId))
       .where(
         and(
           eq(lessons.moduleId, moduleId),
@@ -672,7 +677,10 @@ export class CoursesRepository {
              (SELECT COUNT(*)::int FROM lesson_resources lr
                WHERE lr.lesson_id = l.id) AS resource_count,
              (SELECT COUNT(*)::int FROM assessments a
-               WHERE a.lesson_id = l.id AND a.is_active = 1) AS assessment_count
+               WHERE a.lesson_id = l.id AND a.is_active = 1) AS assessment_count,
+             -- scorm | tincan | cmi5 (0091): labels an xAPI package lesson in the editor
+             (SELECT sp.standard FROM scorm_packages sp
+               WHERE sp.id = l.scorm_package_id) AS package_standard
       FROM lessons l
       LEFT JOIN course_modules cm ON cm.id = l.module_id
       WHERE l.course_id = ${courseId} AND ${orgScope('l', scope)}

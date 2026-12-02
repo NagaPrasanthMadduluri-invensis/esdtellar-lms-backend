@@ -101,6 +101,8 @@ export const organizations = pgTable(
     leaderboardNameDisplay: text('leaderboard_name_display').notNull().default('initial'),
     /** The language this organisation's people see unless they choose their own (0077). */
     defaultLocale: text('default_locale').notNull().default('en'),
+    /** LinkedIn Company Page ID, digits only, for "Add to LinkedIn profile" (0081). */
+    linkedinPageId: text('linkedin_page_id'),
     /** Non-sequential PUBLIC id for URLs (/platform/organizations/:publicId). 0046. */
     publicId: uuid('public_id').defaultRandom(),
     createdAt: timestamp('created_at', { mode: 'string', withTimezone: true })

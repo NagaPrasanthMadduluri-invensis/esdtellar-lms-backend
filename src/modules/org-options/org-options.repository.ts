@@ -14,7 +14,7 @@ export interface OptionRow {
 }
 
 /**
- * Branch locations and job levels, per organization.
+ * Branch locations, departments and job levels, per organization.
  *
  * Raw SQL throughout so the whole file speaks snake_case — no casing seam of
  * the kind §10.10 records seven times.
@@ -40,6 +40,17 @@ export class OrgOptionsRepository {
        WHERE organization_id = ${organizationId}
          ${activeOnly ? sql`AND is_active = 1` : sql``}
        ORDER BY sort_order, lower(name)
+    `);
+  }
+
+  /** Alphabetical: unlike job levels, a department list has no rank. */
+  async listDepartments(organizationId: number, activeOnly: boolean) {
+    return this.db.all<OptionRow>(sql`
+      SELECT id, name, 0 AS sort_order, is_active
+        FROM organization_departments
+       WHERE organization_id = ${organizationId}
+         ${activeOnly ? sql`AND is_active = 1` : sql``}
+       ORDER BY lower(name)
     `);
   }
 
@@ -114,6 +125,75 @@ export class OrgOptionsRepository {
       VALUES ${sql.join(values, sql`, `)}
       ON CONFLICT (organization_id, lower(name)) DO UPDATE
         SET is_active = 1, sort_order = EXCLUDED.sort_order
+    `);
+  }
+
+  /**
+   * Replace an organization's departments with exactly this set, by id.
+   *
+   * Same replace-not-diff shape as `replaceLocations` (absent = deactivated,
+   * never deleted), plus one thing the other two lists cannot do: an entry
+   * that arrives WITH its id and a new name is a RENAME of that record, so
+   * the id people point at survives it. The name copy on `users.department`
+   * is then rewritten for every member in the same transaction, which is
+   * what keeps every report that still groups by the name in step (0079).
+   *
+   * The service has already checked that every id belongs to this
+   * organization and that no two entries collide on a name.
+   */
+  async replaceDepartments(
+    organizationId: number,
+    items: { id: number | null; name: string }[],
+  ): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`
+        UPDATE organization_departments SET is_active = 0
+         WHERE organization_id = ${organizationId}
+      `);
+
+      const kept = items.filter((it) => it.id !== null);
+      if (kept.length > 0) {
+        // One statement for every kept or renamed entry (§7.1).
+        const rows = kept.map((it) => sql`(${it.id}::int, ${it.name}::text)`);
+        await tx.execute(sql`
+          UPDATE organization_departments d
+             SET name = v.name, is_active = 1
+            FROM (VALUES ${sql.join(rows, sql`, `)}) AS v (id, name)
+           WHERE d.id = v.id AND d.organization_id = ${organizationId}
+        `);
+      }
+
+      const added = items.filter((it) => it.id === null);
+      if (added.length > 0) {
+        const rows = added.map((it) => sql`(${organizationId}, ${it.name}, 1)`);
+        await tx.execute(sql`
+          INSERT INTO organization_departments (organization_id, name, is_active)
+          VALUES ${sql.join(rows, sql`, `)}
+          ON CONFLICT (organization_id, lower(name)) DO UPDATE SET is_active = 1
+        `);
+      }
+
+      // Renames reach the name copy on every member, in this transaction.
+      await tx.execute(sql`
+        UPDATE users u
+           SET department = d.name
+          FROM organization_departments d
+         WHERE u.organization_id = ${organizationId}
+           AND d.organization_id = u.organization_id
+           AND d.id = u.department_id
+           AND u.department IS DISTINCT FROM d.name
+      `);
+    });
+  }
+
+  /** Seed a brand-new tenant's departments; see `DEFAULT_DEPARTMENTS`. */
+  async seedDepartments(organizationId: number, names: string[]): Promise<void> {
+    if (names.length === 0) return;
+    const values = names.map((name) => sql`(${organizationId}, ${name}, 1)`);
+    await this.db.run(sql`
+      INSERT INTO organization_departments (organization_id, name, is_active)
+      VALUES ${sql.join(values, sql`, `)}
+      ON CONFLICT DO NOTHING
     `);
   }
 

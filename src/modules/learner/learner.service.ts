@@ -2101,6 +2101,13 @@ export class LearnerService {
       };
     }
 
+    // Each direct report's gained skills (manager view, 2026-12-01): the same
+    // people this page already shows, so no wider visibility than progress.
+    const skillsByUser = await this.competencies.skillsByUser(
+      scope,
+      rows.map((r) => Number(r.id)),
+    );
+
     const team = rows.map((r) => {
       const assigned = Number(r.assigned ?? 0);
       const completedCourses = Number(r.completed ?? 0);
@@ -2144,6 +2151,13 @@ export class LearnerService {
         hoursAllTime: Math.round(((mins?.all ?? 0) / 60) * 10) / 10,
         onTrackForHours: hoursThisMonth >= MONTHLY_HOURS_GOAL,
         lastActiveAt: r.last_active_at ?? null,
+        skills: (skillsByUser.get(Number(r.id)) ?? []).map((k) => ({
+          skill: k.skill,
+          domain: k.domain,
+          level: k.level,
+          sourceCourse: k.source_course,
+          earnedAt: k.earned_at,
+        })),
       };
     });
 

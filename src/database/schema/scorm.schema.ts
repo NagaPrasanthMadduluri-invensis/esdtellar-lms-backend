@@ -2,6 +2,7 @@ import {
   bigserial,
   index,
   integer,
+  numeric,
   pgTable,
   real,
   serial,
@@ -61,6 +62,13 @@ export const scormPackages = pgTable(
      * from the runtime's own reported `total_time` (§10.4).
      */
     durationMinutes: integer('duration_minutes'),
+    /** scorm | tincan | cmi5 (0091). Decides how the player launches the package. */
+    standard: text('standard', { enum: ['scorm', 'tincan', 'cmi5'] }).notNull().default('scorm'),
+    /** The activity IRI an xAPI package reports against (Tin Can activity id or cmi5 AU id). */
+    activityId: text('activity_id'),
+    /** cmi5 AU moveOn and masteryScore, handed to the content in LaunchData. */
+    cmi5MoveOn: text('cmi5_move_on'),
+    cmi5MasteryScore: numeric('cmi5_mastery_score', { precision: 4, scale: 3 }),
     /**
      * When something first referenced this package — a lesson that saved, or
      * a direct library upload. NULL means provisional: the lesson editor

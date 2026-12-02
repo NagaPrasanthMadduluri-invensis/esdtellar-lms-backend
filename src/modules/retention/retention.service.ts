@@ -1,7 +1,9 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 
 import { AlertsService } from '@/modules/alerts/alerts.service';
 import { ConfigService } from '@nestjs/config';
+
+import { XAPI_STATEMENT_STORE, type XapiStatementStore } from '@/modules/xapi/storage/xapi-statement-store';
 
 import { RetentionFilesService } from './retention-files.service';
 import { RetentionRepository } from './retention.repository';
@@ -11,6 +13,7 @@ export const PURGE_CATEGORIES = [
   'audit_log',
   'activity_log',
   'scorm_datamodel_log',
+  'xapi_statements',
   'notifications_read',
   'notifications_unread',
   'failed_emails',
@@ -69,6 +72,8 @@ export class RetentionService {
     private readonly files: RetentionFilesService,
     /** Cliq: the nightly result, once the job is switched on (§10.50). */
     @Optional() private readonly alerts?: AlertsService,
+    /** Raw xAPI statements in R2 (0090): deleted with their index rows. */
+    @Optional() @Inject(XAPI_STATEMENT_STORE) private readonly xapiStore?: XapiStatementStore,
   ) {}
 
   private days(key: string, fallback: number): number {
@@ -143,7 +148,14 @@ export class RetentionService {
       for (;;) {
         const { deleted, files } = await this.repo.purgeBatch(key, days);
         total += deleted;
-        if (files.length) result.filesRemoved += await this.files.remove({ shared: files });
+        if (key === 'xapi_statements') {
+          // Rows first, then objects: a failure leaves an orphan object, never
+          // an index row pointing at nothing (the rule above).
+          for (const k of files) {
+            await this.xapiStore?.delete(k);
+            result.filesRemoved += 1;
+          }
+        } else if (files.length) result.filesRemoved += await this.files.remove({ shared: files });
         if (deleted === 0) break;
       }
       result.purged[key] = total;

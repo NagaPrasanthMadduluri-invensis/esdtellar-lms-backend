@@ -92,6 +92,14 @@ async function buildWorld(app: INestApplication, superadmin: P, sql: (t: string,
     const agent = await enrol(app, admin);
 
     await agent.post('/api/admin/roles/trainer').expect((r) => { if (r.status >= 300) throw new Error(`trainer role: ${r.status}`); });
+    // Departments are a closed list since 0079. A new tenant gets the ten
+    // defaults; the fixtures and several specs also use these two.
+    await sql(
+      `INSERT INTO organization_departments (organization_id, name)
+       VALUES ($1, 'Engineering'), ($1, 'Ops') ON CONFLICT DO NOTHING`,
+      [org.id],
+    );
+
     const roleRows = await sql('SELECT id, key FROM roles WHERE organization_id = $1', [org.id]);
     const roles = Object.fromEntries(roleRows.map((r: { key: string; id: number }) => [r.key, r.id]));
 

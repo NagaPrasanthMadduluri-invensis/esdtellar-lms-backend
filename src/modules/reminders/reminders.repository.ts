@@ -81,7 +81,7 @@ export class RemindersRepository {
          -- finished. Nagging about either would be nagging about something
          -- they cannot do.
          AND c.session_id IS NULL
-         AND c.external_certification_id IS NULL
+         AND c.external_certification_id IS NULL AND c.xapi_completion_id IS NULL
          -- Has at least one deliverable lesson...
          AND EXISTS (
            SELECT 1 FROM lessons l
@@ -136,7 +136,7 @@ export class RemindersRepository {
          AND o.is_active = 1
          AND c.is_active = 1
          AND c.session_id IS NULL
-         AND c.external_certification_id IS NULL
+         AND c.external_certification_id IS NULL AND c.xapi_completion_id IS NULL
          -- Has at least one deliverable lesson.
          AND EXISTS (
            SELECT 1 FROM lessons l
@@ -155,6 +155,50 @@ export class RemindersRepository {
   }
 
   /**
+   * Assignments whose due date was YESTERDAY and that are still unfinished:
+   * the overdue sweep's audience (2026-12-02). Exactly one day past, so each
+   * course is caught once; the same "unfinished" definition and exclusions as
+   * `dueSoon`. Not org-scoped: the daily sweep fans out per recipient.
+   */
+  async overdueSinceYesterday(): Promise<DueSoonRow[]> {
+    return this.db.all<DueSoonRow>(sql`
+      SELECT a.user_id,
+             a.organization_id,
+             a.course_id,
+             c.name AS course_name,
+             a.due_date,
+             (a.due_date::date - CURRENT_DATE) AS days_left
+        FROM user_course_assignments a
+        JOIN courses c ON c.id = a.course_id
+        JOIN users   u ON u.id = a.user_id
+        JOIN organizations o ON o.id = a.organization_id
+       WHERE a.due_date IS NOT NULL
+         AND a.due_date <> ''
+         AND a.due_date::date = CURRENT_DATE - 1
+         AND u.is_active = 1
+         AND o.is_active = 1
+         AND c.is_active = 1
+         AND c.session_id IS NULL
+         AND c.external_certification_id IS NULL AND c.xapi_completion_id IS NULL
+         AND EXISTS (
+           SELECT 1 FROM lessons l
+             JOIN course_modules cm ON cm.id = l.module_id
+            WHERE cm.course_id = c.id AND l.is_active = 1 AND cm.is_active = 1
+         )
+         AND EXISTS (
+           SELECT 1 FROM lessons l
+             JOIN course_modules cm ON cm.id = l.module_id
+            WHERE cm.course_id = c.id AND l.is_active = 1 AND cm.is_active = 1
+              AND NOT EXISTS (
+                SELECT 1 FROM user_lesson_completions ulc
+                 WHERE ulc.lesson_id = l.id AND ulc.user_id = a.user_id
+              )
+         )
+       ORDER BY a.user_id
+    `);
+  }
+
+  /**
    * Who has already been reminded about this course recently.
    *
    * Reads `notifications` rather than a table of its own. The bell row is
@@ -165,7 +209,7 @@ export class RemindersRepository {
    */
   async recentlyReminded(
     sinceDays: number,
-    type: 'course_due_soon' | 'course_due_today' = 'course_due_soon',
+    type: 'course_due_soon' | 'course_due_today' | 'course_overdue' = 'course_due_soon',
   ): Promise<Set<string>> {
     const rows = await this.db.all<{ user_id: number; subject_id: number }>(sql`
       SELECT DISTINCT user_id, subject_id

@@ -2,11 +2,13 @@ import { Body, Controller, Get, Param, ParseIntPipe, Put, Query } from '@nestjs/
 
 import { PlatformAdmin } from '@/common/decorators';
 
-import { SetJobLevelsDto, SetLocationsDto } from './dto/org-options.dto';
+import {
+  SetDepartmentsDto, SetJobLevelsDto, SetLocationsDto,
+} from './dto/org-options.dto';
 import { OrgOptionsService } from './org-options.service';
 
 /**
- * Branch locations and job levels, from EDSTELLAR's side. Writes live only
+ * Branch locations, departments and job levels, from EDSTELLAR's side. Writes live only
  * here.
  *
  * A delegated route (§5.2.1): the organization is named in the path rather
@@ -35,6 +37,14 @@ export class PlatformOrgOptionsController {
     @Body() dto: SetLocationsDto,
   ) {
     return this.options.setLocations(organizationId, dto);
+  }
+
+  @Put('departments')
+  async setDepartments(
+    @Param('organizationId', ParseIntPipe) organizationId: number,
+    @Body() dto: SetDepartmentsDto,
+  ) {
+    return this.options.setDepartments(organizationId, dto);
   }
 
   @Put('job-levels')

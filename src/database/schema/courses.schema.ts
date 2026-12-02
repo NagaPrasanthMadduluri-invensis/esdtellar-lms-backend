@@ -110,6 +110,15 @@ export const courses = pgTable(
      */
     externalCertificationId: integer('external_certification_id'),
     /**
+     * Set on the companion course an xAPI completion creates (0090), the same
+     * role `externalCertificationId` plays for an approved external
+     * certification. Excluded beside it everywhere a course is listed, and
+     * also from My Courses: these appear under their own External
+     * completions tab. Bare for the same circular-import reason; the foreign
+     * key lives in migration 0090.
+     */
+    xapiCompletionId: integer('xapi_completion_id'),
+    /**
      * Non-sequential PUBLIC id for URLs (/my-courses/:publicId), so a browser
      * URL never exposes the sequential primary key. Internal joins and tenancy
      * predicates still run on `id`; this is only how the outside world names a
