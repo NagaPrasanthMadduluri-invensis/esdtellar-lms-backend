@@ -106,3 +106,18 @@ describe('LeaderboardService.standings privacy', () => {
     expect(publicRank(off, off.entries.find((e) => e.id === 3)!)).toBeNull();
   });
 });
+
+describe('LeaderboardService badges (learner run 2026-12-03)', () => {
+  it('counts EARNED badges, not assessments passed', async () => {
+    const r = { ...row(1, 'Keerthi', 'R', 1180), passed: 1, badge_count: 7 } as LeaderboardRow;
+    const s = await service([r]).standings(scope);
+    expect(s.entries[0].badges).toBe(7);
+    expect(s.entries[0].passed).toBe(1);
+  });
+  it('keeps the Assessment Topper on passes', async () => {
+    const a = { ...row(1, 'Asha', 'Rao', 500), passed: 5, attempts: 5, badge_count: 0 } as LeaderboardRow;
+    const b = { ...row(2, 'Ben', 'Mills', 400), passed: 1, attempts: 1, badge_count: 9 } as LeaderboardRow;
+    const s = await service([a, b]).standings(scope);
+    expect(s.recognition.assessmentTopper?.passed).toBe(5);
+  });
+});

@@ -60,3 +60,71 @@ export function displayStatus(
 
   return now >= start ? 'in_progress' : 'upcoming';
 }
+
+/**
+ * Where a session stands in TIME for the learner, separate from
+ * `displayStatus`.
+ *
+ * `displayStatus` keeps an unmarked session "in progress" after it ends, on
+ * purpose: that tells the admin attendance is still owed. A learner has no
+ * such job. To them a sitting that finished yesterday is over, and listing it
+ * under Upcoming with "Add to calendar" (while the Upcoming tile said 0) was
+ * the screen-that-lies the learner audit found. So the learner lists read this
+ * instead, and the admin's status is untouched.
+ *
+ *  - `cancelled`: the admin cancelled it.
+ *  - `ended`: the last date's end time has passed, or the admin marked it
+ *    completed.
+ *  - `live`: now is between the start and end time on one of its dates.
+ *  - `upcoming`: otherwise.
+ *
+ * `join_opens_at` is 10 minutes before the next (or current) sitting starts:
+ * the Join button is offered from then until that sitting ends.
+ */
+export type LearnerTiming = 'upcoming' | 'live' | 'ended' | 'cancelled';
+
+export const JOIN_EARLY_MINUTES = 10;
+
+export interface TimedSession extends SchedulableSession {
+  end_time?: string | null;
+  /** Every date the session runs (YYYY-MM-DD); falls back to `date`. */
+  dates?: string[] | null;
+}
+
+export function learnerTiming(
+  session: TimedSession,
+  now: Date = new Date(),
+): { timing: LearnerTiming; join_opens_at: string | null; joinable: boolean } {
+  const stored = session.status ?? 'upcoming';
+  if (stored === 'cancelled') {
+    return { timing: 'cancelled', join_opens_at: null, joinable: false };
+  }
+
+  const dates = [...new Set((session.dates?.length ? session.dates : [session.date]).filter(
+    (d): d is string => !!d,
+  ))].sort();
+  const startT = session.start_time || '00:00';
+  const endT = session.end_time || '23:59';
+
+  const sittings = dates
+    .map((d) => ({ start: startsAt(d, startT), end: startsAt(d, endT) }))
+    .filter((s): s is { start: Date; end: Date } => !!s.start && !!s.end);
+
+  if (stored === 'completed') {
+    return { timing: 'ended', join_opens_at: null, joinable: false };
+  }
+  // No usable schedule: say nothing about time rather than guess.
+  if (!sittings.length) {
+    return { timing: 'upcoming', join_opens_at: null, joinable: false };
+  }
+
+  const next = sittings.find((s) => now < s.end);
+  if (!next) return { timing: 'ended', join_opens_at: null, joinable: false };
+
+  const opens = new Date(next.start.getTime() - JOIN_EARLY_MINUTES * 60_000);
+  return {
+    timing: now >= next.start ? 'live' : 'upcoming',
+    join_opens_at: opens.toISOString(),
+    joinable: now >= opens,
+  };
+}

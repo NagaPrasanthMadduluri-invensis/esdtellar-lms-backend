@@ -120,11 +120,20 @@ describe('learning paths', () => {
       await me.post(`/api/learner/lessons/${locked}/complete`).expect(403);
       expect(await dbQuery('SELECT 1 FROM user_lesson_completions WHERE user_id = $1 AND lesson_id = $2', [p.id, locked])).toHaveLength(0);
 
+      // The course detail names what blocks it; the lesson refusal says the same in words.
+      const [c1, c2] = path.courses;
+      const lockedDetail = await me.get(`/api/learner/courses/${c2.publicId}`).expect(200);
+      expect(lockedDetail.body.pathLock).toEqual({ pathTitle: path.title, courseName: c1.name, coursePublicId: c1.publicId });
+      const refused = await me.get(`/api/learner/lessons/${locked}`).expect(403);
+      expect(refused.body.message).toBe(`Finish "${c1.name}" first. It comes before this course in your ${path.title} learning path.`);
+      expect((await me.get(`/api/learner/courses/${c1.publicId}`).expect(200)).body.pathLock).toBeNull();
+
       // Finishing step 1 opens step 2.
       await completeCourse(me, path.courses[0]);
       const after = await me.get(`/api/learner/journeys/${path.id}`).expect(200);
       expect(after.body.journey.courses.map((c: { status: string }) => c.status)).toEqual(['complete', 'open']);
       await me.get(`/api/learner/lessons/${locked}`).expect(200);
+      expect((await me.get(`/api/learner/courses/${c2.publicId}`).expect(200)).body.pathLock).toBeNull();
 
       const learners = await adminA.get(`/api/admin/journeys/${path.id}/learners`).expect(200);
       expect(learners.body.learners.map((l: { user_id: number; id: number }) => l.user_id ?? l.id)).toContain(p.id);
@@ -143,6 +152,8 @@ describe('learning paths', () => {
       const d = await me.get(`/api/learner/journeys/${path.id}`).expect(200);
       expect(d.body.journey.courses[1].status).toBe('open');
       await me.get(`/api/learner/lessons/${path.courses[1].lessonIds[0]}`).expect(200);
+      // A directly assigned course is never path-locked.
+      expect((await me.get(`/api/learner/courses/${path.courses[1].publicId}`).expect(200)).body.pathLock).toBeNull();
 
       // Unassigning the path removes only the assignments it created.
       await learnerA.delete(`/api/admin/journeys/${path.id}/assign/${p.id}`).expect(403);
@@ -195,6 +206,28 @@ describe('learning paths', () => {
       // Another learner cannot read a path they are not on.
       await learnerA.get(`/api/learner/journeys/${path.id}`).expect(404);
       await adminA.get('/api/learner/journeys').expect(403);
+    });
+
+    it('a path reward that failed once is paid on the next lesson, even though the path is already complete', async () => {
+      const path = await makePath(2);
+      const p = await person();
+      await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [p.id] }).expect((x) => expect(x.status).toBeLessThan(300));
+      const me = await signIn(app, p);
+      await completeCourse(me, path.courses[0]);
+      await completeCourse(me, path.courses[1]);
+      const [en] = await dbQuery('SELECT completed_at FROM journey_enrollments WHERE journey_id = $1 AND user_id = $2', [path.id, p.id]);
+      expect(en.completed_at).not.toBeNull();
+
+      // Simulate the production failure of 2026-12-03: the payout did not land.
+      await dbQuery('DELETE FROM user_badges WHERE user_id = $1 AND journey_id = $2', [p.id, path.id]);
+
+      // Any completion on a course in the path re-runs the idempotent rewards.
+      await me.post(`/api/learner/lessons/${path.courses[1].lessonIds[0]}/complete`).expect((x) => expect(x.status).toBeLessThan(300));
+      const badges = await dbQuery('SELECT badge_key FROM user_badges WHERE user_id = $1 AND journey_id = $2', [p.id, path.id]);
+      expect(badges.map((b) => b.badge_key)).toEqual([`journey:${path.id}`]);
+      // Still stamped once, not re-dated.
+      const [again] = await dbQuery('SELECT completed_at FROM journey_enrollments WHERE journey_id = $1 AND user_id = $2', [path.id, p.id]);
+      expect(String(again.completed_at)).toBe(String(en.completed_at));
     });
   });
 

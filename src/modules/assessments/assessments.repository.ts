@@ -326,7 +326,50 @@ export class AssessmentsRepository {
     return created;
   }
 
-  async updateQuestion(
+  /** One question in the caller's organization, or null. */
+  async getQuestion(scope: OrgScope, id: number) {
+    const [row] = await this.db
+      .select()
+      .from(assessmentQuestions)
+      .where(
+        and(
+          eq(assessmentQuestions.id, id),
+          eq(assessmentQuestions.organizationId, scope.organizationId),
+        ),
+      )
+      .limit(1);
+    return row ?? null;
+  }
+
+  /**
+   * How many recorded answers point at this question. Counted across every
+   * organization on purpose: the foreign key is global, so a Platform question
+   * answered in another org still cannot be deleted. Only a number leaves here.
+   */
+  async countAnswersForQuestion(questionId: number): Promise<number> {
+    const [row] = await this.db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(userAssessmentAnswers)
+      .where(eq(userAssessmentAnswers.questionId, questionId));
+    return Number(row?.n ?? 0);
+  }
+
+  /**
+   * Edit a question and its options in ONE transaction, keeping the option
+   * rows that learners have already picked.
+   *
+   * The old path deleted every option and re-inserted them, and ran outside a
+   * transaction. Once a learner had answered, `user_assessment_answers`
+   * pinned those option rows, the delete failed with a 500, and the question
+   * text had already been saved: a half-edited question with the old options.
+   *
+   * Options are now matched BY POSITION and updated in place, new ones are
+   * inserted, and surplus ones deleted only when nobody picked them. Removing
+   * a picked option returns `{ status: 'options-in-use', inUse }` (the fewest
+   * options the edit may leave) and rolls back.
+   * Past attempts keep their own `is_correct`, so no score moves.
+   */
+  async updateQuestionWithOptions(
     scope: OrgScope,
     id: number,
     input: {
@@ -335,23 +378,89 @@ export class AssessmentsRepository {
       correctAnswer: string | null;
       marks: number;
     },
-  ) {
-    const [updated] = await this.db
-      .update(assessmentQuestions)
-      .set({
-        questionText: input.questionText,
-        questionType: input.questionType,
-        correctAnswer: input.correctAnswer,
-        marks: input.marks,
-      })
-      .where(
-        and(
-          eq(assessmentQuestions.id, id),
-          eq(assessmentQuestions.organizationId, scope.organizationId),
-        ),
-      )
-      .returning();
-    return updated;
+    options: { option_text: string; is_correct?: boolean }[],
+  ): Promise<{ status: 'ok' | 'not-found' | 'options-in-use'; inUse?: number }> {
+    class Rollback extends Error {
+      constructor(readonly inUse: number) {
+        super('options-in-use');
+      }
+    }
+    try {
+      return await this.db.transaction(async (tx) => {
+        const [updated] = await tx
+          .update(assessmentQuestions)
+          .set({
+            questionText: input.questionText,
+            questionType: input.questionType,
+            correctAnswer: input.correctAnswer,
+            marks: input.marks,
+          })
+          .where(
+            and(
+              eq(assessmentQuestions.id, id),
+              eq(assessmentQuestions.organizationId, scope.organizationId),
+            ),
+          )
+          .returning({ id: assessmentQuestions.id });
+        if (!updated) return { status: 'not-found' as const };
+
+        const existing = await tx
+          .select({
+            id: assessmentOptions.id,
+            // Spelled out: drizzle renders a lone-table column unqualified, and
+            // inside this subquery a bare `id` would bind to the answers table.
+            picked: sql<number>`(SELECT count(*)::int FROM user_assessment_answers uaa WHERE uaa.selected_option_id = assessment_options.id)`,
+          })
+          .from(assessmentOptions)
+          .where(
+            and(
+              eq(assessmentOptions.questionId, id),
+              eq(assessmentOptions.organizationId, scope.organizationId),
+            ),
+          )
+          .orderBy(asc(assessmentOptions.id));
+
+        const surplus = existing.slice(options.length);
+        const pinned = surplus.filter((o) => Number(o.picked) > 0).length;
+        if (pinned > 0) {
+          // The fewest options the edit may leave: up to the last one picked.
+          const lastPicked = existing.reduce((m, o, i) => (Number(o.picked) > 0 ? i : m), -1);
+          throw new Rollback(lastPicked + 1);
+        }
+
+        for (let i = 0; i < Math.min(existing.length, options.length); i++) {
+          await tx
+            .update(assessmentOptions)
+            .set({
+              optionText: options[i].option_text.trim(),
+              isCorrect: options[i].is_correct ? 1 : 0,
+            })
+            .where(eq(assessmentOptions.id, existing[i].id));
+        }
+        if (options.length > existing.length) {
+          await tx.insert(assessmentOptions).values(
+            options.slice(existing.length).map((option) => ({
+              organizationId: scope.organizationId,
+              questionId: id,
+              optionText: option.option_text.trim(),
+              isCorrect: option.is_correct ? 1 : 0,
+            })),
+          );
+        }
+        if (surplus.length > 0) {
+          await tx.delete(assessmentOptions).where(
+            sql`${assessmentOptions.id} IN (${sql.join(
+              surplus.map((o) => sql`${o.id}`),
+              sql`, `,
+            )})`,
+          );
+        }
+        return { status: 'ok' as const };
+      });
+    } catch (err) {
+      if (err instanceof Rollback) return { status: 'options-in-use', inUse: err.inUse };
+      throw err;
+    }
   }
 
   async deleteQuestion(scope: OrgScope, id: number): Promise<void> {

@@ -301,7 +301,7 @@ export class LearnerInsightsService {
         certificatesEarned: courses.filter((c) => c.certificateId !== null).length,
         points: entry ? entry.points : null,
         monthPoints: entry ? entry.monthPoints : null,
-        completionPct: entry ? entry.completionPct : null,
+        completionPct: coursesData.summary.completionRate, // shared summary (audit AI1), not the leaderboard figure
         rankLabel,
       },
       inProgress,
@@ -510,7 +510,7 @@ export class LearnerInsightsService {
       points: {
         points: entry ? entry.points : null,
         monthPoints: entry ? entry.monthPoints : null,
-        completionPct: entry ? entry.completionPct : null,
+        completionPct: coursesData.summary.completionRate, // shared summary (audit AI1)
         rankLabel,
       },
       totals: {

@@ -9,6 +9,8 @@ import { createTestApp } from './app';
 import { dbQuery, fixtures, newPerson, signIn, type Agent, type Person } from './helpers';
 import { makeCourse } from './support/4';
 
+type PointRow = { type: string; points: number; date: string };
+
 describe('recognition', () => {
   let app: NestExpressApplication;
   const fx = fixtures();
@@ -44,6 +46,24 @@ describe('recognition', () => {
     const none = await fresh.get('/api/learner/badges').expect(200);
     expect(none.body.badges.every((b: { earned: boolean }) => !b.earned)).toBe(true);
     await adminA.get('/api/learner/badges').expect(403);
+  });
+
+  it('the leaderboard Badges figure is the number of EARNED badges, apart from assessments passed', async () => {
+    const holder = await newPerson(adminA, fx.A);
+    // Three stored awards, no assessment attempts at all.
+    for (const key of ['e2e_badge_a', 'e2e_badge_b', 'e2e_badge_c']) {
+      await dbQuery('INSERT INTO user_badges (organization_id, user_id, badge_key) VALUES ($1, $2, $3)', [fx.A.id, holder.id, key]);
+    }
+    const r = await peer.get('/api/learner/leaderboard').expect(200);
+    const row = r.body.allLearners.find((l: { id: number }) => l.id === holder.id);
+    expect(row).toBeDefined();
+    expect(row.badges).toBe(3);
+    // Independent of passes: this learner has made no assessment attempt.
+    expect(await dbQuery('SELECT 1 FROM user_assessment_attempts WHERE user_id = $1', [holder.id])).toHaveLength(0);
+    // A learner with no awards shows none.
+    const star0 = r.body.allLearners.find((l: { id: number }) => l.id === star.id);
+    const [{ n }] = await dbQuery<{ n: number }>('SELECT COUNT(*)::int AS n FROM user_badges WHERE user_id = $1', [star.id]);
+    expect(star0.badges).toBe(n);
   });
 
   it('ranks a learner on the board with their points, by public name only', async () => {
@@ -105,5 +125,70 @@ describe('recognition', () => {
     const b = await signIn(app, fx.B.learner);
     const r = await b.get('/api/learner/leaderboard').expect(200);
     expect(r.body.allLearners.map((l: { id: number }) => l.id)).not.toContain(star.id);
+  });
+  describe('course completion points need a pass when the course has a Live assessment', () => {
+    /** A one-lesson course assigned to a fresh learner, optionally with a Live one-question assessment. */
+    async function setup(live: boolean) {
+      const p = await newPerson(adminA, fx.A);
+      const me = await signIn(app, p);
+      const c = await makeCourse(adminA, { assign: [p.id], lessons: 1 });
+      let pub = '';
+      let q: { id: number; options: { id: number; option_text: string }[] } | undefined;
+      let assessmentId = 0;
+      if (live) {
+        const a = await adminA.post(`/api/admin/courses/${c.id}/assessments`).send({ title: 'Gate', passing_score: 60 }).expect(201);
+        assessmentId = a.body.assessment.id;
+        const qq = await adminA.post(`/api/admin/assessments/${assessmentId}/questions`).send({ question_text: 'Two?', question_type: 'mcq', options: [{ option_text: 'Right', is_correct: true }, { option_text: 'Wrong' }] }).expect(201);
+        q = qq.body.question;
+        await adminA.post(`/api/admin/assessments/${assessmentId}/attach`).expect(200);
+        [{ public_id: pub }] = await dbQuery('SELECT public_id FROM assessments WHERE id = $1', [assessmentId]);
+      }
+      await me.post(`/api/learner/lessons/${c.lessons[0].publicId}/complete`).expect(200);
+      const attempt = (option: string) => me.post(`/api/learner/assessments/${pub}/attempt`).send({ answers: [{ question_id: q!.id, selected_option_id: q!.options.find((o) => o.option_text === option)!.id }] }).expect(200);
+      const history = async () => ((await me.get('/api/learner/achievements').expect(200)).body.pointsHistory as PointRow[]);
+      const rule = async (type: string) => (await history()).filter((h) => h.type === type);
+      return { p, me, c, attempt, history, rule };
+    }
+
+    it('pays course_completed and finished_early at once when there is no live assessment', async () => {
+      const { rule } = await setup(false);
+      expect(await rule('course_completed')).toEqual([expect.objectContaining({ points: 100 })]);
+      expect(await rule('finished_early')).toEqual([expect.objectContaining({ points: 75 })]);
+    });
+
+    it('pays nothing for completion while a live assessment is untried or only failed', async () => {
+      const { me, rule, attempt } = await setup(true);
+      expect(await rule('course_completed')).toHaveLength(0);
+      expect(await rule('finished_early')).toHaveLength(0);
+      const own = await me.get('/api/learner/leaderboard').expect(200);
+      expect(own.body.me.allTimePoints).toBeLessThan(100);
+
+      await attempt('Wrong');
+      expect(await rule('course_completed')).toHaveLength(0);
+      expect(await rule('finished_early')).toHaveLength(0);
+      expect(await rule('assessment_passed')).toHaveLength(0);
+    });
+
+    it('pays on the first pass, dated at the pass, and tests finished early against that moment', async () => {
+      const { p, c, rule, attempt } = await setup(true);
+      // Lessons done 10 days ago, assigned 46 days ago: early by the lessons alone (36 days), not by the pass (46 days).
+      await dbQuery("UPDATE user_course_assignments SET assigned_at = NOW() - INTERVAL '46 days' WHERE user_id = $1 AND course_id = $2", [p.id, c.id]);
+      await dbQuery("UPDATE user_lesson_completions SET completed_at = NOW() - INTERVAL '10 days' WHERE user_id = $1 AND lesson_id = $2", [p.id, c.lessons[0].id]);
+      await attempt('Wrong');
+      expect(await rule('course_completed')).toHaveLength(0);
+      expect(await rule('finished_early')).toHaveLength(0);
+
+      await attempt('Right');
+      const done = await rule('course_completed');
+      expect(done).toEqual([expect.objectContaining({ points: 100 })]);
+      const [{ d }] = await dbQuery<{ d: string }>("SELECT to_char(MIN(submitted_at), 'YYYY-MM-DD') AS d FROM user_assessment_attempts WHERE user_id = $1 AND is_passed = 1", [p.id]);
+      const [{ l }] = await dbQuery<{ l: string }>("SELECT to_char(completed_at, 'YYYY-MM-DD') AS l FROM user_lesson_completions WHERE user_id = $1 AND lesson_id = $2", [p.id, c.lessons[0].id]);
+      expect(d).not.toBe(l);
+      // Dated at the pass (today), not at the last lesson 10 days ago: compare through the day the history prints.
+      const passRow = await rule('perfect_score');
+      expect(passRow).toHaveLength(1);
+      expect(done[0].date).toBe(passRow[0].date);
+      expect(await rule('finished_early')).toHaveLength(0);
+    });
   });
 });

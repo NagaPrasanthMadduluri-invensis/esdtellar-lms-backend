@@ -615,6 +615,44 @@ describe('sessions', () => {
     });
   });
 
+  describe("the learner's view of time (timing, join_opens_at, joinable)", () => {
+    const mineOf = async (who: Person, id: number) =>
+      (await (await signIn(app, who)).get('/api/learner/sessions').expect(200)).body.sessions.find((x: { id: number }) => Number(x.id) === id);
+
+    it('a past, unmarked session is ended while the admin status stays in progress; a future one is upcoming and not joinable', async () => {
+      const p = await person();
+      const past = await makeSession(adminA, fx.A, { date: '2020-01-15', start_time: '10:00', end_time: '12:00' });
+      const future = await makeSession(adminA, fx.A, { date: '2030-01-15' });
+      for (const s of [past, future]) await adminA.post(`/api/admin/sessions/${s.id}/roster`).send({ user_id: p.id }).expect(200);
+
+      const old = await mineOf(p, past.id);
+      expect(old.timing).toBe('ended');
+      expect(old.display_status).toBe('in_progress');
+      expect(old.joinable).toBe(false);
+
+      const soon = await mineOf(p, future.id);
+      expect(soon.timing).toBe('upcoming');
+      expect(soon.joinable).toBe(false);
+      expect(new Date(soon.join_opens_at).getTime()).toBeGreaterThan(Date.now());
+    });
+
+    it('a session marked completed is ended, and a cancelled one is cancelled with no join window', async () => {
+      const p = await person();
+      const done = await makeSession(adminA, fx.A, { date: '2030-02-15' });
+      const gone = await makeSession(adminA, fx.A, { date: '2030-02-16' });
+      for (const s of [done, gone]) await adminA.post(`/api/admin/sessions/${s.id}/roster`).send({ user_id: p.id }).expect(200);
+      await dbQuery("UPDATE sessions SET status = 'completed' WHERE id = $1", [done.id]);
+      await adminA.put(`/api/admin/sessions/${gone.id}`).send({ ...gone.body, status: 'cancelled' }).expect(200);
+
+      expect((await mineOf(p, done.id))).toMatchObject({ timing: 'ended', joinable: false, join_opens_at: null });
+      expect((await mineOf(p, gone.id))).toMatchObject({ timing: 'cancelled', joinable: false, join_opens_at: null });
+      // Another organization's learner never sees them.
+      const other = (await (await signIn(app, fx.B.learner)).get('/api/learner/sessions').expect(200)).body.sessions.map((x: { id: number }) => Number(x.id));
+      expect(other).not.toContain(done.id);
+      expect(other).not.toContain(gone.id);
+    });
+  });
+
   describe('cancellation, archive and delete', () => {
     it('cancelling tells the roster and the trainer once, and a cancelled session cannot be completed', async () => {
       const p = await person();

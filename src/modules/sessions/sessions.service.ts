@@ -37,7 +37,7 @@ import {
 import { batchDisplayStatus } from '@/common/session-enrolment';
 import { ICS_CONTENT_TYPE, buildIcs, icsFileName, sessionEvents } from '@/common/session-ics';
 import type { MailAttachment } from '@/modules/email/mailer/mailer.interface';
-import { displayStatus } from './session-status.util';
+import { displayStatus, learnerTiming } from './session-status.util';
 import {
   SessionsRepository,
   type AttendanceRow,
@@ -1828,6 +1828,16 @@ export class SessionsService {
           ? Number(row.training_course_id)
           : null,
         display_status: displayStatus(row as Parameters<typeof displayStatus>[0]),
+        // The learner's view of time: upcoming, live, ended or cancelled, and
+        // when Join opens. My Sessions and Home list by THIS, so a sitting
+        // that has ended is never shown as upcoming (learnerTiming docblock).
+        ...learnerTiming({
+          status: row.status as string | null,
+          date: row.date as string | null,
+          start_time: row.start_time as string | null,
+          end_time: row.end_time as string | null,
+          dates: (datesBySession.get(Number(row.id)) ?? []).map((d) => d.date),
+        }),
       })),
     };
   }

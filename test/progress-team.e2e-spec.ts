@@ -8,6 +8,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { createTestApp } from './app';
 import { dbQuery, fixtures, newPerson, signIn, type Agent } from './helpers';
 import { makeCourse, notificationsFor, waitFor, type CourseFx } from './support/4';
+import { makeSession } from './support/3';
 
 describe('learner progress and team learning', () => {
   let app: NestExpressApplication;
@@ -185,6 +186,123 @@ describe('learner progress and team learning', () => {
       await learner.get('/api/learner/team').expect(403);
       await learner.post('/api/learner/team/export').expect(403);
       await learner.post(`/api/learner/team/${fx.A.learner2.id}/nudge`).expect(403);
+    });
+  });
+
+  describe('learner screens data: due date, minutes left, early-by, certificate id, lesson course', () => {
+    it('prefers the admin-set due date and carries minutes left and the early-bonus day on list, detail and Home', async () => {
+      const p = await newPerson(adminA, fx.A);
+      const me = await signIn(app, p);
+      const c = await makeCourse(adminA, { assign: [p.id], lessons: 2, minutes: 30 });
+
+      // No admin date yet: the generic window applies, and early-by is assigned date + the same window.
+      const before = (await me.get('/api/learner/courses').expect(200)).body.courses.find((x: { course: { id: number } }) => x.course.id === c.id);
+      expect(before.dueDate).toMatch(/^\d{4}-\d{2}-\d{2}/);
+      expect(before.earlyBy).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(before.remainingMinutes).toBe(60);
+
+      // The date L&D chose wins everywhere.
+      await dbQuery('UPDATE user_course_assignments SET due_date = $1 WHERE user_id = $2 AND course_id = $3', ['2031-12-22', p.id, c.id]);
+      const list = (await me.get('/api/learner/courses').expect(200)).body.courses.find((x: { course: { id: number } }) => x.course.id === c.id);
+      expect(list.dueDate.slice(0, 10)).toBe('2031-12-22');
+      expect(list.remainingMinutes).toBeGreaterThanOrEqual(0);
+      expect(list.earlyBy).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+      const detail = (await me.get(`/api/learner/courses/${c.publicId}`).expect(200)).body;
+      expect(detail.enrollment.due_date.slice(0, 10)).toBe('2031-12-22');
+      expect(detail.enrollment.remaining_minutes).toBe(60);
+      expect(detail.enrollment.early_by).toBe(list.earlyBy);
+      expect(detail.enrollment).toHaveProperty('certificate_public_id');
+      expect(detail.enrollment.certificate_public_id).toBeNull();
+
+      const home = (await me.get('/api/learner/dashboard').expect(200)).body.enrolled_courses.find((x: { course?: { id: number }; course_id?: number }) => (x.course?.id ?? x.course_id) === c.id);
+      expect(home).toBeDefined();
+      expect(home.due_date.slice(0, 10)).toBe('2031-12-22');
+      expect(home.remaining_minutes).toBe(60);
+
+      // Minutes left shrink as lessons are done, and never go below zero.
+      await me.post(`/api/learner/lessons/${c.lessons[0].publicId}/complete`).expect(200);
+      const half = (await me.get('/api/learner/courses').expect(200)).body.courses.find((x: { course: { id: number } }) => x.course.id === c.id);
+      expect(half.remainingMinutes).toBe(30);
+      await me.post(`/api/learner/lessons/${c.lessons[1].publicId}/complete`).expect(200);
+      const done = (await me.get('/api/learner/courses').expect(200)).body.courses.find((x: { course: { id: number } }) => x.course.id === c.id);
+      expect(done.remainingMinutes).toBe(0);
+
+      // Another organization still cannot see the course.
+      await (await signIn(app, fx.B.learner)).get(`/api/learner/courses/${c.publicId}`).expect(404);
+    });
+
+    it('My Progress lists every non-session course (path steps as kind path), and counts sessions apart', async () => {
+      const p = await newPerson(adminA, fx.A);
+      const me = await signIn(app, p);
+      const direct = await makeCourse(adminA, { assign: [p.id], lessons: 1 });
+      const stepA = await makeCourse(adminA, { lessons: 1 });
+      const stepB = await makeCourse(adminA, { lessons: 1 });
+      const j = await adminA.post('/api/admin/journeys').send({ title: `Path ${Date.now()}`, badge_label: 'Pathfinder', points_bonus: 10 }).expect(201);
+      const jid = Number(j.body.journey.id);
+      await adminA.put(`/api/admin/journeys/${jid}/courses`).send({ courses: [stepA, stepB].map((c) => ({ course_id: c.id, is_required: true })) }).expect(200);
+      await adminA.post(`/api/admin/journeys/${jid}/assign`).send({ user_ids: [p.id] }).expect((x) => expect(x.status).toBeLessThan(300));
+      const sess = await makeSession(adminA, fx.A, { date: '2030-03-15' });
+      await adminA.post(`/api/admin/sessions/${sess.id}/roster`).send({ user_id: p.id }).expect(200);
+
+      const r = (await me.get('/api/learner/progress').expect(200)).body;
+      const rows = r.learningHistory.courses as { kind: string; course?: { id: number }; courseId?: number; id?: number }[];
+      // 1 direct course + 2 path steps; the session is not among them.
+      expect(rows).toHaveLength(3);
+      expect(r.summary.assigned).toBe(3);
+      expect(rows.length).toBe(r.summary.assigned);
+      expect(rows.filter((x) => x.kind === 'path')).toHaveLength(2);
+      expect(rows.filter((x) => x.kind === 'course')).toHaveLength(1);
+      expect(rows.some((x) => x.kind === 'session')).toBe(false);
+      expect(r.summary.sessions).toBe(1);
+      expect(r.learningHistory.sessions).toHaveLength(1);
+      void direct;
+    });
+
+    it('a course at 100% lessons with an untried live assessment is in progress, failed after a miss, completed after a pass', async () => {
+      const p = await newPerson(adminA, fx.A);
+      const me = await signIn(app, p);
+      const c = await makeCourse(adminA, { assign: [p.id], lessons: 1 });
+      const a = await adminA.post(`/api/admin/courses/${c.id}/assessments`).send({ title: 'Gate' }).expect(201);
+      const aid = a.body.assessment.id;
+      const qq = await adminA.post(`/api/admin/assessments/${aid}/questions`).send({ question_text: 'Two?', question_type: 'mcq', options: [{ option_text: 'Right', is_correct: true }, { option_text: 'Wrong' }] }).expect(201);
+      await adminA.post(`/api/admin/assessments/${aid}/attach`).expect(200);
+      const [{ public_id: pub }] = await dbQuery('SELECT public_id FROM assessments WHERE id = $1', [aid]);
+      await me.post(`/api/learner/lessons/${c.lessons[0].publicId}/complete`).expect(200);
+
+      const states = async () => {
+        const card = (await me.get('/api/learner/courses').expect(200)).body.courses.find((x: { course: { id: number } }) => x.course.id === c.id);
+        const prog = (await me.get('/api/learner/progress').expect(200)).body;
+        const row = prog.courseHistory.find((x: { course?: { id: number }; courseId?: number; id?: number }) => (x.course?.id ?? x.courseId ?? x.id) === c.id);
+        return { card, row, prog };
+      };
+      const answer = (t: string) => me.post(`/api/learner/assessments/${pub}/attempt`).send({ answers: [{ question_id: qq.body.question.id, selected_option_id: qq.body.question.options.find((o: { option_text: string }) => o.option_text === t).id }] }).expect(200);
+
+      const untried = await states();
+      expect(untried.card.progressPct).toBe(100);
+      expect(untried.card.status).toBe('in-progress');
+      expect(untried.row.status).toBe('in progress');
+      expect(untried.prog.summary.completed).toBe(0);
+      expect(untried.prog.summary.inProgress).toBe(1);
+
+      await answer('Wrong');
+      const failed = await states();
+      expect(failed.card.status).toBe('failed');
+      expect(failed.row.status).toBe('failed');
+
+      await answer('Right');
+      const passed = await states();
+      expect(passed.card.status).toBe('completed');
+      expect(passed.row.status).toBe('completed');
+      expect(passed.prog.summary.completed).toBe(1);
+    });
+
+    it('the lesson payload names its course', async () => {
+      const c = await makeCourse(adminA, { assign: [fx.A.learner2.id], lessons: 1 });
+      const me = await signIn(app, fx.A.learner2);
+      const r = await me.get(`/api/learner/lessons/${c.lessons[0].publicId}`).expect(200);
+      expect(r.body.course).toEqual({ name: c.name, public_id: c.publicId });
+      await (await signIn(app, fx.B.learner)).get(`/api/learner/lessons/${c.lessons[0].publicId}`).expect((x) => expect([403, 404]).toContain(x.status));
     });
   });
 

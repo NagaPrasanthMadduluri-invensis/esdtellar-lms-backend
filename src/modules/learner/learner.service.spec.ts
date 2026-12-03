@@ -81,3 +81,18 @@ describe('LearnerService course preview (§10.64)', () => {
     await expect(svc.previewLesson(scope, 99, 3)).rejects.toBeInstanceOf(NotFoundException);
   });
 });
+
+describe('LearnerService due date (learner audit 2026-12-02)', () => {
+  const noop = {} as any;
+  const svc = new LearnerService(noop, noop, noop, noop, noop, noop, noop, noop, noop) as any;
+
+  it('shows the due date the admin set on the enrolment first', () => {
+    expect(svc.dueDateFor({ assigned_at: '2026-11-01 10:00:00+00', due_date: '2026-11-22 00:00:00+00', session_date: '2026-12-10' }))
+      .toBe('2026-11-22');
+  });
+
+  it('falls back to the session date, then to the default window', () => {
+    expect(svc.dueDateFor({ assigned_at: '2026-11-01 10:00:00+00', due_date: null, session_date: '2026-12-10' })).toBe('2026-12-10');
+    expect(svc.dueDateFor({ assigned_at: '2026-11-01 10:00:00+00', due_date: null })).toMatch(/^2026-12-1[45]$/);
+  });
+});

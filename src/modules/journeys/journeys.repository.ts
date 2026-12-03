@@ -894,6 +894,14 @@ export class JourneysRepository {
   /* ── Completion (spec §4.2) ── */
 
   /** Journeys this course belongs to, that this learner is on and has not finished. ONE query. */
+  /**
+   * Completed enrolments are included ON PURPOSE. The path rewards (certificate,
+   * path badge) are idempotent and re-run on every trigger so a failed payout
+   * heals on the learner's next lesson (journeys.service onCourseProgress).
+   * Filtering `completed_at IS NULL` here made that unreachable: on 2026-12-03
+   * a path certificate failed once in production (course_id was still NOT NULL)
+   * and could never be issued afterwards.
+   */
   async findEnrolledJourneysContainingCourse(
     scope: OrgScope,
     userId: number,
@@ -902,7 +910,7 @@ export class JourneysRepository {
     const rows = await this.db.all<{ journey_id: number }>(sql`
       SELECT je.journey_id FROM journey_enrollments je
       JOIN journey_courses jc ON jc.journey_id = je.journey_id AND jc.course_id = ${courseId}
-      WHERE je.user_id = ${userId} AND je.completed_at IS NULL
+      WHERE je.user_id = ${userId}
         AND ${orgScope('je', scope)}
     `);
     return rows.map((r) => Number(r.journey_id));

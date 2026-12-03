@@ -27,6 +27,8 @@ export interface LeaderboardRow {
   leaderboard_hidden: number;
   /** DISTINCT assessments passed — not attempts. */
   passed: number;
+  /** Badges actually earned (`user_badges`), the number the Achievements page shows. */
+  badge_count: number;
   /** Every attempt, passing or not — the denominator for efficiency. */
   attempts: number;
   avg_score: number | null;
@@ -79,8 +81,8 @@ export class LeaderboardRepository {
    * shared, but completing it happened in one tenant (§10.12).
    *
    *  course_completed / finished_early — every ACTIVE lesson of the course
-   *    done, the definition `BadgesRepository.getStats` and the course cards
-   *    use. "Early" is the Quick Learner badge's own test: last lesson on or
+   *    done AND, when the course has a Live assessment, a pass (owner,
+   *    2026-12-03), the definition the course cards use. "Early" is the Quick Learner badge's own test: last lesson on or
    *    before assigned_at + DUE_DAYS. A session's companion course pays
    *    attendance instead, and an external certification pays nothing.
    *  assessment tiers — ONE row per assessment, from the best PASSING score,
@@ -101,9 +103,19 @@ export class LeaderboardRepository {
       userId === undefined ? sql`` : sql`AND ${sql.identifier(alias)}.user_id = ${userId}`;
 
     return sql`(
-      WITH course_done AS (
+      WITH lessons_done AS (
         SELECT a.user_id, c.name AS course_name, a.assigned_at,
-               MAX(ulc.completed_at) AS done_at,
+               MAX(ulc.completed_at) AS lessons_done_at,
+               -- Owner decision 2026-12-03: a course with a Live assessment
+               -- pays its completion points only once that assessment is
+               -- passed, the glossary's definition of a completed course and
+               -- the rule every learner screen shows (course-status.ts).
+               EXISTS (SELECT 1 FROM assessments s
+                        WHERE s.course_id = a.course_id AND s.is_active = 1) AS has_live,
+               (SELECT MIN(t.submitted_at) FROM user_assessment_attempts t
+                  JOIN assessments s ON s.id = t.assessment_id
+                 WHERE s.course_id = a.course_id AND t.user_id = a.user_id
+                   AND t.is_passed = 1 AND ${orgScope('t', scope)}) AS passed_at,
                -- An xAPI External completion (0090) earns the course points
                -- (owner decision X2) but never "finished early": its
                -- assignment is dated at the completion, so it would always
@@ -120,6 +132,14 @@ export class LeaderboardRepository {
         WHERE ${orgScope('a', scope)} ${forUser('a')}
         GROUP BY a.user_id, a.course_id, c.name, a.assigned_at, c.xapi_completion_id
         HAVING COUNT(ulc.lesson_id) = COUNT(*)
+      ),
+      course_done AS (
+        -- Completed when the last of the two happened: the final lesson, or
+        -- the first pass. "Finished early" is tested against that moment.
+        SELECT user_id, course_name, assigned_at, from_xapi,
+               GREATEST(lessons_done_at, passed_at) AS done_at
+        FROM lessons_done
+        WHERE NOT has_live OR passed_at IS NOT NULL OR from_xapi
       ),
       best_pass AS (
         SELECT t.user_id, t.assessment_id, MAX(t.percentage) AS best_pct
@@ -231,6 +251,9 @@ export class LeaderboardRepository {
         u.leaderboard_hidden,
         (SELECT COUNT(DISTINCT t.assessment_id) FROM user_assessment_attempts t
          WHERE t.user_id = u.id AND t.is_passed = 1) AS passed,
+        (SELECT COUNT(*) FROM user_badges ub
+         WHERE ub.user_id = u.id
+           AND ub.organization_id = ${scope.organizationId}) AS badge_count,
         (SELECT COUNT(*) FROM user_assessment_attempts t
          WHERE t.user_id = u.id) AS attempts,
         (SELECT AVG(t.percentage) FROM user_assessment_attempts t

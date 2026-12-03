@@ -1,4 +1,4 @@
-import { displayStatus } from './session-status.util';
+import { displayStatus, learnerTiming } from './session-status.util';
 
 describe('displayStatus', () => {
   const now = new Date('2026-06-15T12:00:00');
@@ -26,5 +26,42 @@ describe('displayStatus', () => {
 
   it('defaults a missing stored status to upcoming', () => {
     expect(displayStatus({ date: '2026-07-01', start_time: '09:00' }, now)).toBe('upcoming');
+  });
+});
+
+describe('learnerTiming (learner audit 2026-12-02)', () => {
+  const at = (iso: string) => new Date(iso);
+  const one = { status: 'upcoming', date: '2026-06-15', start_time: '10:00', end_time: '12:00' };
+
+  it('is upcoming before the start, and Join opens 10 minutes early', () => {
+    expect(learnerTiming(one, at('2026-06-15T09:40:00'))).toMatchObject({ timing: 'upcoming', joinable: false });
+    expect(learnerTiming(one, at('2026-06-15T09:50:00'))).toMatchObject({ timing: 'upcoming', joinable: true });
+    expect(learnerTiming(one, at('2026-06-15T09:40:00')).join_opens_at).toBe(at('2026-06-15T09:50:00').toISOString());
+  });
+
+  it('is live only while the sitting runs', () => {
+    expect(learnerTiming(one, at('2026-06-15T11:00:00'))).toMatchObject({ timing: 'live', joinable: true });
+  });
+
+  it('is ended after the last end time, even before the trainer marks it', () => {
+    expect(learnerTiming(one, at('2026-06-15T12:01:00'))).toMatchObject({ timing: 'ended', joinable: false });
+    expect(displayStatus(one, at('2026-06-15T12:01:00'))).toBe('in_progress');
+  });
+
+  it('a multi-date session is upcoming between sittings and ended after the last', () => {
+    const multi = { ...one, dates: ['2026-06-15', '2026-06-17'] };
+    expect(learnerTiming(multi, at('2026-06-16T09:00:00')).timing).toBe('upcoming');
+    expect(learnerTiming(multi, at('2026-06-17T11:00:00')).timing).toBe('live');
+    expect(learnerTiming(multi, at('2026-06-17T13:00:00')).timing).toBe('ended');
+  });
+
+  it('a human decision outranks the clock', () => {
+    expect(learnerTiming({ ...one, status: 'completed' }, at('2026-06-01T00:00:00')).timing).toBe('ended');
+    expect(learnerTiming({ ...one, status: 'cancelled' }, at('2026-06-15T11:00:00')).timing).toBe('cancelled');
+  });
+
+  it('with no date it says upcoming and offers no join time', () => {
+    expect(learnerTiming({ status: 'upcoming', date: null, start_time: null, end_time: null }, at('2026-06-15T11:00:00')))
+      .toEqual({ timing: 'upcoming', join_opens_at: null, joinable: false });
   });
 });

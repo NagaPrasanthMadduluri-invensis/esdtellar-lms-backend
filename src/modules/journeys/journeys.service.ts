@@ -786,6 +786,11 @@ export class JourneysService {
    * a course is never locked globally, only its position inside a journey is
    * (spec §4.3). Wired into the learner lesson routes in a later change.
    */
+  /** What holds this course shut for the learner, or null (JourneyGateService.blocker). */
+  courseBlocker(scope: OrgScope, userId: number, courseId: number) {
+    return this.gate.blocker(scope, userId, courseId);
+  }
+
   async assertCourseUnlocked(scope: OrgScope, userId: number, courseId: number): Promise<void> {
     // Delegated so the rule has ONE implementation. Content-delivery paths in
     // other modules call JourneyGateService directly (it has no dependencies);

@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 
 import { AssessmentsService } from './assessments.service';
 
@@ -133,5 +133,65 @@ describe('AssessmentsService preview (§10.64)', () => {
     const missing = makeService({ findWithCourseForPreview: jest.fn().mockResolvedValue(null) });
     await expect(missing.svc.previewForAdmin(scope, 3)).rejects.toBeInstanceOf(NotFoundException);
     await expect(missing.svc.previewAttempt(scope, 3, { answers: [] } as any)).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe('AssessmentsService question edits once learners have answered', () => {
+  const dto = {
+    question_text: 'Which chart fits?',
+    question_type: 'mcq',
+    marks: 1,
+    options: [
+      { option_text: 'Scatter', is_correct: true },
+      { option_text: 'Pie', is_correct: false },
+    ],
+  } as any;
+
+  it('edits in one transactional call and returns the saved question', async () => {
+    const { svc, repo } = makeService({
+      updateQuestionWithOptions: jest.fn().mockResolvedValue({ status: 'ok' }),
+      getQuestion: jest.fn().mockResolvedValue({ id: 4, questionText: 'Which chart fits?' }),
+      listOptionsForQuestion: jest.fn().mockResolvedValue([]),
+    });
+    const out = await svc.updateQuestion(scope, 4, dto);
+    expect(repo.updateQuestionWithOptions).toHaveBeenCalledWith(
+      scope, 4, expect.objectContaining({ questionText: 'Which chart fits?' }), dto.options,
+    );
+    expect(out.question).toBeTruthy();
+  });
+
+  it('refuses with 409, not a 500, when the edit would drop a picked option', async () => {
+    const { svc } = makeService({
+      updateQuestionWithOptions: jest.fn().mockResolvedValue({ status: 'options-in-use', inUse: 3 }),
+    });
+    await expect(svc.updateQuestion(scope, 4, dto)).rejects.toThrow(/at least 3 options/);
+  });
+
+  it('404s on a question outside the organization', async () => {
+    const { svc } = makeService({
+      updateQuestionWithOptions: jest.fn().mockResolvedValue({ status: 'not-found' }),
+    });
+    await expect(svc.updateQuestion(scope, 4, dto)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('will not delete an answered question, and says why', async () => {
+    const { svc, repo } = makeService({
+      getQuestion: jest.fn().mockResolvedValue({ id: 4 }),
+      countAnswersForQuestion: jest.fn().mockResolvedValue(2),
+      deleteQuestion: jest.fn(),
+    });
+    await expect(svc.removeQuestion(scope, 4)).rejects.toBeInstanceOf(ConflictException);
+    expect(repo.deleteQuestion).not.toHaveBeenCalled();
+  });
+
+  it('keeps a foreign question a silent no-op without counting its answers', async () => {
+    const { svc, repo } = makeService({
+      getQuestion: jest.fn().mockResolvedValue(null),
+      countAnswersForQuestion: jest.fn(),
+      deleteQuestion: jest.fn(),
+    });
+    await svc.removeQuestion(scope, 4);
+    expect(repo.countAnswersForQuestion).not.toHaveBeenCalled();
+    expect(repo.deleteQuestion).not.toHaveBeenCalled();
   });
 });

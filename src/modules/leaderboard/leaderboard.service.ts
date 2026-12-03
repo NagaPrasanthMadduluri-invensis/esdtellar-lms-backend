@@ -31,8 +31,10 @@ export interface LeaderboardEntry {
   lastEarnedAt: string | null;
   points: number;
   monthPoints: number;
-  /** Distinct assessments passed. */
+  /** Badges earned (user_badges). */
   badges: number;
+  /** Distinct assessments passed. */
+  passed: number;
   attempts: number;
   avgScore: number | null;
   coursesMonth: number;
@@ -117,7 +119,12 @@ export class LeaderboardService {
         // Summed in SQL from `pointEvents` — never recomputed here.
         points: Number(row.points),
         monthPoints: Number(row.month_points),
-        badges: passed,
+        // The learner's EARNED badges (user_badges), not assessments passed:
+        // the column said "Badges" and showed 1 to a learner holding 7
+        // (learner run 2026-12-03). Passes stay in `passed` for the
+        // Assessment Topper card.
+        badges: Number(row.badge_count ?? 0),
+        passed,
         attempts,
         avgScore: row.avg_score !== null ? Math.round(Number(row.avg_score)) : null,
         coursesMonth: Number(row.courses_month),
@@ -230,7 +237,7 @@ export class LeaderboardService {
         .sort(
           (a, b) =>
             (a.attemptsPerPass ?? Infinity) - (b.attemptsPerPass ?? Infinity) ||
-            b.badges - a.badges ||
+            b.passed - a.passed ||
             (b.avgScore ?? 0) - (a.avgScore ?? 0),
         )[0] ?? null;
 
@@ -258,7 +265,7 @@ export class LeaderboardService {
             name: topper.name,
             publicName: topper.publicName,
             avgScore: topper.avgScore,
-            passed: topper.badges,
+            passed: topper.passed,
             attempts: topper.attempts,
             attemptsPerPass: Math.round((topper.attemptsPerPass ?? 0) * 100) / 100,
           }

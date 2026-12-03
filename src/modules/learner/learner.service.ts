@@ -307,6 +307,7 @@ import {
   weeks as monthWeeks,
 } from './learner.constants';
 import { LearnerRepository } from './learner.repository';
+import { courseStatus, courseSummary } from './course-status';
 
 /**
  * The badges reached purely by finishing courses, read from the catalogue
@@ -525,13 +526,8 @@ export class LearnerService {
         bestScore !== null || Number(row.assessment_count) > 0;
       const hasPassed =
         row.has_passed !== null ? Number(row.has_passed) === 1 : null;
-      const hasFailed = pct === 100 && hasAssessment && hasPassed === false;
-
-      let status: string;
-      if (hasFailed) status = 'failed';
-      else if (pct === 100) status = 'completed';
-      else if (pct > 0) status = 'in-progress';
-      else status = 'assigned';
+      // The one rule every learner screen uses (course-status.ts, audit X1).
+      const status = courseStatus({ pct, hasAssessment, hasPassed });
 
       return {
         enrollmentId: row.enrollment_id,
@@ -547,13 +543,23 @@ export class LearnerService {
         isMandatory: meta.isMandatory,
         modulesCount: Number(row.modules_count ?? 0),
         totalMinutes: Number(row.total_minutes),
+        // Declared minutes of the lessons not yet done, so a card can say
+        // "25 min left" rather than only a percentage.
+        remainingMinutes: Math.max(
+          0,
+          Number(row.total_minutes) - Number(row.completed_minutes ?? 0),
+        ),
+        // Last day that still pays the "finished early" bonus. It is the
+        // assignment date + DUE_DAYS, independent of the due date above,
+        // because that is the rule the points ledger pays out on.
+        earlyBy: addDays(row.assigned_at, DUE_DAYS),
         // What finishing this course is worth, so the card can say so before
         // the learner starts rather than only crediting them afterwards.
         reward: rewardOf(row),
         bestScore,
         passingScore:
           row.passing_score !== null ? Number(row.passing_score) : 60,
-        hasFailed,
+        hasFailed: status === 'failed',
         /*
          * The certificate for this course, or null. The card shows its
          * Certificate button ONLY when this is set — a completed course does
@@ -594,7 +600,17 @@ export class LearnerService {
         .filter((c) => c.status !== 'completed')
         .sort((a, b) => a.dueDate.localeCompare(b.dueDate))[0] ?? null;
 
+    // The same summary Home and My Progress send, so the three agree.
+    const summary = courseSummary(
+      [
+        ...courses.map((c) => ({ status: c.status, dueDate: c.dueDate })),
+        ...allRows.filter((r) => r.session_id).map(() => ({ status: 'assigned' as const, isSession: true })),
+      ],
+      today(),
+    );
+
     return {
+      summary,
       overview: {
         totalAssigned: courses.length,
         inProgress: courses.filter((c) => c.status === 'in-progress').length,
@@ -647,15 +663,25 @@ export class LearnerService {
       const total = Number(row.total_lessons);
       const done = Number(row.completed_lessons);
       const pct = courseProgressPct(total, done, Number(row.scorm_partial ?? 0));
-      const isDone = total > 0 && done >= total;
+      const bestScore = row.best_score !== null ? Number(row.best_score) : null;
+      const status = courseStatus({
+        pct,
+        hasAssessment: bestScore !== null || Number(row.assessment_count) > 0,
+        hasPassed: row.has_passed !== null ? Number(row.has_passed) === 1 : null,
+      });
 
       return {
         enrollment_id: row.enrollment_id,
         assigned_at: row.assigned_at,
         last_activity: row.last_activity ?? null,
-        status: isDone ? 'completed' : done > 0 ? 'in-progress' : 'assigned',
+        status,
         progress_percentage: pct,
         due_date: this.dueDateFor(row),
+        // Minutes of declared content still to do, for Home's "Do now" total.
+        remaining_minutes: Math.max(
+          0,
+          Number(row.total_minutes) - Number(row.completed_minutes ?? 0),
+        ),
         session: this.sessionOf(row),
         reward: rewardOf(row),
         // Category + mandatory so the dashboard's spotlight cards can pick a
@@ -845,15 +871,27 @@ export class LearnerService {
         name: c.course.name,
       }));
 
+    const homeSummary = courseSummary(
+      enrolled.map((c) => ({ status: c.status, dueDate: c.due_date, isSession: !!c.session })),
+      today(),
+    );
+
     return {
       enrolled_courses: enrolled,
       latest_badge: latestBadge,
       overdue_items: overdueItems,
+      // One summary for Home, My Courses and My Progress (course-status.ts).
+      // Sessions are counted apart, so "assigned courses" is the same number
+      // My Courses lists.
+      summary: homeSummary,
       stats: {
-        assigned_courses: enrolled.length,
-        in_progress_courses: enrolled.filter((c) => c.status === 'in-progress').length,
-        completed_courses: enrolled.filter((c) => c.status === 'completed').length,
-        yet_to_start: enrolled.filter((c) => c.status === 'assigned').length,
+        assigned_courses: homeSummary.courses,
+        in_progress_courses: homeSummary.inProgress,
+        completed_courses: homeSummary.completed,
+        failed_courses: homeSummary.failed,
+        yet_to_start: homeSummary.notStarted,
+        sessions: homeSummary.sessions,
+        completion_rate: homeSummary.completionRate,
         hours_this_month: minutesToHours(Number(minutes?.this_month ?? 0)),
         hours_goal: MONTHLY_GOAL_HOURS,
         hours_all_time: minutesToHours(
@@ -927,7 +965,7 @@ export class LearnerService {
     const course = await this.repository.findActiveCourse(courseId);
     if (!course) throw new NotFoundException('Course not found');
 
-    const [modules, lessons, assessments, latestAttempts, assignedRows] =
+    const [modules, lessons, assessments, latestAttempts, assignedRows, pathLock] =
       await Promise.all([
         this.repository.activeModules(courseId),
         this.repository.lessonsWithStatus(courseId, userId),
@@ -939,6 +977,9 @@ export class LearnerService {
         // stops the two pages quoting different rewards for one course. It
         // runs alongside the others, so it costs no extra wait (§7.5).
         this.repository.assignedCourses(scope, userId),
+        // A learning-path step whose earlier courses are unfinished: the
+        // page says so instead of offering a Start that 403s (2026-12-03).
+        this.journeys.courseBlocker(scope, userId, courseId),
       ]);
 
     const byModule = new Map<number, typeof lessons>();
@@ -1025,6 +1066,18 @@ export class LearnerService {
         status: progressPct === 100 ? 'completed' : 'active',
         progress_percentage: progressPct,
         granted_at: assignment.assignedAt,
+        // Same due date, minutes left and early-bonus day the My Courses card
+        // shows, from the same row, so the card and this page cannot differ.
+        due_date: thisRow ? this.dueDateFor(thisRow) : null,
+        remaining_minutes: thisRow
+          ? Math.max(
+              0,
+              Number(thisRow.total_minutes) -
+                Number(thisRow.completed_minutes ?? 0),
+            )
+          : null,
+        early_by: addDays(assignment.assignedAt, DUE_DAYS),
+        certificate_public_id: thisRow?.certificate_public_id ?? null,
       },
       modules: shapedModules,
       assessments: assessments.map((a) => ({
@@ -1032,6 +1085,7 @@ export class LearnerService {
         last_attempt: latestByAssessment.get(Number(a.id)) ?? null,
       })),
       assessmentsUnlocked: totalLessons > 0 && completedLessons === totalLessons,
+      pathLock,
       skills,
       // Null only if the assignment vanished between the two reads, which the
       // 404 above has already ruled out for any realistic request.
@@ -1315,6 +1369,9 @@ export class LearnerService {
       prev_lesson: prev
         ? { id: prev.public_id ?? Number(prev.id), title: prev.title ?? null }
         : null,
+      // The course this lesson belongs to, so the player's bar and playlist can
+      // name it (the audit found "Course content" with no course named).
+      course: { name: lesson.course_name ?? null, public_id: lesson.course_public_id ?? null },
       // "Lesson X of Y" — 1-based position in the whole course and the total.
       position: flatIndex >= 0 ? flatIndex + 1 : null,
       total: all.length,
@@ -1385,9 +1442,18 @@ export class LearnerService {
    */
   private dueDateFor(row: {
     assigned_at: string;
+    due_date?: string | null;
     session_date?: string | null;
   }): string {
-    return row.session_date || addDays(row.assigned_at, DUE_DAYS);
+    /*
+     * The date L&D chose when assigning wins. It was stored on every
+     * assignment (Assign Learning sets it) and then never read: every learner
+     * screen showed assigned_at + DUE_DAYS instead, so a course due on 22 Dec
+     * told the learner a date L&D never picked. The generic window stays as
+     * the fallback for assignments made without a date.
+     */
+    const set = (row.due_date || '').slice(0, 10);
+    return set || row.session_date || addDays(row.assigned_at, DUE_DAYS);
   }
 
   /** The session behind a training card, or null for a catalog course. */
@@ -1508,11 +1574,19 @@ export class LearnerService {
           ? Number(course.has_passed) === 1
           : scormPassed;
 
-      let status: string;
-      if (done === 0 && partialBonus === 0) status = 'not started';
-      else if (done < total) status = 'in progress';
-      else if (hasPassed === false) status = 'failed';
-      else status = 'completed';
+      // The one rule (course-status.ts), in this page's spaced vocabulary.
+      const shared = courseStatus({
+        pct: done >= total && total > 0 ? 100 : pct,
+        // A Live assessment counts even while untried, as on My Courses.
+        hasAssessment: hasPassed !== null || Number(course.assessment_count) > 0,
+        hasPassed,
+      });
+      const status = ({
+        assigned: 'not started',
+        'in-progress': 'in progress',
+        completed: 'completed',
+        failed: 'failed',
+      } as const)[shared];
 
       const h = Math.floor(minutesSpent / 60);
       const m = Math.round(minutesSpent % 60);
@@ -1624,18 +1698,30 @@ export class LearnerService {
       .sort((a, b) => (b.time || '').localeCompare(a.time || ''))
       .slice(0, 15);
 
-    const completed = courseHistory.filter((c) => c.status === 'completed');
+    const SHARED = { 'not started': 'assigned', 'in progress': 'in-progress', completed: 'completed', failed: 'failed' } as const;
+    const progressSummary = courseSummary(
+      courseHistory.map((c) => ({
+        status: SHARED[c.status as keyof typeof SHARED] ?? 'assigned',
+        dueDate: c.dueDate,
+        isSession: c.kind === 'session',
+      })),
+      today(),
+    );
+    const completed = courseHistory.filter((c) => c.status === 'completed' && c.kind !== 'session');
     const passedCount = attempts.filter(
       (a) => Number(a.is_passed) === 1,
     ).length;
 
     return {
       summary: {
-        assigned: courseHistory.length,
-        completed: completed.length,
-        completionRate: courseHistory.length
-          ? Math.round((completed.length / courseHistory.length) * 100)
-          : 0,
+        // Courses only; sessions are `sessions` (course-status.ts, audit X1).
+        assigned: progressSummary.courses,
+        sessions: progressSummary.sessions,
+        completed: progressSummary.completed,
+        inProgress: progressSummary.inProgress,
+        failed: progressSummary.failed,
+        overdue: progressSummary.overdue,
+        completionRate: progressSummary.completionRate ?? 0,
         avgScore: scores.length
           ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length)
           : null,
@@ -1679,7 +1765,10 @@ export class LearnerService {
          steps. One list of all three would have to pick one vocabulary and
          be wrong for two of them. */
       learningHistory: {
-        courses: courseHistory.filter((c) => c.kind === 'course'),
+        // Every assigned course, path steps included, so this list matches
+        // the "Courses assigned" tile (audit PR1). A row from a path keeps
+        // kind 'path' so the table can label it.
+        courses: courseHistory.filter((c) => c.kind !== 'session'),
         paths: paths.journeys,
         sessions: courseHistory.filter((c) => c.kind === 'session'),
       },

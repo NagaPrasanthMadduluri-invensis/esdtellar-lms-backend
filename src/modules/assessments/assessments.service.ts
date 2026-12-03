@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -217,24 +218,28 @@ export class AssessmentsService {
   async updateQuestion(scope: OrgScope, questionId: number, dto: QuestionDto) {
     const questionKind = this.assertQuestionShape(dto);
 
-    const question = await this.repository.updateQuestion(scope, questionId, {
-      questionText: dto.question_text,
-      questionType: questionKind,
-      correctAnswer: isOptionBacked(questionKind)
-        ? null
-        : (dto.correct_answer ?? null),
-      marks: dto.marks || 1,
-    });
-    if (!question) throw new NotFoundException('Question not found');
-
-    // Replaced unconditionally when options-backed, and CLEARED when not:
-    // changing a multiple choice into a fill-in-the-blank must not leave its
-    // old options behind for the learner's renderer to find.
-    await this.repository.replaceOptions(
+    const outcome = await this.repository.updateQuestionWithOptions(
       scope,
       questionId,
+      {
+        questionText: dto.question_text,
+        questionType: questionKind,
+        correctAnswer: isOptionBacked(questionKind)
+          ? null
+          : (dto.correct_answer ?? null),
+        marks: dto.marks || 1,
+      },
+      // Cleared when not options-backed: changing a multiple choice into a
+      // fill-in-the-blank must not leave its old options behind.
       isOptionBacked(questionKind) ? (dto.options ?? []) : [],
     );
+    if (outcome.status === 'not-found') throw new NotFoundException('Question not found');
+    if (outcome.status === 'options-in-use') {
+      throw new ConflictException(
+        `Learners have already picked some of this question's options, so it needs at least ${outcome.inUse} options. Edit the wording instead of removing them, or add a new question.`,
+      );
+    }
+    const question = await this.repository.getQuestion(scope, questionId);
 
     return {
       question: this.attachOptions(
@@ -245,6 +250,18 @@ export class AssessmentsService {
   }
 
   async removeQuestion(scope: OrgScope, questionId: number) {
+    // Answers pin the question (no cascade, so a learner's attempt history
+    // keeps its questions). Deleting it used to be a 500; say why instead.
+    // Another organization's question stays a silent no-op, as before, so the
+    // check below cannot reveal that it exists.
+    if (!(await this.repository.getQuestion(scope, questionId))) {
+      return { message: 'Question deleted' };
+    }
+    if ((await this.repository.countAnswersForQuestion(questionId)) > 0) {
+      throw new ConflictException(
+        'Learners have already answered this question, so it cannot be deleted. Switch the assessment off and build a new one, or edit the wording.',
+      );
+    }
     await this.repository.deleteQuestion(scope, questionId);
     return { message: 'Question deleted' };
   }

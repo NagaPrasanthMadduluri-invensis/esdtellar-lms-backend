@@ -72,13 +72,57 @@ export class JourneyGateService {
     return Boolean(rows[0]?.locked);
   }
 
+  /**
+   * WHAT is holding a locked course shut, so the course page can say so
+   * before the learner presses Start (learner run 2026-12-03: the page
+   * offered "Start course" and the click landed on a bare 403). Null when the
+   * course is open. The blocker is the first required, unfinished step before
+   * this course in an enrolled path that contains it.
+   */
+  async blocker(
+    scope: OrgScope,
+    userId: number,
+    courseId: number,
+  ): Promise<{ pathTitle: string; courseName: string; coursePublicId: string | null } | null> {
+    if (!(await this.isLocked(scope, userId, courseId))) return null;
+    return this.firstUnfinishedStep(scope, userId, courseId);
+  }
+
+  private async firstUnfinishedStep(scope: OrgScope, userId: number, courseId: number) {
+    const rows = await this.db.all<{ path_title: string; course_name: string; course_public_id: string | null }>(sql`
+      SELECT j.title AS path_title, c.name AS course_name, c.public_id::text AS course_public_id
+      FROM journey_enrollments je
+      JOIN journeys j ON j.id = je.journey_id
+      JOIN journey_courses jc ON jc.journey_id = je.journey_id AND jc.course_id = ${courseId}
+      JOIN journey_courses earlier
+        ON earlier.journey_id = je.journey_id
+       AND earlier.is_required = 1
+       AND earlier.sort_order < jc.sort_order
+      JOIN courses c ON c.id = earlier.course_id
+      WHERE je.user_id = ${userId} AND ${orgScope('je', scope)}
+        AND NOT ${this.courseComplete(sql`earlier.course_id`, sql`je.user_id`)}
+      ORDER BY earlier.sort_order
+      LIMIT 1
+    `);
+    const r = rows[0];
+    return r
+      ? { pathTitle: r.path_title, courseName: r.course_name, coursePublicId: r.course_public_id }
+      : null;
+  }
+
   /** Enforcement. 403 — the course exists and is theirs, it is just not open yet. */
   async assertUnlocked(scope: OrgScope, userId: number, courseId: number): Promise<void> {
-    if (await this.isLocked(scope, userId, courseId)) {
+    // The common case (open) costs the one isLocked query, as before.
+    if (!(await this.isLocked(scope, userId, courseId))) return;
+    const b = await this.firstUnfinishedStep(scope, userId, courseId);
+    if (b) {
+      // Names the course to finish and the path, in the learner's words
+      // ("learning path", never the internal "journey").
       throw new ForbiddenException(
-        'Complete the earlier required courses in this journey first.',
+        `Finish "${b.courseName}" first. It comes before this course in your ${b.pathTitle} learning path.`,
       );
     }
+    throw new ForbiddenException('Finish the earlier courses in this learning path first.');
   }
 
   /**

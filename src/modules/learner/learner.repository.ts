@@ -329,6 +329,8 @@ export class LearnerRepository {
     return this.db.all<{
       enrollment_id: number;
       assigned_at: string;
+      /** The due date L&D set when assigning (YYYY-MM-DD), or null. */
+      due_date: string | null;
       course_id: number;
       course_public_id: string | null;
       name: string;
@@ -365,7 +367,7 @@ export class LearnerRepository {
       external_certification_id: number | null;
       source_journey_id: number | null;
     }>(sql`
-      SELECT uca.id AS enrollment_id, uca.assigned_at,
+      SELECT uca.id AS enrollment_id, uca.assigned_at, uca.due_date,
         c.id AS course_id, c.public_id AS course_public_id,
         c.name, c.description, c.thumbnail_url,
         c.category, c.is_mandatory,
@@ -662,6 +664,8 @@ export class LearnerRepository {
       sort_order: number;
       module_title: string;
       course_id: number;
+      course_name: string | null;
+      course_public_id: string | null;
       module_sort_order: number;
       session_id: number | null;
       session_type: string | null;
@@ -675,6 +679,7 @@ export class LearnerRepository {
       public_id: string | null;
     }>(sql`
       SELECT l.*, cm.title AS module_title, cm.course_id,
+             c.name AS course_name, c.public_id AS course_public_id,
              cm.sort_order AS module_sort_order,
              s.id AS session_id, s.session_type, s.trainer, s.venue_url,
              s.date AS session_date, s.start_time, s.end_time,

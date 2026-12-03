@@ -139,6 +139,82 @@ describe('assessments', () => {
       expect(await dbQuery('SELECT id FROM assessment_questions WHERE id = $1', [mq.id])).toHaveLength(0);
     });
 
+    it('edits an answered question in place, keeps option ids, rejects a one-option edit untouched, and refuses to delete it', async () => {
+      const c = await buildCourse(adminA);
+      const p = await newPerson(adminA, fx.A);
+      const me = await signIn(app, p);
+      await assign(adminA, c.id, [p.id]);
+      const { body: { assessment: a } } = await adminA.post(`/api/admin/courses/${c.id}/assessments`).send({ title: 'Answered' }).expect(201);
+      const four = { question_text: 'Pick one', question_type: 'mcq', options: [{ option_text: 'A', is_correct: true }, { option_text: 'B' }, { option_text: 'C' }, { option_text: 'D' }] };
+      const { body: { question: q } } = await adminA.post(`/api/admin/assessments/${a.id}/questions`).send(four).expect(201);
+      const { body: { question: spare } } = await adminA.post(`/api/admin/assessments/${a.id}/questions`).send(mcq('Spare question')).expect(201);
+      await adminA.post(`/api/admin/assessments/${a.id}/attach`).expect(200);
+      const origIds = (q as Q).options.map((o) => o.id);
+      const optB = (q as Q).options.find((o) => o.option_text === 'B')!.id;
+      await me.post(`/api/learner/assessments/${a.id}/attempt`).send({ answers: [{ question_id: q.id, selected_option_id: optB }] }).expect(200);
+      const read = async () => {
+        const g = await adminA.get(`/api/admin/assessments/${a.id}`).expect(200);
+        return (g.body.questions as (Q & { question_text: string })[]).find((x) => x.id === q.id)!;
+      };
+
+      // Edit text and all four options after a learner has answered: 200, updated in place.
+      const edit = { question_text: 'Pick the right one', question_type: 'mcq', options: [{ option_text: 'W', is_correct: true }, { option_text: 'X' }, { option_text: 'Y' }, { option_text: 'Z' }] };
+      const ok = await adminA.put(`/api/admin/questions/${q.id}`).send(edit).expect(200);
+      expect(ok.body.question.question_text).toBe('Pick the right one');
+      const after = await read();
+      expect(after.question_text).toBe('Pick the right one');
+      expect(after.options.map((o) => o.option_text)).toEqual(['W', 'X', 'Y', 'Z']);
+      expect(after.options.map((o) => o.id)).toEqual(origIds);
+      expect(after.options.filter((o) => Number(o.is_correct) === 1).map((o) => o.option_text)).toEqual(['W']);
+
+      // A single option is a shape error (a question needs 2), caught before any picked-option check; nothing changes.
+      const unchanged = async () => {
+        const r = await read();
+        expect(r.question_text).toBe('Pick the right one');
+        expect(r.options.map((o) => o.option_text)).toEqual(['W', 'X', 'Y', 'Z']);
+      };
+      await adminA.put(`/api/admin/questions/${q.id}`).send({ question_text: 'Should not stick', question_type: 'mcq', options: [{ option_text: 'Only', is_correct: true }] }).expect(400);
+      await unchanged();
+
+      // Five options: 200 and five stored.
+      const five = await adminA.put(`/api/admin/questions/${q.id}`).send({ ...edit, options: [...edit.options, { option_text: 'V' }] }).expect(200);
+      expect(five.body.question.options).toHaveLength(5);
+      expect((await read()).options).toHaveLength(5);
+
+      // Another organization cannot edit it.
+      await adminB.put(`/api/admin/questions/${q.id}`).send(edit).expect(404);
+
+      // Answered: cannot be deleted (409), still there. Unanswered: deleted.
+      const del = await adminA.delete(`/api/admin/questions/${q.id}`).expect(409);
+      expect(JSON.stringify(del.body)).toMatch(/already answered/i);
+      expect(await dbQuery('SELECT id FROM assessment_questions WHERE id = $1', [q.id])).toHaveLength(1);
+      await adminA.delete(`/api/admin/questions/${spare.id}`).expect(200);
+      expect(await dbQuery('SELECT id FROM assessment_questions WHERE id = $1', [spare.id])).toHaveLength(0);
+    });
+
+    // BUG: updateQuestionWithOptions counts picks with a subquery that interpolates
+    // `assessmentOptions.id`; drizzle renders it unqualified ("id") in a one-table
+    // select, so inside the subquery it binds to user_assessment_answers.id and
+    // picked is always wrong. Cutting options below a picked one then hits the
+    // user_assessment_answers FK and returns 500 (the transaction does roll back).
+    it('refuses (409) to cut a question below an option a learner picked, and changes nothing', async () => {
+      const c = await buildCourse(adminA);
+      const p = await newPerson(adminA, fx.A);
+      const me = await signIn(app, p);
+      await assign(adminA, c.id, [p.id]);
+      const { body: { assessment: a } } = await adminA.post(`/api/admin/courses/${c.id}/assessments`).send({ title: 'Pinned' }).expect(201);
+      const four = { question_text: 'Pick one', question_type: 'mcq', options: [{ option_text: 'A', is_correct: true }, { option_text: 'B' }, { option_text: 'C' }, { option_text: 'D' }] };
+      const { body: { question: q } } = await adminA.post(`/api/admin/assessments/${a.id}/questions`).send(four).expect(201);
+      await adminA.post(`/api/admin/assessments/${a.id}/attach`).expect(200);
+      const ids = (q as Q).options.map((o) => o.id);
+      await me.post(`/api/learner/assessments/${a.id}/attempt`).send({ answers: [{ question_id: q.id, selected_option_id: ids[3] }] }).expect(200);
+      const drop = await adminA.put(`/api/admin/questions/${q.id}`).send({ question_text: 'Should not stick', question_type: 'mcq', options: [{ option_text: 'A', is_correct: true }, { option_text: 'B' }, { option_text: 'C' }] }).expect(409);
+      expect(JSON.stringify(drop.body)).toContain('at least 4 options');
+      const g = await adminA.get(`/api/admin/assessments/${a.id}`).expect(200);
+      expect(g.body.questions[0].question_text).toBe('Pick one');
+      expect(g.body.questions[0].options.map((o: { option_text: string }) => o.option_text)).toEqual(['A', 'B', 'C', 'D']);
+    });
+
     it('updates an assessment keeping its placement when omitted, goes Live and back, and deletes', async () => {
       const c = await buildCourse(adminA);
       const { body: { assessment: a } } = await adminA.post(`/api/admin/courses/${c.id}/assessments`).send({ title: 'Q', link_type: 'module', module_id: c.moduleId }).expect(201);

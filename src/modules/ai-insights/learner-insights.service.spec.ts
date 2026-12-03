@@ -7,6 +7,7 @@ const past = new Date(Date.now() - 10 * DAY).toISOString();
 
 function coursesData() {
   return {
+    summary: { courses: 5, sessions: 0, notStarted: 1, inProgress: 1, completed: 2, failed: 1, overdue: 0, completionRate: 40 },
     overview: { totalAssigned: 5, completed: 2, inProgress: 1, assigned: 1, failed: 1 },
     courses: [
       { status: 'in-progress', progressPct: 40, dueDate: future, category: 'Technical', reward: { totalPoints: 100 }, hasFailed: false, certificateId: null, course: { name: 'Course A' } },
@@ -57,7 +58,7 @@ describe('LearnerInsightsService.buildContext', () => {
     expect(ctx.organizationId).toBe(7); // tenant fence: context is bound to the scope's org
     expect(ctx.learner).toEqual({ id: 10, jobRole: 'Engineer', jobLevel: 'Senior', jobFunction: 'Engineering' });
     expect(ctx.engagement.points).toBe(390);
-    expect(ctx.engagement.completionPct).toBe(60);
+    expect(ctx.engagement.completionPct).toBe(40); // shared summary 2 of 5 (audit AI1), not the leaderboard figure
     expect(ctx.engagement.certificatesEarned).toBe(1);
     expect(ctx.engagement.rankLabel).toBe('#2 of 1');
     expect(ctx.inProgress.map((c) => c.name)).toEqual(['Course A']);
@@ -99,7 +100,7 @@ describe('LearnerInsightsService.buildCharts', () => {
     ]);
     // Totals and points reused from the canonical services, never re-derived.
     expect(charts.totals).toMatchObject({ completed: 2, certificates: 1, skills: 1, badgesEarned: 0 });
-    expect(charts.points).toMatchObject({ points: 390, monthPoints: 40, completionPct: 60, rankLabel: '#2 of 1' });
+    expect(charts.points).toMatchObject({ points: 390, monthPoints: 40, completionPct: 40, rankLabel: '#2 of 1' });
   });
 });
 
