@@ -349,6 +349,7 @@ export class LearnerRepository {
       best_score: number | null;
       passing_score: number | null;
       has_passed: number | null;
+      passed_at: string | null;
       assessment_count: number;
       certificate_id: number | null;
       certificate_public_id: string | null;
@@ -434,6 +435,13 @@ export class LearnerRepository {
         (SELECT MAX(t.is_passed) FROM user_assessment_attempts t
          JOIN assessments a ON a.id = t.assessment_id
          WHERE a.course_id = c.id AND t.user_id = ${userId}) AS has_passed,
+        -- When the course's assessment was first passed: with the last lesson
+        -- done, the later of the two is the day the course was completed
+        -- (completion waits for the pass), shown on a completed card.
+        (SELECT MIN(t.submitted_at) FROM user_assessment_attempts t
+         JOIN assessments a ON a.id = t.assessment_id
+         WHERE a.course_id = c.id AND t.user_id = ${userId}
+           AND t.is_passed = 1) AS passed_at,
         (SELECT COUNT(*) FROM assessments a
          WHERE a.course_id = c.id AND a.is_active = 1) AS assessment_count,
         -- The certificate for THIS course, if one was ever issued to them.

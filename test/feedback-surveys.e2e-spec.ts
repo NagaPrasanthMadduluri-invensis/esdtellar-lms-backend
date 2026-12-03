@@ -175,6 +175,15 @@ describe('feedback and surveys', () => {
       const inbox = await aliceA.get('/api/learner/surveys').expect(200);
       expect(inbox.body.pending.map((s: { course_id: number }) => s.course_id)).not.toContain(course.id);
       expect(inbox.body.submitted.map((s: { course_id: number }) => s.course_id)).toContain(course.id);
+
+      // "Already submitted" keeps the answer even once the course stops asking
+      // (feedback switched off), as a record with nothing to reopen (2026-12-03).
+      await dbQuery('UPDATE courses SET feedback_enabled = 0 WHERE id = $1', [course.id]);
+      const kept = await aliceA.get('/api/learner/surveys').expect(200);
+      const keptRow = kept.body.submitted.find((s: { course_id: number }) => s.course_id === course.id);
+      expect(keptRow).toEqual(expect.objectContaining({ template_id: null }));
+      expect(kept.body.pending.map((s: { course_id: number }) => s.course_id)).not.toContain(course.id);
+      await dbQuery('UPDATE courses SET feedback_enabled = 1 WHERE id = $1', [course.id]);
     });
 
     it('reviews show first name + last initial only, never a surname, email or user id', async () => {
@@ -299,7 +308,9 @@ describe('feedback and surveys', () => {
       const names = r.body.responses.map((x: { learner_email: string }) => x.learner_email).sort();
       expect(names).toEqual(attendees.map((p) => p.email).sort());
       expect(r.body.responses[0]).toEqual(expect.objectContaining({ session_id: session.id, session_title: session.title, ratings: expect.any(Object), average: expect.any(Number) }));
-      expect(r.body.sessions.map((x: { id: number }) => x.id)).toContain(session.id);
+      // One row per session with its own averages and overall (2026-12-03).
+      const mine = r.body.sessions.find((x: { id: number }) => x.id === session.id);
+      expect(mine).toEqual(expect.objectContaining({ responses: 3, trainer_rating: 5, overall: expect.any(Number) }));
       const all = await adminA.get('/api/admin/surveys/session-responses').expect(200);
       expect(all.body.total).toBeGreaterThanOrEqual(3);
 

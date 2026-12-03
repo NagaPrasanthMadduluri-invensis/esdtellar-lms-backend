@@ -429,14 +429,26 @@ export class FeedbackRepository {
     return rows[0];
   }
 
-  /** Sessions that have any feedback, for the page's session filter. */
+  /**
+   * Sessions that have any feedback, each with its own averages: the admin's
+   * Session feedback list is one row per session, opened to see each
+   * learner's ratings (owner, 2026-12-03). One grouped query, not one per row.
+   */
   async sessionsWithFeedback(scope: OrgScope) {
-    return this.db.all<{ id: number; title: string; date: string | null; responses: number }>(sql`
-      SELECT s.id, s.title, s.date, COUNT(f.id)::int AS responses
+    return this.db.all<{
+      id: number; title: string; date: string | null; trainer: string | null;
+      session_type: string | null; responses: number;
+      content: string | null; trainer_rating: string | null; delivery: string | null;
+    }>(sql`
+      SELECT s.id, s.title, s.date, s.trainer, s.session_type,
+             COUNT(f.id)::int AS responses,
+             ROUND(AVG(f.rating_content)::numeric, 1) AS content,
+             ROUND(AVG(f.rating_trainer)::numeric, 1) AS trainer_rating,
+             ROUND(AVG(f.rating_delivery)::numeric, 1) AS delivery
         FROM session_feedback f
         JOIN sessions s ON s.id = f.session_id
        WHERE ${orgScope('f', scope)} AND ${orgScope('s', scope)}
-       GROUP BY s.id, s.title, s.date
+       GROUP BY s.id, s.title, s.date, s.trainer, s.session_type
        ORDER BY s.date DESC NULLS LAST, s.id DESC
     `);
   }

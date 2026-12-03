@@ -67,6 +67,9 @@ describe('learner progress and team learning', () => {
       const card = courses.body.courses.find((c: { course: { id: number } }) => c.course.id === course.id);
       expect(card.status).toBe('completed');
       expect(card.progressPct).toBe(100);
+      // A completed card says when (the last lesson, here: no assessment).
+      expect(typeof card.completedAt).toBe('string');
+      expect(card.completedAt.slice(0, 10)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     });
 
     it('refuses a learner who was not assigned the course, and another organization 404s', async () => {
@@ -256,7 +259,15 @@ describe('learner progress and team learning', () => {
       expect(rows.some((x) => x.kind === 'session')).toBe(false);
       expect(r.summary.sessions).toBe(1);
       expect(r.learningHistory.sessions).toHaveLength(1);
-      void direct;
+
+      // Home tells the same story (audit X1): its Learning journey and its due
+      // list cover the same courses as its counts, not the session as well.
+      const home = (await me.get('/api/learner/dashboard').expect(200)).body;
+      const courseIds = new Set([direct.id, stepA.id, stepB.id]);
+      expect(home.stats.assigned_courses).toBe(3);
+      expect(home.journey.total).toBe(home.stats.assigned_courses);
+      expect(home.journey.courses.every((c: { course_id: number }) => courseIds.has(c.course_id))).toBe(true);
+      expect(home.upcoming_deadlines.every((c: { course_id: number }) => courseIds.has(c.course_id))).toBe(true);
     });
 
     it('a course at 100% lessons with an untried live assessment is in progress, failed after a miss, completed after a pass', async () => {
@@ -284,6 +295,7 @@ describe('learner progress and team learning', () => {
       expect(untried.row.status).toBe('in progress');
       expect(untried.prog.summary.completed).toBe(0);
       expect(untried.prog.summary.inProgress).toBe(1);
+      expect(untried.card.completedAt).toBeNull();
 
       await answer('Wrong');
       const failed = await states();
@@ -294,6 +306,10 @@ describe('learner progress and team learning', () => {
       const passed = await states();
       expect(passed.card.status).toBe('completed');
       expect(passed.row.status).toBe('completed');
+      // Completed on the day of the pass (later than the last lesson).
+      const [{ at }] = await dbQuery('SELECT MIN(submitted_at)::text AS at FROM user_assessment_attempts WHERE user_id = $1 AND is_passed = 1', [p.id]);
+      expect(passed.card.completedAt.slice(0, 19)).toBe(at.slice(0, 19));
+      expect(passed.card.bestScore).toBe(100);
       expect(passed.prog.summary.completed).toBe(1);
     });
 

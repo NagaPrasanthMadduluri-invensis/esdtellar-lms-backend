@@ -1,4 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+
+import { CELEBRATION_TYPES } from '@/common/achievements';
 
 import {
   NOTIFICATION_TYPES,
@@ -348,5 +350,25 @@ export class NotificationsService {
   async markRead(userId: number, id: number) {
     await this.repository.markRead(userId, id);
     return { unread_count: await this.repository.unreadCount(userId) };
+  }
+
+  /** Learner Home's celebration queue (common/achievements.ts). */
+  async celebrations(userId: number) {
+    const { pending, recent } = await this.repository.pendingCelebrations(userId, CELEBRATION_TYPES);
+    return {
+      celebrations: pending.map((r) => ({ ...r, icon: NOTIFICATION_TYPES[r.type as NotificationType]?.icon ?? 'Award' })),
+      // Per type, so Home can keep THAT tile gold for the rest of the day.
+      celebrated_recently: recent,
+    };
+  }
+
+  /**
+   * Marks celebrations as played, before they play, so a refresh mid-way
+   * never replays one. 404 when none of the ids is this learner's uncelebrated row.
+   */
+  async markCelebrated(userId: number, ids: number[]) {
+    const marked = await this.repository.markCelebrated(userId, ids);
+    if (marked === 0) throw new NotFoundException('Nothing to celebrate');
+    return { marked };
   }
 }

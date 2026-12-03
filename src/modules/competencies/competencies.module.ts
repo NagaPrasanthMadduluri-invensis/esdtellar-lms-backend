@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { CertificatesModule } from '@/modules/certificates/certificates.module';
+import { NotificationsModule } from '@/modules/notifications/notifications.module';
 
 import { AdminSkillsController } from './admin-skills.controller';
 import { CompetenciesRepository } from './competencies.repository';
@@ -16,7 +17,7 @@ import { LearnerCompetenciesController } from './learner-competencies.controller
  * `onCourseCompleted()` beside `autoIssue` and `onCourseProgress`.
  */
 @Module({
-  imports: [CertificatesModule],
+  imports: [CertificatesModule, NotificationsModule],
   controllers: [AdminSkillsController, LearnerCompetenciesController],
   providers: [CompetenciesService, CompetenciesRepository],
   exports: [CompetenciesService],

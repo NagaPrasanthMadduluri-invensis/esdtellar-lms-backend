@@ -537,6 +537,12 @@ export class LearnerService {
         dueFmt: formatDate(dueDate),
         dueShort: this.shortDate(dueDate),
         status,
+        // The day it became complete: the last lesson, or the first pass if
+        // that came later. Null until the course is completed.
+        completedAt:
+          status === 'completed'
+            ? completedOn(row.last_activity, row.passed_at)
+            : null,
         progressPct: pct,
         contentType: meta.contentType,
         category: meta.category,
@@ -815,7 +821,11 @@ export class LearnerService {
       .sort((a, b) => (b.time || '').localeCompare(a.time || ''))
       .slice(0, 8);
 
-    const journey = enrolled
+    // Courses only, the scope of every count on Home (`homeSummary`): the
+    // journey said "7 of 11" beside "5 of 8" because it also listed the
+    // sessions (audit X1). Sessions have their own block and page.
+    const coursesOnly = enrolled.filter((c) => !c.session);
+    const journey = coursesOnly
       .slice()
       .sort((a, b) => (a.assigned_at || '').localeCompare(b.assigned_at || ''))
       .map((c) => ({
@@ -876,6 +886,11 @@ export class LearnerService {
       today(),
     );
 
+    // Milestones from the figures already on this page (2026-12-03): the
+    // first visit records the silent baseline, later ones announce new rungs
+    // before Home asks for its celebrations.
+    await this.badges.evaluateMilestones(scope, userId, { points, streak, rank });
+
     return {
       enrolled_courses: enrolled,
       latest_badge: latestBadge,
@@ -929,7 +944,7 @@ export class LearnerService {
         completed: journey.filter((c) => c.status === 'completed').length,
         total: journey.length,
       },
-      upcoming_deadlines: enrolled
+      upcoming_deadlines: coursesOnly
         .filter((c) => c.status !== 'completed')
         .sort((a, b) => a.due_date.localeCompare(b.due_date))
         .slice(0, 4)
@@ -2472,4 +2487,20 @@ export function assertLessonUnlocked(
       }
     }
   }
+}
+
+/**
+ * The later of the last lesson and the first pass, as the raw timestamp so the
+ * browser formats it in the learner's own day; null when neither exists. Both
+ * come from Postgres in the same UTC text form, so they compare as strings.
+ */
+export function completedOn(
+  lastLesson: string | null | undefined,
+  passedAt: string | null | undefined,
+): string | null {
+  const stamps = [lastLesson, passedAt].filter(
+    (d): d is string => typeof d === 'string' && d.length >= 10,
+  );
+  if (stamps.length === 0) return null;
+  return stamps.sort()[stamps.length - 1];
 }

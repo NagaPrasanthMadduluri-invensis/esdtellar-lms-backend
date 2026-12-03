@@ -47,12 +47,16 @@ describe('FeedbackService.listForAdmin', () => {
     const repository = {
       listForAdmin: jest.fn().mockResolvedValue([{ id: 1, session_id: 9, session_title: 'Lab', session_date: '2026-11-05', trainer: 'R', user_id: 4, learner_name: 'Asha Rao', learner_email: 'a@x', department: 'Sales', rating_content: 4, rating_trainer: 5, rating_delivery: 3, comment: 'Good', created_at: '2026-11-06' }]),
       summaryForAdmin: jest.fn().mockResolvedValue({ total: 1, content: '4.0', trainer: '5.0', delivery: '3.0' }),
-      sessionsWithFeedback: jest.fn().mockResolvedValue([{ id: 9, title: 'Lab', date: '2026-11-05', responses: 1 }]),
+      sessionsWithFeedback: jest.fn().mockResolvedValue([{ id: 9, title: 'Lab', date: '2026-11-05', trainer: 'Asha', session_type: 'ILT', responses: 1, content: '4.0', trainer_rating: '5.0', delivery: '3.0' }]),
     };
     const service = new FeedbackService(repository as never, { notify: jest.fn() } as never);
     const out = await service.listForAdmin(scope, { limit: 50, offset: 0 });
     expect(out.responses[0]).toMatchObject({ learner_name: 'Asha Rao', average: 4, ratings: { content: 4, trainer: 5, delivery: 3 } });
     expect(out.summary).toEqual({ count: 1, content: 4, trainer: 5, delivery: 3, overall: 4 });
-    expect(out.sessions).toEqual([{ id: 9, title: 'Lab', date: '2026-11-05', responses: 1 }]);
+    // Each session carries its own averages and overall (the mean of the three).
+    expect(out.sessions).toEqual([{
+      id: 9, title: 'Lab', date: '2026-11-05', trainer: 'Asha', session_type: 'ILT', responses: 1,
+      content: 4, trainer_rating: 5, delivery: 3, overall: 4,
+    }]);
   });
 });

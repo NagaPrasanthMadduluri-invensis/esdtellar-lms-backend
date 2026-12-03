@@ -290,4 +290,43 @@ export class NotificationsRepository {
     `);
     return rows.map((r) => Number(r.id));
   }
+
+  /**
+   * Home's celebration queue (2026-12-03): this learner's achievement
+   * notifications not celebrated yet, from the last 36 hours (the browser
+   * keeps only its own local "today"), oldest first so they play in the order
+   * they happened. Also when each TYPE last played, for the gold border its
+   * Achievements tile keeps for the rest of that day.
+   */
+  async pendingCelebrations(userId: number, types: readonly string[]) {
+    const list = `{${types.join(',')}}`;
+    const [pending, last] = await Promise.all([
+      this.db.all<{ id: number; type: string; title: string; body: string | null; link: string | null; created_at: string }>(sql`
+        SELECT id, type, title, body, link, created_at
+          FROM notifications
+         WHERE user_id = ${userId} AND celebrated_at IS NULL
+           AND type = ANY(${list}::text[])
+           AND created_at >= now() - interval '36 hours'
+         ORDER BY created_at ASC, id ASC
+         LIMIT 20
+      `),
+      this.db.all<{ type: string; celebrated_at: string }>(sql`
+        SELECT type, max(celebrated_at) AS celebrated_at FROM notifications
+         WHERE user_id = ${userId} AND celebrated_at >= now() - interval '36 hours'
+         GROUP BY type
+      `),
+    ]);
+    return { pending, recent: last };
+  }
+
+  /** Marks celebrations played. `user_id` in the predicate: only ever their own. */
+  async markCelebrated(userId: number, ids: number[]): Promise<number> {
+    if (ids.length === 0) return 0;
+    const rows = await this.db.all<{ id: number }>(sql`
+      UPDATE notifications SET celebrated_at = now()
+       WHERE user_id = ${userId} AND id = ANY(${`{${ids.join(',')}}`}::int[]) AND celebrated_at IS NULL
+      RETURNING id
+    `);
+    return rows.length;
+  }
 }

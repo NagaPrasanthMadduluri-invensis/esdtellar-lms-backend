@@ -348,7 +348,26 @@ export class FeedbackService {
           ? null
           : Math.round(((content + trainer + delivery) / 3) * 10) / 10,
       },
-      sessions: sessions.map((x) => ({ id: Number(x.id), title: x.title, date: x.date, responses: Number(x.responses) })),
+      sessions: sessions.map((x) => {
+        const c = num(x.content);
+        const tr = num(x.trainer_rating);
+        const d = num(x.delivery);
+        return {
+          id: Number(x.id),
+          title: x.title,
+          date: x.date,
+          trainer: x.trainer ?? null,
+          session_type: x.session_type ?? null,
+          responses: Number(x.responses),
+          content: c,
+          trainer_rating: tr,
+          delivery: d,
+          // The headline per session: the mean of its three averages.
+          overall: c === null || tr === null || d === null
+            ? null
+            : Math.round(((c + tr + d) / 3) * 10) / 10,
+        };
+      }),
       limit: filters.limit,
       offset: filters.offset,
     };

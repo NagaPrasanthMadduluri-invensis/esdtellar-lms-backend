@@ -122,7 +122,7 @@ describe('LearnerInsightsService generation', () => {
       expect.objectContaining({ contextOrgId: 7, subject: 'learner=10' }),
     );
     expect(ai.storeInsight).toHaveBeenCalledWith(
-      scope, 'learner', 10, 'recommendations', expect.objectContaining({ summary: 'ok' }),
+      scope, 'learner', 10, 'recommendations', expect.objectContaining({ summary: 'ok', basis: expect.any(Object) }),
     );
   });
 
@@ -230,6 +230,11 @@ describe('Learning report: Gemini writes and edits, DeepSeek is the fallback', (
     }
     expect(JSON.parse(calls[1].user)).toEqual(expect.objectContaining({ draft: expect.any(Object) }));
     expect(ai.storeInsight).toHaveBeenCalledWith(scope, 'learner', 10, 'learning_report', expect.any(Object), 'google/gemini-4-argon');
+    // It keeps the figures it was written from (audit AI1), so the page can
+    // show them beside the live numbers instead of seeming to contradict them.
+    expect(out!.basis).toEqual(expect.objectContaining({
+      points: expect.anything(), rankLabel: expect.anything(), completed: expect.any(Number), assigned: expect.any(Number),
+    }));
   });
 
   it('falls back to the default model when the report model fails, and the edit follows it', async () => {

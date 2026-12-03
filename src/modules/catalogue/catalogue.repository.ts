@@ -39,6 +39,10 @@ export interface CatalogueCourseRow {
   enrolled_count: number;
   /** 1 when this learner already holds it, by any route. */
   is_enrolled: number;
+  /** The course's skill tags, '|'-joined by name, or null. */
+  skills: string | null;
+  rating_avg: string | null;
+  rating_count: number;
 }
 
 export interface CatalogueSessionRow {
@@ -110,8 +114,37 @@ export class CatalogueRepository {
              ) AS enrolled_count,
              (SELECT COUNT(*)::int FROM user_course_assignments mine
                WHERE mine.course_id = c.id AND mine.user_id = ${userId}
-             ) AS is_enrolled
+             ) AS is_enrolled,
+             -- Its skill tags, so Home can say why a course is worth taking
+             -- ("Builds Data analysis", audit D4). The course is already
+             -- scoped; course_skills is indexed on (course_id, skill_id).
+             (SELECT string_agg(sk.name, '|' ORDER BY sk.name) FROM course_skills cs
+               JOIN skills sk ON sk.id = cs.skill_id
+              WHERE cs.course_id = c.id AND sk.is_active = 1
+             ) AS skills,
+             -- Its learners' rating, the same figure the course page's
+             -- "Learner reviews" shows: each answer's OVERALL rating (its
+             -- template's first rating question), integers 1 to 5 only.
+             -- Activity against shared content, so its own orgScope.
+             r.rating_avg,
+             COALESCE(r.rating_count, 0)::int AS rating_count
         FROM courses c
+        LEFT JOIN LATERAL (
+          SELECT ROUND(AVG(v.n)::numeric, 1) AS rating_avg, COUNT(*)::int AS rating_count
+            FROM (
+              SELECT (cf.answers ->> (
+                       SELECT q.id::text FROM feedback_template_questions q
+                        WHERE q.template_id = cf.template_id AND q.question_type = 'rating'
+                        ORDER BY q.sort_order, q.id LIMIT 1
+                     )) AS raw
+                FROM course_feedback cf
+               WHERE cf.course_id = c.id AND ${orgScope('cf', scope)}
+            ) a
+            CROSS JOIN LATERAL (
+              SELECT CASE WHEN a.raw ~ '^[1-5]$' THEN a.raw::int END AS n
+            ) v
+           WHERE v.n IS NOT NULL
+        ) r ON TRUE
        WHERE c.self_enrol = 1
          AND c.is_active = 1
          AND c.archived_at IS NULL

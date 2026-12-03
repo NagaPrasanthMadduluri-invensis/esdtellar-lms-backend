@@ -402,12 +402,21 @@ export class SurveysRepository {
         JOIN courses c ON c.id = uca.course_id
        WHERE uca.user_id = ${userId}
          AND ${orgScope('uca', scope)}
-         AND c.is_active = 1
-         AND c.archived_at IS NULL
          AND c.session_id IS NULL
          AND c.external_certification_id IS NULL AND c.xapi_completion_id IS NULL
-         AND c.feedback_enabled = 1
          AND c.organization_id IN (${scope.organizationId}, ${scope.platformOrganizationId})
+         AND (
+         -- Already answered: always listed, so "Already submitted" keeps
+         -- every answer the learner gave (owner, 2026-12-03), even one given
+         -- mid-course or on a course since archived or with feedback off.
+         EXISTS (SELECT 1 FROM course_feedback cf
+                  WHERE cf.course_id = c.id AND cf.user_id = ${userId}
+                    AND ${orgScope('cf', scope)})
+         OR (
+         -- Owed: a live course with feedback on that the learner finished.
+         c.is_active = 1
+         AND c.archived_at IS NULL
+         AND c.feedback_enabled = 1
          -- Finished: has lessons, and none of them outstanding.
          AND EXISTS (
            SELECT 1 FROM lessons l
@@ -424,6 +433,7 @@ export class SurveysRepository {
                    AND ${orgScope('ulc', scope)}
               )
          )
+         ))
        ORDER BY completed_at DESC NULLS LAST, c.name
     `);
   }

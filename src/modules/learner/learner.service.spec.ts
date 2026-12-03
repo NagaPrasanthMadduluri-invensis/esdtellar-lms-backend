@@ -1,5 +1,5 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
-import { assertLessonUnlocked, LearnerService } from './learner.service';
+import { assertLessonUnlocked, completedOn, LearnerService } from './learner.service';
 
 const row = (id: number, module_id: number, done = false) => ({ id, module_id, progress_status: done ? 'completed' : 'not_started' });
 
@@ -94,5 +94,17 @@ describe('LearnerService due date (learner audit 2026-12-02)', () => {
   it('falls back to the session date, then to the default window', () => {
     expect(svc.dueDateFor({ assigned_at: '2026-11-01 10:00:00+00', due_date: null, session_date: '2026-12-10' })).toBe('2026-12-10');
     expect(svc.dueDateFor({ assigned_at: '2026-11-01 10:00:00+00', due_date: null })).toMatch(/^2026-12-1[45]$/);
+  });
+});
+
+describe('completedOn (completed card date)', () => {
+  it('is the later of the last lesson and the first pass', () => {
+    expect(completedOn('2026-11-20 10:00:00+00', '2026-11-24 09:00:00+00')).toBe('2026-11-24 09:00:00+00');
+    expect(completedOn('2026-11-25 10:00:00+00', '2026-11-24 09:00:00+00')).toBe('2026-11-25 10:00:00+00');
+  });
+  it('uses whichever exists, and null when neither does', () => {
+    expect(completedOn('2026-11-20 10:00:00+00', null)).toBe('2026-11-20 10:00:00+00');
+    expect(completedOn(null, '2026-11-24 09:00:00+00')).toBe('2026-11-24 09:00:00+00');
+    expect(completedOn(null, undefined)).toBeNull();
   });
 });

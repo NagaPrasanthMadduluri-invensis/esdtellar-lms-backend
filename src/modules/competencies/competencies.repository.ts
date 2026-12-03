@@ -208,8 +208,11 @@ export class CompetenciesRepository {
     scope: OrgScope,
     userId: number,
     courseId: number,
-  ): Promise<void> {
-    await this.db.run(sql`
+  ): Promise<string[]> {
+    // RETURNING the names of skills this learner did NOT have before
+    // (xmax = 0 marks an insert rather than an upsert), for the
+    // "Skill gained" celebration (2026-12-03).
+    const rows = await this.db.all<{ name: string }>(sql`
       INSERT INTO user_skills
         (organization_id, user_id, skill_id, level, source_course_id, earned_at, last_reinforced_at)
       SELECT ${scope.organizationId}, ${userId}, cs.skill_id, cs.level, ${courseId}, now(), now()
@@ -223,7 +226,10 @@ export class CompetenciesRepository {
           THEN excluded.level ELSE user_skills.level END,
         source_course_id = excluded.source_course_id,
         last_reinforced_at = now()
+      RETURNING (xmax = 0) AS inserted,
+        (SELECT name FROM skills WHERE id = user_skills.skill_id) AS name
     `);
+    return rows.filter((r) => (r as unknown as { inserted: boolean }).inserted).map((r) => r.name);
   }
 
   /** A learner's own gained competencies. ACTIVITY, so `orgScope`. */

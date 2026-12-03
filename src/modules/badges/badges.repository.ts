@@ -157,4 +157,47 @@ export class BadgesRepository {
     `);
     return inserted.map((r) => r.badge_key);
   }
+
+  /**
+   * The distinct days this learner completed a lesson or submitted an
+   * assessment in the last `sinceDays` days: the learning streak's input,
+   * the same definition as Home's streak (`LearnerRepository.activityDates`).
+   */
+  async activityDays(scope: OrgScope, userId: number, sinceDays: number): Promise<string[]> {
+    const rows = await this.db.all<{ day: string }>(sql`
+      SELECT DISTINCT day::text AS day FROM (
+        SELECT (c.completed_at)::date AS day FROM user_lesson_completions c
+        WHERE c.user_id = ${userId} AND ${orgScope('c', scope)}
+          AND c.completed_at >= now() - (${sinceDays} || ' days')::interval
+        UNION
+        SELECT (a.submitted_at)::date AS day FROM user_assessment_attempts a
+        WHERE a.user_id = ${userId} AND ${orgScope('a', scope)}
+          AND a.submitted_at >= now() - (${sinceDays} || ' days')::interval
+      ) d
+    `);
+    return rows.map((r) => String(r.day));
+  }
+
+  /**
+   * Records the milestones of one kind this learner has reached and returns
+   * only the NEW ones to announce. The first time a kind is seen for a learner
+   * everything is recorded silently (with the value-0 baseline) and nothing is
+   * returned, so existing learners are not told about old milestones.
+   * Idempotent: ON CONFLICT DO NOTHING, so replays and races announce nothing twice.
+   */
+  async recordMilestones(scope: OrgScope, userId: number, kind: string, values: number[]): Promise<number[]> {
+    const [seen] = await this.db.all<{ n: number }>(sql`
+      SELECT count(*)::int AS n FROM learner_milestones WHERE user_id = ${userId} AND kind = ${kind}
+    `);
+    const all = [0, ...values];
+    const rows = await this.db.all<{ value: number }>(sql`
+      INSERT INTO learner_milestones (organization_id, user_id, kind, value)
+      SELECT ${scope.organizationId}, ${userId}, ${kind}, v
+      FROM unnest(${`{${all.join(',')}}`}::int[]) AS v
+      ON CONFLICT (user_id, kind, value) DO NOTHING
+      RETURNING value
+    `);
+    if (Number(seen?.n ?? 0) === 0) return [];
+    return rows.map((r) => Number(r.value)).filter((v) => v > 0);
+  }
 }

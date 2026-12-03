@@ -49,6 +49,35 @@ describe('catalogue', () => {
     const card = r.body.courses.find((c: { id: number }) => Number(c.id) === open.id);
     expect(card).toEqual(expect.objectContaining({ is_enrolled: false, public_id: open.publicId }));
 
+    // Its skill tags ride on the row, so Home can say why it is worth taking
+    // ("Builds Data analysis", audit D4); an untagged course carries [].
+    expect(card.skills).toEqual([]);
+    const skillName = `Analysis ${Date.now()}`;
+    const sk = (await adminA.post('/api/admin/skills').send({ name: skillName, domain: 'Technical' }).expect(201)).body.skill;
+    await adminA.put(`/api/admin/skills/course/${open.id}`).send({ skills: [{ skillId: sk.id, level: 'beginner' }] }).expect((x) => expect(x.status).toBeLessThan(300));
+    const tagged = (await me.get('/api/learner/catalogue').expect(200)).body.courses.find((c: { id: number }) => Number(c.id) === open.id);
+    expect(tagged.skills).toEqual([skillName]);
+
+    // Stars appear from three ratings up, as the course page's reviews count
+    // them (each answer's overall rating); below that the card shows none.
+    expect(tagged.rating).toBeNull();
+    const [tpl] = await dbQuery(
+      `SELECT t.id AS template_id, q.id AS question_id FROM feedback_templates t
+         JOIN feedback_template_questions q ON q.template_id = t.id AND q.question_type = 'rating'
+        WHERE t.organization_id = $1 AND t.key = 'technical'
+        ORDER BY q.sort_order, q.id LIMIT 1`, [fx.A.id]);
+    const raters = [await person(), await person(), await person()];
+    const rate = (u: Person, n: number) => dbQuery(
+      'INSERT INTO course_feedback (organization_id, course_id, user_id, template_id, answers) VALUES ($1, $2, $3, $4, $5)',
+      [fx.A.id, open.id, u.id, tpl.template_id, JSON.stringify({ [tpl.question_id]: n })]);
+    await rate(raters[0], 5);
+    await rate(raters[1], 4);
+    const two = (await me.get('/api/learner/catalogue').expect(200)).body.courses.find((c: { id: number }) => Number(c.id) === open.id);
+    expect(two.rating).toBeNull();
+    await rate(raters[2], 3);
+    const three = (await me.get('/api/learner/catalogue').expect(200)).body.courses.find((c: { id: number }) => Number(c.id) === open.id);
+    expect(three.rating).toEqual({ average: 4, count: 3 });
+
     const sessionIds = r.body.sessions.map((x: { id: number }) => Number(x.id));
     expect(sessionIds).toContain(s.id);
     expect(sessionIds).not.toContain(assigned.id);

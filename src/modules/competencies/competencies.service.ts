@@ -12,6 +12,7 @@ import { CertificatesService } from '@/modules/certificates/certificates.service
 
 import { CompetenciesRepository } from './competencies.repository';
 import type { CreateSkillDto, UpdateSkillDto } from './dto/skill.dto';
+import { NotificationsService } from '@/modules/notifications/notifications.service';
 import type { SetCourseSkillsDto } from './dto/course-skills.dto';
 
 /**
@@ -30,6 +31,8 @@ export class CompetenciesService {
   constructor(
     private readonly repository: CompetenciesRepository,
     private readonly certificates: CertificatesService,
+    /** Best-effort (§8.4): `notify` cannot throw. */
+    private readonly notifications: NotificationsService,
   ) {}
 
   listSkills(scope: OrgScope, includeArchived: boolean) {
@@ -135,6 +138,8 @@ export class CompetenciesService {
     for (const userId of candidates) {
       try {
         if (await this.certificates.isCourseComplete(scope, userId, courseId)) {
+          // An admin tagging a course later is a backfill, not news: no
+          // celebration for a course finished long ago.
           await this.repository.recordCourseSkills(scope, userId, courseId);
           awarded += 1;
         }
@@ -296,7 +301,22 @@ export class CompetenciesService {
       if (!(await this.certificates.isCourseComplete(scope, userId, courseId))) {
         return;
       }
-      await this.repository.recordCourseSkills(scope, userId, courseId);
+      const gained = await this.repository.recordCourseSkills(scope, userId, courseId);
+      // Newly gained skills, in one notification per course (2026-12-03):
+      // celebrated on Home, bell only. A replay finds none new.
+      if (gained.length > 0) {
+        void this.notifications.notify({
+          userIds: [userId],
+          organizationId: scope.organizationId,
+          type: 'skill_gained',
+          title: gained.length === 1 ? `Skill gained: ${gained[0]}` : `${gained.length} skills gained`,
+          body: gained.length === 1 ? 'It is on your record now.' : gained.join(', '),
+          link: '/progress',
+          subjectType: 'course',
+          subjectId: courseId,
+          actorName: 'Edstellar',
+        });
+      }
     } catch (error) {
       this.logger.warn(
         `Competency recording skipped for user=${userId} course=${courseId}: ${

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 
 import { EmailModule } from '@/modules/email/email.module';
 
+import { LearnerCelebrationsController } from './learner-celebrations.controller';
 import { NotificationsController } from './notifications.controller';
 import { NotificationsRepository } from './notifications.repository';
 import { NotificationsService } from './notifications.service';
@@ -24,7 +25,7 @@ import { NotificationsService } from './notifications.service';
  */
 @Module({
   imports: [EmailModule],
-  controllers: [NotificationsController],
+  controllers: [NotificationsController, LearnerCelebrationsController],
   providers: [NotificationsService, NotificationsRepository],
   exports: [NotificationsService],
 })

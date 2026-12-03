@@ -8,6 +8,12 @@ import {
   type BadgeId,
   type BadgeMetric,
 } from '@/common/badges';
+import {
+  milestonesReached,
+  milestoneText,
+  streakFromDays,
+  type MilestoneKind,
+} from '@/common/achievements';
 import type { OrgScope } from '@/database/org-scope';
 import { LeaderboardService } from '@/modules/leaderboard/leaderboard.service';
 import { FeedbackService } from '@/modules/feedback/feedback.service';
@@ -159,6 +165,9 @@ export class BadgesService {
         // with the leaderboard off gets no rank news at all (0064).
         if (!standings.settings.enabled) return;
         const rank = standings.ranked.find((e) => e.id === userId)?.rank ?? 0;
+        // A new personal-best tier (top 10, top 3, #1) celebrates once ever
+        // (2026-12-03). Separate from the weekly top-3 news below.
+        if (rank >= 1) await this.announceMilestones(scope, userId, 'rank', milestonesReached('rank', rank));
         if (rank < 1 || rank > 3) return;
         void this.notifications.notifyOnce({
           userIds: [userId],
@@ -178,7 +187,61 @@ export class BadgesService {
       }
     })();
 
+    // Points and learning-streak milestones (2026-12-03): a new rung on
+    // either ladder is announced once ever, and celebrated on Home.
+    void (async () => {
+      try {
+        await this.announceMilestones(scope, userId, 'points', milestonesReached('points', stats.points));
+        const days = await this.repository.activityDays(scope, userId, 120);
+        await this.announceMilestones(scope, userId, 'streak', milestonesReached('streak', streakFromDays(days)));
+      } catch (error) {
+        this.logger.warn(`Milestones skipped for user=${userId}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    })();
+
     return { stats, awarded: awarded as BadgeId[] };
+  }
+
+  /**
+   * Evaluates the milestone ladders from figures a caller already has (Home
+   * computes points, streak and rank anyway), so opening Home records the
+   * silent baseline at the very first visit and announces anything new.
+   * Best-effort (§8.4): never throws into the page.
+   */
+  async evaluateMilestones(
+    scope: OrgScope,
+    userId: number,
+    figures: { points?: number | null; streak?: number | null; rank?: number | null },
+  ): Promise<void> {
+    try {
+      await Promise.all([
+        figures.points != null ? this.announceMilestones(scope, userId, 'points', milestonesReached('points', figures.points)) : null,
+        figures.streak != null ? this.announceMilestones(scope, userId, 'streak', milestonesReached('streak', figures.streak)) : null,
+        figures.rank != null ? this.announceMilestones(scope, userId, 'rank', milestonesReached('rank', figures.rank)) : null,
+      ]);
+    } catch (error) {
+      this.logger.warn(`Milestones skipped for user=${userId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** Records a ladder's rungs and notifies only the newly reached ones (common/achievements.ts). */
+  private async announceMilestones(scope: OrgScope, userId: number, kind: MilestoneKind, values: number[]) {
+    const fresh = await this.repository.recordMilestones(scope, userId, kind, values);
+    if (fresh.length === 0) return;
+    // Several rungs at once (a big jump): only the highest is news.
+    const value = kind === 'rank' ? Math.min(...fresh) : Math.max(...fresh);
+    const text = milestoneText(kind, value);
+    await this.notifications.notify({
+      userIds: [userId],
+      organizationId: scope.organizationId,
+      type: kind === 'points' ? 'points_milestone' : kind === 'streak' ? 'streak_milestone' : 'leaderboard_best',
+      title: text.title,
+      body: text.body,
+      link: text.link,
+      subjectType: 'milestone',
+      subjectId: value,
+      actorName: 'Edstellar',
+    });
   }
 
   /**

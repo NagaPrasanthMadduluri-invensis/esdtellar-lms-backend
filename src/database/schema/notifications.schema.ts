@@ -5,6 +5,7 @@ import {
   serial,
   text,
   timestamp,
+  unique,
 } from 'drizzle-orm/pg-core';
 
 import { organizations } from './organizations.schema';
@@ -41,6 +42,8 @@ export const notifications = pgTable(
     actorName: text('actor_name'),
     /** NULL = unread. A timestamp rather than a flag — see the migration. */
     readAt: timestamp('read_at', { withTimezone: true }),
+    /** When Learner Home played its celebration (0093). NULL = not yet. */
+    celebratedAt: timestamp('celebrated_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -52,4 +55,26 @@ export const notifications = pgTable(
     // actually executes (§6.3).
     index('idx_notifications_unread').on(table.userId),
   ],
+);
+
+/**
+ * A learner's personal bests (0093): points, streak and leaderboard tier
+ * milestones, one row each, so each is announced once ever. `value` 0 is the
+ * silent baseline written on the first evaluation.
+ */
+export const learnerMilestones = pgTable(
+  'learner_milestones',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    value: integer('value').notNull(),
+    reachedAt: timestamp('reached_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique('learner_milestones_user_id_kind_value_key').on(table.userId, table.kind, table.value)],
 );

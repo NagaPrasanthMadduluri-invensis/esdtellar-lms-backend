@@ -218,6 +218,43 @@ export const NOTIFICATION_TYPES = {
     aspiration: 'Points come from courses completed, assessments passed, sessions attended and feedback given.',
   },
 
+  /*
+   * Celebrated on Learner Home (owner request 2026-12-03, common/achievements.ts).
+   * Bell only: a milestone is news in the product, not in the inbox.
+   */
+  skill_gained: {
+    label: 'Skill gained',
+    group: 'recognition',
+    icon: 'GraduationCap',
+    audience: ['learner'],
+    email: 'none',
+    cta: 'See my skills',
+  },
+  points_milestone: {
+    label: 'Points milestone',
+    group: 'recognition',
+    icon: 'Sparkles',
+    audience: ['learner'],
+    email: 'none',
+    cta: 'View the leaderboard',
+  },
+  streak_milestone: {
+    label: 'Learning streak',
+    group: 'recognition',
+    icon: 'Flame',
+    audience: ['learner'],
+    email: 'none',
+    cta: 'Open Home',
+  },
+  leaderboard_best: {
+    label: 'Leaderboard personal best',
+    group: 'recognition',
+    icon: 'Trophy',
+    audience: ['learner'],
+    email: 'none',
+    cta: 'View the leaderboard',
+  },
+
   /* ── Sessions ──
      A session touches three audiences at once, which is why each gets its own
      type rather than one type fanned out: the trainer is being given work, the

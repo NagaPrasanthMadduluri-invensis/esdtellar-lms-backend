@@ -183,6 +183,23 @@ function shapeRoleMatched(
 
 /** Cap a user-authored string before it enters the prompt, so an over-long or
  *  crafted value cannot flood or steer the model (prompt-injection defence). */
+/**
+ * The live figures a report was written from (audit AI1). Stored with the
+ * payload so the page can show them beside today's numbers: a report that
+ * said "rank #6, 815 points" while the page said #7 and 830 read as wrong,
+ * when it was only out of date.
+ */
+export function reportBasis(context: { engagement: { points: number | null; rankLabel: string | null; completionPct: number | null; completed: number; assigned: number } }) {
+  const e = context.engagement;
+  return {
+    points: e.points,
+    rankLabel: e.rankLabel,
+    completionPct: e.completionPct,
+    completed: e.completed,
+    assigned: e.assigned,
+  };
+}
+
 function clip(value: string, max = 160): string {
   return value.length > max ? value.slice(0, max) : value;
 }
@@ -365,6 +382,7 @@ export class LearnerInsightsService {
         payload.recommendedCourses,
         context.recommendable,
       );
+      (payload as unknown as Record<string, unknown>).basis = reportBasis(context);
       await this.ai.storeInsight(
         scope,
         'learner',
@@ -634,6 +652,9 @@ export class LearnerInsightsService {
       }
       // The owner's rules, enforced: no repeated suggestion, bold kept rare.
       payload = tidyAiOutput(payload);
+      // The figures it was written from (audit AI1), so the page can say
+      // "written from 815 points, rank #6" beside today's live numbers.
+      payload.basis = reportBasis(context);
       await this.ai.storeInsight(scope, 'learner', userId, spec.kind, payload, usedModel);
       return payload;
     } catch (error) {

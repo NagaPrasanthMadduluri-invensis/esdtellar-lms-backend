@@ -56,6 +56,13 @@ export class CatalogueService {
         duration_minutes: row.duration_minutes,
         enrolled_count: row.enrolled_count,
         is_enrolled: row.is_enrolled > 0,
+        skills: row.skills ? row.skills.split('|') : [],
+        // Stars only once three people have rated it: one or two ratings
+        // are an anecdote, not a verdict (the trainer's own rule, §10.20).
+        rating:
+          Number(row.rating_count) >= 3 && row.rating_avg !== null
+            ? { average: Number(row.rating_avg), count: Number(row.rating_count) }
+            : null,
       })),
       sessions: sessions.map((row) => {
         const rowSittings = sittings.get(Number(row.id)) ?? [];

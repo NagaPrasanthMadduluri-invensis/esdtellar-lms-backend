@@ -601,10 +601,10 @@ export class SurveysService {
 
     const shaped = candidates
       .map((row) => ({ row, template: this.pickTemplate(templates, row) }))
-      .filter(
-        (x): x is { row: (typeof candidates)[number]; template: TemplateRow } =>
-          x.template !== null,
-      )
+      // An owed form needs a template to fill in. An ANSWERED one is kept
+      // even without one (feedback since switched off), as a record of what
+      // was sent; it just cannot be changed any more (template_id null).
+      .filter((x) => x.template !== null || x.row.answered_at !== null)
       .map(({ row, template }) => ({
         course_id: row.id,
         course_name: row.name,
@@ -612,9 +612,9 @@ export class SurveysService {
         thumbnail_url: row.thumbnail_url,
         completed_at: toIso(row.completed_at),
         answered_at: toIso(row.answered_at),
-        template_id: template.id,
-        template_name: template.name,
-        question_count: template.question_count,
+        template_id: template?.id ?? null,
+        template_name: template?.name ?? null,
+        question_count: template?.question_count ?? 0,
       }));
 
     return {
