@@ -20,6 +20,8 @@ import {
   questionType,
 } from '@/common/assessment-questions';
 
+import { ImageStorageService } from '@/modules/media/storage/image-storage.service';
+
 import { AssessmentsRepository } from './assessments.repository';
 import type {
   AssessmentDto,
@@ -177,7 +179,22 @@ export class AssessmentsService {
     };
   }
 
+  /**
+   * A question picture must be one this server stored from the question-image
+   * upload: it ends up as an image `src` for learners, so a pasted
+   * `javascript:` or foreign URL is refused.
+   */
+  private assertQuestionImage(url: string | null | undefined) {
+    if (url == null) return;
+    if (!ImageStorageService.isStoredThumbnail(url)) {
+      throw new BadRequestException(
+        'image_url must be a picture uploaded through the question image upload.',
+      );
+    }
+  }
+
   async addQuestion(scope: OrgScope, assessmentId: number, dto: QuestionDto) {
+    this.assertQuestionImage(dto.image_url);
     // A foreign assessment id must 404 rather than let a question be created
     // against it (§5.3).
     const assessment = await this.repository.findById(scope, assessmentId);
@@ -199,6 +216,8 @@ export class AssessmentsService {
         : (dto.correct_answer ?? null),
       marks: dto.marks || 1,
       sortOrder,
+      explanation: dto.explanation ?? null,
+      imageUrl: dto.image_url ?? null,
     });
 
     // Only the options-backed types have options; writing an empty set for the
@@ -216,6 +235,7 @@ export class AssessmentsService {
   }
 
   async updateQuestion(scope: OrgScope, questionId: number, dto: QuestionDto) {
+    this.assertQuestionImage(dto.image_url);
     const questionKind = this.assertQuestionShape(dto);
 
     const outcome = await this.repository.updateQuestionWithOptions(
@@ -228,6 +248,8 @@ export class AssessmentsService {
           ? null
           : (dto.correct_answer ?? null),
         marks: dto.marks || 1,
+        explanation: dto.explanation,
+        imageUrl: dto.image_url,
       },
       // Cleared when not options-backed: changing a multiple choice into a
       // fill-in-the-blank must not leave its old options behind.
@@ -493,6 +515,8 @@ export class AssessmentsService {
         correct_answer: isOptionBacked(question.question_type)
           ? null
           : question.correct_answer,
+        // Revealed with the result, like the correct answer.
+        explanation: question.explanation ?? null,
         is_correct: answer?.is_correct === 1,
       };
     });
@@ -562,8 +586,11 @@ export class AssessmentsService {
       question.question_type === 'matching'
         ? parseMatchingPairs(question.correct_answer)
         : [];
+    // `explanation` is withheld until the attempt is submitted (it can give
+    // the answer away); it comes back in the result's `questions_review`.
+    const { explanation: _withheld, ...rest } = question as T & { explanation?: unknown };
     return {
-      ...question,
+      ...rest,
       correct_answer: null,
       ...(question.question_type === 'matching'
         ? {
@@ -597,6 +624,8 @@ export class AssessmentsService {
       correctAnswer?: string | null;
       marks?: number;
       sortOrder?: number;
+      explanation?: string | null;
+      imageUrl?: string | null;
     }[],
     options: (Record<string, unknown> & { question_id: number })[],
   ) {
@@ -616,6 +645,8 @@ export class AssessmentsService {
       correct_answer: question.correctAnswer ?? null,
       marks: question.marks,
       sort_order: question.sortOrder,
+      explanation: question.explanation ?? null,
+      image_url: question.imageUrl ?? null,
       options: byQuestion.get(Number(question.id)) ?? [],
     }));
   }

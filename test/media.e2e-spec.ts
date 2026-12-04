@@ -80,6 +80,21 @@ describe('media', () => {
       await learnerA.post('/api/admin/media/course-thumbnail').attach('image', PNG_1X1, { filename: 'c.png', contentType: 'image/png' }).expect(403);
     });
 
+    it('stores a question image for build_assessments only, with the same checks', async () => {
+      const up = await adminA.post('/api/admin/media/question-image').attach('file', PNG_1X1, { filename: 'q.png', contentType: 'image/png' });
+      expect(up.status).toBe(200);
+      expect(up.body.ok).toBe(true);
+      expect(up.body.url).toMatch(/^\/uploads\/course-thumbnails\/[0-9a-f-]{36}\.png$/);
+      expect(existsSync(join(uploads(), 'course-thumbnails', up.body.url.split('/').pop()))).toBe(true);
+      const fake = await adminA.post('/api/admin/media/question-image').attach('file', FAKE_PNG, { filename: 'x.png', contentType: 'image/png' });
+      expect(fake.status).toBe(422);
+      const svg = await adminA.post('/api/admin/media/question-image').attach('file', SVG, { filename: 'x.svg', contentType: 'image/svg+xml' });
+      expect(svg.status).toBe(422);
+      await adminA.post('/api/admin/media/question-image').expect(400);
+      await noUpload.post('/api/admin/media/question-image').attach('file', PNG_1X1, { filename: 'q.png', contentType: 'image/png' }).expect(403);
+      await learnerA.post('/api/admin/media/question-image').attach('file', PNG_1X1, { filename: 'q.png', contentType: 'image/png' }).expect(403);
+    });
+
     it('stores an organization logo the same way, with the same checks', async () => {
       const up = await adminA.post('/api/admin/media/organization-logo').attach('image', PNG_1X1, { filename: 'logo.png', contentType: 'image/png' });
       expect(up.status).toBe(200);

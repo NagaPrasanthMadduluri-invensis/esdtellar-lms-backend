@@ -64,6 +64,10 @@ export const assessmentQuestions = pgTable(
     correctAnswer: text('correct_answer'),
     marks: integer('marks').notNull().default(1),
     sortOrder: integer('sort_order').notNull().default(0),
+    /** Shown to the learner only after they submit. 0094. */
+    explanation: text('explanation'),
+    /** Public path of one picture shown above the question. 0094. */
+    imageUrl: text('image_url'),
   },
   (table) => [
     index('idx_questions_assessment').on(table.assessmentId, table.sortOrder),

@@ -1,4 +1,4 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 
 import { AssessmentsService } from './assessments.service';
 
@@ -193,5 +193,66 @@ describe('AssessmentsService question edits once learners have answered', () => 
     await svc.removeQuestion(scope, 4);
     expect(repo.countAnswersForQuestion).not.toHaveBeenCalled();
     expect(repo.deleteQuestion).not.toHaveBeenCalled();
+  });
+});
+
+describe('AssessmentsService question explanation and image', () => {
+  const base = {
+    question_text: 'q',
+    question_type: 'fillblank',
+    correct_answer: 'x',
+  } as any;
+  const stored = '/uploads/course-thumbnails/123e4567-e89b-12d3-a456-426614174000.png';
+
+  it('rejects an image that is not one this server stored', async () => {
+    const { svc, repo } = makeService({ createQuestion: jest.fn() });
+    for (const bad of ['javascript:alert(1)', 'https://evil.example/a.png', '/uploads/avatars/x.png']) {
+      await expect(
+        svc.addQuestion(scope, 3, { ...base, image_url: bad }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    }
+    expect(repo.createQuestion).not.toHaveBeenCalled();
+  });
+
+  it('stores explanation and image on create, null when omitted', async () => {
+    const createQuestion = jest.fn().mockResolvedValue({ id: 5 });
+    const { svc } = makeService({
+      createQuestion,
+      nextQuestionSortOrder: jest.fn().mockResolvedValue(1),
+      listOptionsForQuestion: jest.fn().mockResolvedValue([]),
+    });
+    await svc.addQuestion(scope, 3, { ...base, explanation: 'Because', image_url: stored });
+    expect(createQuestion.mock.calls[0][0]).toMatchObject({ explanation: 'Because', imageUrl: stored });
+    await svc.addQuestion(scope, 3, base);
+    expect(createQuestion.mock.calls[1][0]).toMatchObject({ explanation: null, imageUrl: null });
+  });
+
+  it('leaves them unchanged on update when omitted, clears on null', async () => {
+    const updateQuestionWithOptions = jest.fn().mockResolvedValue({ status: 'ok' });
+    const { svc } = makeService({
+      updateQuestionWithOptions,
+      getQuestion: jest.fn().mockResolvedValue({ id: 5 }),
+      listOptionsForQuestion: jest.fn().mockResolvedValue([]),
+    });
+    await svc.updateQuestion(scope, 5, base);
+    expect(updateQuestionWithOptions.mock.calls[0][2].explanation).toBeUndefined();
+    expect(updateQuestionWithOptions.mock.calls[0][2].imageUrl).toBeUndefined();
+    await svc.updateQuestion(scope, 5, { ...base, explanation: null, image_url: null });
+    expect(updateQuestionWithOptions.mock.calls[1][2]).toMatchObject({ explanation: null, imageUrl: null });
+  });
+
+  it('withholds explanation from the learner view, reveals it in the review', async () => {
+    const q = { id: 1, questionText: 'q', questionType: 'fillblank', correctAnswer: 'x', explanation: 'secret', imageUrl: stored };
+    const { svc } = makeService({
+      listQuestions: jest.fn().mockResolvedValue([q]),
+      answerKey: jest.fn().mockResolvedValue([
+        { id: 1, question_text: 'q', question_type: 'fillblank', correct_answer: 'x', explanation: 'secret', correct_option_id: null, correct_option_ids: [], option_ids: [] },
+      ]),
+    });
+    const view = await svc.getForLearner(scope, 3, 5);
+    expect(view.questions[0]).not.toHaveProperty('explanation');
+    expect(view.questions[0].image_url).toBe(stored);
+    const { result } = await svc.submitAttempt(scope, 3, 5, { answers: [{ question_id: 1, answer: 'x' }] } as any);
+    expect(result.questions_review[0].explanation).toBe('secret');
   });
 });
