@@ -310,6 +310,8 @@ export class AssessmentsRepository {
     correctAnswer: string | null;
     marks: number;
     sortOrder: number;
+    explanation: string | null;
+    imageUrl: string | null;
   }) {
     const [created] = await this.db
       .insert(assessmentQuestions)
@@ -321,6 +323,8 @@ export class AssessmentsRepository {
         correctAnswer: input.correctAnswer,
         marks: input.marks,
         sortOrder: input.sortOrder,
+        explanation: input.explanation,
+        imageUrl: input.imageUrl,
       })
       .returning();
     return created;
@@ -377,6 +381,9 @@ export class AssessmentsRepository {
       questionType: string;
       correctAnswer: string | null;
       marks: number;
+      /** undefined leaves the stored value alone, null clears it. */
+      explanation?: string | null;
+      imageUrl?: string | null;
     },
     options: { option_text: string; is_correct?: boolean }[],
   ): Promise<{ status: 'ok' | 'not-found' | 'options-in-use'; inUse?: number }> {
@@ -394,6 +401,8 @@ export class AssessmentsRepository {
             questionType: input.questionType,
             correctAnswer: input.correctAnswer,
             marks: input.marks,
+            ...(input.explanation !== undefined ? { explanation: input.explanation } : {}),
+            ...(input.imageUrl !== undefined ? { imageUrl: input.imageUrl } : {}),
           })
           .where(
             and(
@@ -634,18 +643,19 @@ export class AssessmentsRepository {
       question_text: string;
       question_type: string;
       correct_answer: string | null;
+      explanation: string | null;
       correct_option_id: number | null;
       correct_option_ids: number[];
       option_ids: number[];
     }>(sql`
-      SELECT aq.id, aq.question_text, aq.question_type, aq.correct_answer,
+      SELECT aq.id, aq.question_text, aq.question_type, aq.correct_answer, aq.explanation,
              MAX(ao.id) FILTER (WHERE ao.is_correct = 1) AS correct_option_id,
              COALESCE(array_agg(ao.id) FILTER (WHERE ao.is_correct = 1), '{}') AS correct_option_ids,
              COALESCE(array_agg(ao.id) FILTER (WHERE ao.id IS NOT NULL), '{}') AS option_ids
       FROM assessment_questions aq
       LEFT JOIN assessment_options ao ON ao.question_id = aq.id
       WHERE aq.assessment_id = ${assessmentId} AND ${contentScope('aq', scope)}
-      GROUP BY aq.id, aq.question_text, aq.question_type, aq.correct_answer, aq.sort_order
+      GROUP BY aq.id, aq.question_text, aq.question_type, aq.correct_answer, aq.explanation, aq.sort_order
       ORDER BY aq.sort_order, aq.id
     `);
   }

@@ -99,6 +99,8 @@ describe('assessments', () => {
       // Refusals.
       await add({ question_text: 'one option', options: [{ option_text: 'A', is_correct: true }] }).expect(400);
       await add({ question_text: 'none correct', options: [{ option_text: 'A' }, { option_text: 'B' }] }).expect(400);
+      await add({ question_text: 'tf none correct', question_type: 'truefalse', options: [{ option_text: 'True' }, { option_text: 'False' }] }).expect(400);
+      await add({ question_text: 'multiselect none correct', question_type: 'multiselect', options: [{ option_text: 'A' }, { option_text: 'B' }, { option_text: 'C' }] }).expect(400);
       await add({ question_text: 'two correct mcq', options: [{ option_text: 'A', is_correct: true }, { option_text: 'B', is_correct: true }] }).expect(400);
       await add({ question_text: 'tf three', question_type: 'truefalse', options: [{ option_text: 'T', is_correct: true }, { option_text: 'F' }, { option_text: 'M' }] }).expect(400);
       await add({ question_text: 'blank no answer', question_type: 'fillblank' }).expect(400);
@@ -174,6 +176,13 @@ describe('assessments', () => {
         expect(r.options.map((o) => o.option_text)).toEqual(['W', 'X', 'Y', 'Z']);
       };
       await adminA.put(`/api/admin/questions/${q.id}`).send({ question_text: 'Should not stick', question_type: 'mcq', options: [{ option_text: 'Only', is_correct: true }] }).expect(400);
+      await unchanged();
+      // Zero correct options on update is refused too, for every choice type; nothing changes.
+      for (const question_type of ['mcq', 'multiselect']) {
+        await adminA.put(`/api/admin/questions/${q.id}`).send({ question_text: 'Should not stick', question_type, options: [{ option_text: 'W' }, { option_text: 'X' }, { option_text: 'Y' }] }).expect(400);
+        await unchanged();
+      }
+      await adminA.put(`/api/admin/questions/${q.id}`).send({ question_text: 'Should not stick', question_type: 'truefalse', options: [{ option_text: 'True' }, { option_text: 'False' }] }).expect(400);
       await unchanged();
 
       // Five options: 200 and five stored.
@@ -370,6 +379,60 @@ describe('assessments', () => {
       expect(extra.body.result.is_passed).toBe(false);
       const exact = await me.post(`/api/learner/assessments/${a.id}/attempt`).send({ answers: [{ question_id: question.id, selected_option_ids: [id('3'), id('2')] }] }).expect(200);
       expect(exact.body.result).toEqual(expect.objectContaining({ score: 1, is_passed: true }));
+    });
+  });
+
+  describe('question explanation and image', () => {
+    const img = '/uploads/course-thumbnails/123e4567-e89b-42d3-a456-426614174000.png';
+
+    it('round-trips a valid image_url and explanation; PUT omitted keeps, null clears; bad values are 400', async () => {
+      const c = await buildCourse(adminA);
+      const { body: { assessment: a } } = await adminA.post(`/api/admin/courses/${c.id}/assessments`).send({ title: 'Why quiz' }).expect(201);
+      const add = (q: object) => adminA.post(`/api/admin/assessments/${a.id}/questions`).send(q);
+
+      await add({ ...mcq(), image_url: 'https://evil.example/x.png' }).expect(400);
+      await add({ ...mcq(), image_url: '/uploads/course-thumbnails/../../.env' }).expect(400);
+      await add({ ...mcq(), image_url: '/uploads/other/123e4567-e89b-42d3-a456-426614174000.png' }).expect(400);
+      await add({ ...mcq(), explanation: 'x'.repeat(1001) }).expect(400);
+
+      const made = await add({ ...mcq(), explanation: 'Paris is the capital.', image_url: img }).expect(201);
+      const q = made.body.question;
+      expect(q).toEqual(expect.objectContaining({ explanation: 'Paris is the capital.', image_url: img }));
+      const [row] = await dbQuery('SELECT explanation, image_url FROM assessment_questions WHERE id = $1', [q.id]);
+      expect(row).toEqual({ explanation: 'Paris is the capital.', image_url: img });
+
+      // Omitted fields stay.
+      const kept = await adminA.put(`/api/admin/questions/${q.id}`).send(mcq('Capital of France??')).expect(200);
+      expect(kept.body.question).toEqual(expect.objectContaining({ explanation: 'Paris is the capital.', image_url: img }));
+      // Bad values on update.
+      await adminA.put(`/api/admin/questions/${q.id}`).send({ ...mcq(), image_url: 'https://evil.example/x.png' }).expect(400);
+      await adminA.put(`/api/admin/questions/${q.id}`).send({ ...mcq(), explanation: 'x'.repeat(1001) }).expect(400);
+      // null clears.
+      const cleared = await adminA.put(`/api/admin/questions/${q.id}`).send({ ...mcq(), explanation: null, image_url: null }).expect(200);
+      expect(cleared.body.question).toEqual(expect.objectContaining({ explanation: null, image_url: null }));
+      const [after] = await dbQuery('SELECT explanation, image_url FROM assessment_questions WHERE id = $1', [q.id]);
+      expect(after).toEqual({ explanation: null, image_url: null });
+    });
+
+    it('learner view has image_url and no explanation; the review after submit carries it', async () => {
+      const c = await buildCourse(adminA);
+      const p = await newPerson(adminA, fx.A);
+      const me = await signIn(app, p);
+      await assign(adminA, c.id, [p.id]);
+      const { body: { assessment: a } } = await adminA.post(`/api/admin/courses/${c.id}/assessments`).send({ title: 'Review quiz', passing_score: 60 }).expect(201);
+      await adminA.post(`/api/admin/assessments/${a.id}/questions`).send({ ...mcq(), explanation: 'Because Paris.', image_url: img }).expect(201);
+      await adminA.post(`/api/admin/assessments/${a.id}/attach`).expect(200);
+      const [{ public_id: pub }] = await dbQuery('SELECT public_id FROM assessments WHERE id = $1', [a.id]);
+
+      const view = await me.get(`/api/learner/assessments/${pub}`).expect(200);
+      expect(view.body.questions[0].image_url).toBe(img);
+      expect(view.body.questions[0]).not.toHaveProperty('explanation');
+      expect(JSON.stringify(view.body)).not.toContain('Because Paris.');
+
+      const q = view.body.questions[0] as Q;
+      const paris = q.options.find((o) => o.option_text === 'Paris')!.id;
+      const res = await me.post(`/api/learner/assessments/${pub}/attempt`).send({ answers: [{ question_id: q.id, selected_option_id: paris }] }).expect(200);
+      expect(res.body.result.questions_review[0].explanation).toBe('Because Paris.');
     });
   });
 });

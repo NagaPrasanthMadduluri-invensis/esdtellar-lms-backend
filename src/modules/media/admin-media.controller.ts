@@ -133,6 +133,22 @@ export class AdminMediaUploadController {
     return this.media.uploadCourseThumbnail(file);
   }
 
+  /**
+   * One picture for an assessment question. Same validation and storage as a
+   * thumbnail (magic-number sniff, UUID filename, no SVG); only the multipart
+   * field name differs (`file`). The question that records the URL is saved
+   * behind `build_assessments` too, which is the permission that guards it.
+   */
+  @Post('question-image')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('build_assessments')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: COURSE_THUMBNAIL_MAX_BYTES } }),
+  )
+  async uploadQuestionImage(@UploadedFile() file: Express.Multer.File) {
+    return this.media.uploadCourseThumbnail(file);
+  }
+
   @Delete('course-thumbnail')
   @Permissions('upload_content')
   async deleteCourseThumbnail(@Body() dto: DiscardThumbnailDto) {

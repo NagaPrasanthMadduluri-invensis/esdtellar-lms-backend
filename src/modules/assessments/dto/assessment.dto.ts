@@ -32,6 +32,12 @@ const nullable = ({ value }: { value: unknown }) => {
   return trimmed.length > 0 ? trimmed : null;
 };
 
+/** Like `nullable`, but an absent key stays absent (PUT leaves it unchanged). */
+const nullableKeepUndefined = ({ value }: { value: unknown }) => {
+  if (value === undefined) return undefined;
+  return nullable({ value });
+};
+
 export class AssessmentDto {
   @IsString()
   @MinLength(1, { message: 'title is required' })
@@ -95,6 +101,27 @@ export class QuestionDto {
    * DTO cannot express "one or the other depending on a sibling field".
    */
   @IsOptional() @Transform(nullable) correct_answer?: string | null;
+
+  /**
+   * Shown to the learner after they submit, never before. Empty clears it;
+   * omitted leaves it unchanged on update.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000, { message: 'explanation must be 1000 characters or fewer' })
+  @Transform(nullableKeepUndefined)
+  explanation?: string | null;
+
+  /**
+   * One picture above the question. Only a path this server issued from the
+   * question-image upload is accepted (the service checks the shape). Null
+   * clears it; omitted leaves it unchanged on update.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500, { message: 'image_url must be 500 characters or fewer' })
+  @Transform(nullableKeepUndefined)
+  image_url?: string | null;
 
   /**
    * OPTIONAL at this layer, and required by the service for the
