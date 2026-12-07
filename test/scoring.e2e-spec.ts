@@ -10,7 +10,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { createTestApp } from './app';
 import { dbQuery, fixtures, newPerson, signIn, uniq, type Agent, type Person } from './helpers';
 import { provisionOrg, type ThrowawayOrg } from './support/1';
-import { limitedAdmin, notificationsOf, waitNotifications } from './support/5';
+import { limitedAdmin, notificationsOf, waitFor, waitNotifications } from './support/5';
 import { makeCourse } from './support/4';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -18,6 +18,14 @@ const fakeAi = require('./fake-ai') as { requests: () => { body: { messages?: { 
 
 type Row = { type: string; points: number; activity: string; detail?: string | null };
 type Rule = { key: string; points: number | null; enabled: boolean; defaultPoints: number | null; pointsEditable: boolean };
+
+/** activity_log is written fire-and-forget (best effort), so poll for the row. */
+function activityRows(orgId: unknown, type: string) {
+  return waitFor(
+    () => dbQuery('SELECT 1 FROM activity_log WHERE organization_id = $1 AND type = $2', [orgId, type]),
+    (r) => r.length >= 1,
+  );
+}
 
 describe('scoring rules and manual adjustments', () => {
   let app: NestExpressApplication;
@@ -146,7 +154,7 @@ describe('scoring rules and manual adjustments', () => {
       const lp = await learnerR.get('/api/learner/leaderboard').expect(200);
       expect(lp.body.pointRules.find((x: { key: string }) => x.key === 'course_completed').points).toBe(120);
       expect(lp.body.pointNotes.join(' ')).toMatch(/already earned keep/i);
-      const log = await dbQuery('SELECT 1 FROM activity_log WHERE organization_id = $1 AND type = $2', [R.id, 'scoring_rules_saved']);
+      const log = await activityRows(R.id, 'scoring_rules_saved');
       expect(log.length).toBeGreaterThanOrEqual(1);
     });
 
@@ -184,9 +192,9 @@ describe('scoring rules and manual adjustments', () => {
       const again = await R.adminAgent.post('/api/admin/scoring/reset').expect(201);
       expect(again.body.changed).toEqual([]);
       expect(await dbQuery<{ n: number }>('SELECT COUNT(*)::int AS n FROM scoring_rule_sets WHERE organization_id = $1', [R.id])).toEqual(versions);
-      expect((await dbQuery('SELECT 1 FROM activity_log WHERE organization_id = $1 AND type = $2', [R.id, 'scoring_rules_reset'])).length).toBeGreaterThanOrEqual(1);
+      expect((await activityRows(R.id, 'scoring_rules_reset')).length).toBeGreaterThanOrEqual(1);
       for (const t of ['scoring_rules_locked', 'scoring_rules_unlocked']) {
-        expect((await dbQuery('SELECT 1 FROM activity_log WHERE organization_id = $1 AND type = $2', [R.id, t])).length).toBeGreaterThanOrEqual(1);
+        expect((await activityRows(R.id, t)).length).toBeGreaterThanOrEqual(1);
       }
     });
   });
@@ -370,7 +378,7 @@ describe('scoring rules and manual adjustments', () => {
       expect(row).toEqual(expect.objectContaining({ points: 50, activity: 'Awarded by L&D', detail: 'Great help' }));
       const bells = await waitNotifications(target.id, 'points_awarded', 1);
       expect(bells[0].title).toBe('You were awarded 50 points: Great help');
-      expect((await dbQuery('SELECT 1 FROM activity_log WHERE organization_id = $1 AND type = $2', [R.id, 'points_adjusted'])).length).toBeGreaterThanOrEqual(1);
+      expect((await activityRows(R.id, 'points_adjusted')).length).toBeGreaterThanOrEqual(1);
       const admin = await R.adminAgent.get('/api/admin/leaderboard').expect(200);
       expect(JSON.stringify(admin.body)).toContain(String(target.id));
     });
@@ -425,7 +433,7 @@ describe('scoring rules and manual adjustments', () => {
       const list = await R.adminAgent.get('/api/admin/scoring/adjustments').query({ userId: target.id }).expect(200);
       expect(list.body.total).toBeGreaterThanOrEqual(2);
       expect(list.body.adjustments.find((x: { id: string }) => x.id === id).reversed).toBe(true);
-      expect((await dbQuery('SELECT 1 FROM activity_log WHERE organization_id = $1 AND type = $2', [R.id, 'points_adjustment_undone'])).length).toBeGreaterThanOrEqual(1);
+      expect((await activityRows(R.id, 'points_adjustment_undone')).length).toBeGreaterThanOrEqual(1);
     });
 
     it('undo that would go below 0 is 422', async () => {
