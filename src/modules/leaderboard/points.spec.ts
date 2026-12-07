@@ -1,6 +1,14 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
 import {
+  DEFAULT_SCORING,
+  LEGACY_DEFAULT_POINTS,
+  POINT_RULES,
   assessmentTierPoints,
   courseReward,
+  diffScoring,
+  resolveRules,
   POINTS_ASSESSMENT_PASSED,
   POINTS_COURSE_COMPLETED,
   POINTS_FINISHED_EARLY,
@@ -62,5 +70,117 @@ describe('courseReward', () => {
     expect(r.earnedPoints).toBe(POINTS_COURSE_COMPLETED + POINTS_PERFECT_SCORE);
     expect(r.totalPoints).toBe(r.earnedPoints);
     expect(r.remainingPoints).toBe(0);
+  });
+});
+
+describe('resolveRules', () => {
+  it('is the defaults when nothing was ever saved', () => {
+    expect(resolveRules(null)).toEqual(DEFAULT_SCORING);
+    expect(DEFAULT_SCORING.points.course_completed).toBe(100);
+    expect(DEFAULT_SCORING.points.community_post).toBe(10);
+  });
+
+  it('lets a rule missing from the stored version fall back to its default, switched on', () => {
+    const v = resolveRules({
+      ruleValues: { course_completed: 120 },
+      ruleEnabled: { top_score: false },
+      gamificationEnabled: true,
+    });
+    expect(v.points.course_completed).toBe(120);
+    expect(v.points.community_answer).toBe(15);
+    expect(v.enabled.top_score).toBe(false);
+    expect(v.enabled.community_answer).toBe(true);
+  });
+
+  it('drops a stored key that is no longer a rule and never prices a path', () => {
+    const v = resolveRules({
+      ruleValues: { gone: 5, journey_completed: 9 },
+      ruleEnabled: {},
+      gamificationEnabled: false,
+    });
+    expect(v.points.gone).toBeUndefined();
+    expect(v.points.journey_completed).toBeUndefined();
+    expect(v.gamificationEnabled).toBe(false);
+  });
+
+  it('marks the path rule as not editable and gives every other rule a default', () => {
+    const path = POINT_RULES.find((r) => r.key === 'journey_completed')!;
+    expect(path.pointsEditable).toBe(false);
+    expect(POINT_RULES.filter((r) => r.pointsEditable).every((r) => r.defaultPoints !== null)).toBe(true);
+  });
+});
+
+describe('diffScoring', () => {
+  it('reports only the rules whose points or switch changed, in catalogue order', () => {
+    const next = resolveRules({
+      ruleValues: { course_completed: 120 },
+      ruleEnabled: { feedback_submitted: false },
+      gamificationEnabled: true,
+    });
+    const changed = diffScoring(DEFAULT_SCORING, next);
+    expect(changed.map((c) => c.key)).toEqual(['course_completed', 'feedback_submitted']);
+    expect(changed[0]).toMatchObject({ fromPoints: 100, toPoints: 120, fromEnabled: true, toEnabled: true });
+    expect(changed[1]).toMatchObject({ fromEnabled: true, toEnabled: false });
+  });
+
+  it('is empty when nothing changed', () => {
+    expect(diffScoring(DEFAULT_SCORING, resolveRules(null))).toEqual([]);
+  });
+});
+
+describe('courseReward with edited rules', () => {
+  const base = {
+    isSession: false, isExternal: false, complete: false, assessmentCount: 0,
+    bestPassedScores: [] as number[], earnedEarly: false, earlyWinnable: false,
+  };
+
+  it('uses an edited course_completed value', () => {
+    const v = resolveRules({ ruleValues: { course_completed: 120 }, ruleEnabled: {}, gamificationEnabled: true });
+    expect(courseReward({ ...base, complete: true }, v).completionPoints).toBe(120);
+  });
+
+  it('pays nothing for a disabled rule', () => {
+    const v = resolveRules({ ruleValues: {}, ruleEnabled: { course_completed: false }, gamificationEnabled: true });
+    const r = courseReward({ ...base, complete: true }, v);
+    expect(r.completionPoints).toBe(0);
+    expect(r.totalPoints).toBe(0);
+  });
+
+  it('pays nothing while gamification is paused', () => {
+    const v = resolveRules({ ruleValues: {}, ruleEnabled: {}, gamificationEnabled: false });
+    const r = courseReward({ ...base, complete: true, earlyWinnable: true, assessmentCount: 2 }, v);
+    expect(r).toMatchObject({ completionPoints: 0, earlyPoints: 0, totalPoints: 0, maxPoints: 0 });
+    expect(assessmentTierPoints(100, v)).toBe(0);
+  });
+
+  it('takes the earned figure from the learner events when given, not from today values', () => {
+    const v = resolveRules({ ruleValues: { course_completed: 120 }, ruleEnabled: {}, gamificationEnabled: true });
+    const r = courseReward({ ...base, complete: true, earnedActual: 100 }, v);
+    expect(r.earnedPoints).toBe(100);
+    expect(r.totalPoints).toBe(120);
+    expect(r.remainingPoints).toBe(20);
+  });
+});
+
+describe('legacy defaults (0095 launch)', () => {
+  it('keeps today\'s values for the original rules and pays 0 for the rules added in 0095', () => {
+    expect(LEGACY_DEFAULT_POINTS.course_completed).toBe(100);
+    expect(LEGACY_DEFAULT_POINTS.session_attended).toBe(40);
+    expect(LEGACY_DEFAULT_POINTS.community_post).toBe(0);
+    expect(LEGACY_DEFAULT_POINTS.community_answer).toBe(0);
+    expect(LEGACY_DEFAULT_POINTS.marked_helpful).toBe(0);
+    expect(Object.keys(LEGACY_DEFAULT_POINTS).sort()).toEqual(Object.keys(DEFAULT_SCORING.points).sort());
+  });
+
+  it('matches the launch version the migration inserts, so the SQL cannot drift from the catalogue', () => {
+    const sqlText = readFileSync(
+      join(__dirname, '../../database/migrations/0095_scoring_rules.sql'),
+      'utf8',
+    );
+    const jsons = [...sqlText.matchAll(/'(\{[^']*\})'::jsonb/g)].map((m) => JSON.parse(m[1]));
+    const [values, enabled] = jsons;
+    expect(values).toEqual(DEFAULT_SCORING.points);
+    expect(Object.keys(enabled).sort()).toEqual(Object.keys(DEFAULT_SCORING.enabled).sort());
+    expect(Object.values(enabled).every((v) => v === true)).toBe(true);
   });
 });

@@ -22,6 +22,7 @@ import { RetentionService } from '@/modules/retention/retention.service';
 import { createTestApp } from './app';
 import { anon, dbQuery, fixtures, newPerson, signIn, type Agent, type Person } from './helpers';
 import { tag, waitNotifications } from './support/5';
+import { provisionOrg } from './support/1';
 
 describe('retention sweep', () => {
   let app: NestExpressApplication;
@@ -141,5 +142,60 @@ describe('retention sweep', () => {
     expect(res.anonymized).toBe(0);
     const dry = await retention.sweep({ enabled: true, dryRun: true });
     expect(dry.candidates).toBe(0);
+  });
+
+  describe('scoring rules and point adjustments (0095)', () => {
+    const seed = async (org: Awaited<ReturnType<typeof provisionOrg>>, reason: string) => {
+      const person = await newPerson(org.adminAgent, org);
+      await org.adminAgent.post('/api/admin/scoring/adjustments').send({ userId: person.id, mode: 'add', points: 40, reason }).expect(201);
+      await org.adminAgent.put('/api/admin/scoring/rules').send({
+        gamificationEnabled: true,
+        rules: [{ key: 'course_completed', points: 110, enabled: true }],
+      }).expect(200);
+      await org.adminAgent.post('/api/admin/scoring/lock').expect((r) => expect(r.status).toBeLessThan(300));
+      return person;
+    };
+    const n = async (table: string, orgId: number) =>
+      (await dbQuery<{ n: number }>(`SELECT COUNT(*)::int AS n FROM ${table} WHERE organization_id = $1`, [orgId]))[0].n;
+
+    it('anonymising a person sets their adjustment reasons to Removed and keeps the rows and deltas', async () => {
+      const sa = await signIn(app, fx.platform.admin);
+      const Z = await provisionOrg(app, sa);
+      const person = await seed(Z, 'Helped Zed with the onboarding');
+      const other = await newPerson(Z.adminAgent, Z);
+      await Z.adminAgent.post('/api/admin/scoring/adjustments').send({ userId: other.id, mode: 'add', points: 7, reason: 'Stays visible' }).expect(201);
+      const [before] = await dbQuery("SELECT id, delta FROM point_adjustments WHERE user_id = $1", [person.id]);
+
+      await Z.adminAgent.patch(`/api/admin/users/${person.id}`).send({ is_active: false }).expect((r) => expect(r.status).toBeLessThan(300));
+      await dbQuery("UPDATE users SET deactivated_at = now() - interval '400 days' WHERE id = $1", [person.id]);
+      await retention.sweep({ enabled: true, dryRun: false });
+      expect((await userRow(person.id)).anonymized_at).not.toBeNull();
+
+      const rows = await dbQuery("SELECT id, delta, reason FROM point_adjustments WHERE user_id = $1", [person.id]);
+      expect(rows).toEqual([{ id: before.id, delta: before.delta, reason: 'Removed' }]);
+      const kept = await dbQuery("SELECT reason FROM point_adjustments WHERE user_id = $1", [other.id]);
+      expect(kept.map((r) => r.reason)).toEqual(['Stays visible']);
+    });
+
+    it('the offboarding purge removes the organization\'s adjustments, rule versions and lock, and leaves another organization\'s', async () => {
+      const sa = await signIn(app, fx.platform.admin);
+      const [Z, Y] = [await provisionOrg(app, sa), await provisionOrg(app, sa)];
+      await seed(Z, 'Purge me');
+      await seed(Y, 'Keep me');
+      for (const t of ['point_adjustments', 'scoring_rule_sets', 'scoring_locks']) {
+        expect(await n(t, Z.id)).toBeGreaterThan(0);
+        expect(await n(t, Y.id)).toBeGreaterThan(0);
+      }
+      const yCounts = await Promise.all(['point_adjustments', 'scoring_rule_sets', 'scoring_locks'].map((t) => n(t, Y.id)));
+
+      await sa.patch(`/api/platform/organizations/${Z.publicId}`).send({ isActive: false }).expect(200);
+      await sa.put(`/api/platform/organizations/${Z.publicId}/data-deletion`).send({ due_at: new Date(Date.now() + 3 * 86_400_000).toISOString() }).expect(200);
+      await dbQuery("UPDATE organizations SET data_deletion_due_at = now() - interval '1 hour' WHERE id = $1", [Z.id]);
+      await retention.sweep({ enabled: true, dryRun: false });
+
+      expect(await dbQuery('SELECT 1 FROM organizations WHERE id = $1 AND data_deleted_at IS NOT NULL', [Z.id])).toHaveLength(1);
+      for (const t of ['point_adjustments', 'scoring_rule_sets', 'scoring_locks']) expect(await n(t, Z.id)).toBe(0);
+      expect(await Promise.all(['point_adjustments', 'scoring_rule_sets', 'scoring_locks'].map((t) => n(t, Y.id)))).toEqual(yCounts);
+    });
   });
 });

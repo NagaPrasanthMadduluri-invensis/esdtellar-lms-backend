@@ -108,6 +108,7 @@ export const PERMISSIONS = {
   // meaningless.
   manage_organization: 'Edit organization settings',
   moderate_community: 'Moderate the learning community',
+  manage_scoring: 'Edit scoring rules and adjust points',
 
   // Referrals. Guarded on the tenant routes in
   // `modules/referrals/referrals.controller.ts` — filing a referral and reading
@@ -172,6 +173,7 @@ export const PERMISSION_PORTALS: Record<Permission, readonly RolePortal[]> = {
   request_services: ['admin'],
   manage_organization: ['admin'],
   moderate_community: ['admin'],
+  manage_scoring: ['admin'],
   manage_referrals: ['admin'],
   manage_integrations: ['admin'],
 };

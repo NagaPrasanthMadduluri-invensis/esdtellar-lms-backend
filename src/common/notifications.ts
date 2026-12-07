@@ -591,6 +591,24 @@ export const NOTIFICATION_TYPES = {
     email: 'none',
     cta: 'Open the community',
   },
+  /* ── Scoring rules and manual points (0095) ── */
+  // Bell only: a rule change or an award is read where points are shown.
+  scoring_rules_updated: {
+    label: 'Scoring rules updated',
+    group: 'recognition',
+    icon: 'Award',
+    audience: ['learner'],
+    email: 'none',
+    cta: 'See how points work',
+  },
+  points_awarded: {
+    label: 'You were awarded points',
+    group: 'recognition',
+    icon: 'Award',
+    audience: ['learner'],
+    email: 'none',
+    cta: 'See your points',
+  },
   /* ── Direct messages ── */
   // `email: 'none'` on purpose: a DM is read where it was sent (the Messages
   // page, whose unread count surfaces it), and emailing every message would

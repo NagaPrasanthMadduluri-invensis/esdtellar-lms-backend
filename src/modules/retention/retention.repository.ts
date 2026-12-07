@@ -101,6 +101,7 @@ export class RetentionRepository {
    * | SCORM tracking / attempts | learner name and id removed from the saved data model |
    * | data_requests | what they wrote removed; the request's type, status and dates kept as evidence |
    * | user_mfa, reset tokens | deleted |
+   * | point_adjustments | rows kept so totals stay consistent; the free-text reason replaced with "Removed" |
    * | consent_events | rows kept as the record of what was agreed; IP and browser cleared |
    *
    * A name inside free text is matched by its full form ("Priya Sharma"), the
@@ -154,6 +155,13 @@ export class RetentionRepository {
     await this.db.transaction(async (tx) => {
       const q = async <T = Record<string, unknown>>(query: SQL): Promise<T[]> =>
         ((await tx.execute(query)) as unknown as { rows: T[] }).rows;
+
+      /* manual point adjustments: the free-text reason names the learner; the row is kept so totals stay consistent */
+      await q(sql`UPDATE point_adjustments SET reason = 'Removed'
+                   WHERE user_id = ${userId} AND organization_id = ${org}`);
+      /* and their name written into anyone else's reason in the organization */
+      await q(sql`UPDATE point_adjustments SET reason = left(${scrub(sql`reason`)}, 200)
+                   WHERE organization_id = ${org} AND ${contains(sql`reason`)}`);
 
       /* audit log */
       await q(sql`UPDATE audit_log SET actor_name = ${TOMBSTONE}, actor_email = NULL, ip = NULL
@@ -424,6 +432,9 @@ export class RetentionRepository {
       await q(sql`DELETE FROM audit_log WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM email_outbox WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM data_requests WHERE organization_id = ${organizationId}`);
+      await q(sql`DELETE FROM point_adjustments WHERE organization_id = ${organizationId}`);
+      await q(sql`DELETE FROM scoring_rule_sets WHERE organization_id = ${organizationId}`);
+      await q(sql`DELETE FROM scoring_locks WHERE organization_id = ${organizationId}`);
       await q(sql`UPDATE organizations SET data_deleted_at = now(), is_active = 0,
                          contact_name = NULL, contact_email = NULL
                    WHERE id = ${organizationId}`);

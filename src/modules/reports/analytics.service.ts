@@ -462,7 +462,7 @@ export class AnalyticsService {
    * because they are useful to an admin, but they no longer decide the order.
    */
   async leaderboard(scope: OrgScope) {
-    const [{ ranked: standings, recognition, hiddenCount }, statRows, minutesByUser] = await Promise.all([
+    const [{ ranked: standings, recognition, hiddenCount, scoring }, statRows, minutesByUser] = await Promise.all([
       this.leaderboard_.standings(scope),
       this.stats(scope),
       this.minutes(scope),
@@ -524,6 +524,9 @@ export class AnalyticsService {
       // either. The page states the count so the board is not mistaken for
       // the full headcount. Their records stay in every other admin view.
       hiddenCount,
+      // The admin board keeps REAL totals even while points are paused for
+      // learners; this lets the page say so (0095).
+      scoring: { paused: scoring.paused, locked: scoring.locked, version: scoring.version },
     };
   }
 

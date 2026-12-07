@@ -6,10 +6,15 @@ import {
   type LeaderboardNameDisplay,
 } from '@/common/leaderboard-privacy';
 import type { OrgScope } from '@/database/org-scope';
-import { POINT_RULES } from '@/modules/leaderboard/points';
+import {
+  MANUAL_ADJUSTMENT_KEY,
+  POINT_RULES,
+  resolveRules,
+  type ScoringValues,
+} from '@/modules/leaderboard/points';
 import { thisMonth } from '@/modules/learning-hours/periods';
 
-import { LeaderboardRepository } from './leaderboard.repository';
+import { LeaderboardRepository, type ScoringStateRow } from './leaderboard.repository';
 
 export interface LeaderboardEntry {
   id: number;
@@ -66,6 +71,21 @@ export interface Recognition {
     | null;
 }
 
+/** The scoring in force, shaped for the services (rules, lock, who saved). */
+export interface CurrentScoring {
+  values: ScoringValues;
+  /** Null until the organization first saves; the defaults are in force. */
+  version: number | null;
+  effectiveFrom: string | null;
+  savedBy: { id: number; name: string } | null;
+  locked: boolean;
+  lockedBy: { id: number; name: string } | null;
+  lockedAt: string | null;
+}
+
+const personOf = (id: number | null, first: string | null, last: string | null) =>
+  id === null ? null : { id, name: `${first ?? ''} ${last ?? ''}`.trim() };
+
 /**
  * The rank a learner may be SHOWN (0064): none while the organization has the
  * leaderboard off, or when the learner has opted out. One rule, so the Home
@@ -91,11 +111,66 @@ export function publicRank(
 export class LeaderboardService {
   constructor(private readonly repository: LeaderboardRepository) {}
 
+  /**
+   * The scoring in force now: the latest saved version merged over the
+   * defaults, and the lock. With no version, the defaults (`version: null`).
+   */
+  async currentScoring(scope: OrgScope): Promise<CurrentScoring> {
+    return this.shapeScoring(await this.repository.scoringState(scope));
+  }
+
+  private shapeScoring(row: ScoringStateRow): CurrentScoring {
+    const stored =
+      row.version === null
+        ? null
+        : {
+            ruleValues: row.rule_values,
+            ruleEnabled: row.rule_enabled,
+            gamificationEnabled: row.gamification_enabled !== false,
+          };
+    return {
+      values: resolveRules(stored),
+      version: row.version === null ? null : Number(row.version),
+      effectiveFrom: row.effective_from ?? null,
+      savedBy: personOf(row.saved_by, row.saved_by_first, row.saved_by_last),
+      locked: row.locked === true,
+      lockedBy: personOf(row.locked_by, row.locked_by_first, row.locked_by_last),
+      lockedAt: row.locked_at ?? null,
+    };
+  }
+
+  /**
+   * What this learner's own point events paid per course and per session, for
+   * the course cards' "earned" figure. One query; priced when each event
+   * happened, so a later rule change never rewrites a card.
+   */
+  async earnedByCourse(scope: OrgScope, userId: number) {
+    const rows = await this.repository.earnedByCourse(scope, userId);
+    const byCourse = new Map<number, number>();
+    const bySession = new Map<number, number>();
+    for (const row of rows) {
+      const points = Number(row.points);
+      if (row.session_id !== null) bySession.set(Number(row.session_id), points);
+      else if (row.course_id !== null) byCourse.set(Number(row.course_id), points);
+    }
+    return { byCourse, bySession };
+  }
+
   async standings(scope: OrgScope, month: string = thisMonth()) {
-    const [rows, settingsRow] = await Promise.all([
+    const [rows, settingsRow, scoringRow] = await Promise.all([
       this.repository.standings(scope, month),
       this.repository.settings(scope),
+      this.repository.scoringState(scope),
     ]);
+    const current = this.shapeScoring(scoringRow);
+    // Admin totals stay REAL. A learner-facing caller zeroes them when paused.
+    const scoring = {
+      paused: !current.values.gamificationEnabled,
+      locked: current.locked,
+      lockedAt: current.lockedAt,
+      version: current.version,
+      values: current.values,
+    };
     const settings: { enabled: boolean; nameDisplay: LeaderboardNameDisplay } = {
       enabled: Number(settingsRow.leaderboard_enabled) === 1,
       nameDisplay: toNameDisplay(settingsRow.leaderboard_name_display),
@@ -187,6 +262,7 @@ export class LeaderboardService {
       byMonth,
       recognition: this.recognise(participants, byMonth),
       settings,
+      scoring,
       hiddenCount: entries.length - participants.length,
     };
   }
@@ -200,13 +276,23 @@ export class LeaderboardService {
   async history(scope: OrgScope, userId: number, limit = 20) {
     const label = new Map(POINT_RULES.map((r) => [r.key, r.activity]));
     const rows = await this.repository.history(scope, userId, limit);
-    return rows.map((row) => ({
-      rule: row.rule,
-      activity: label.get(row.rule) ?? row.rule,
-      detail: row.detail,
-      earnedAt: row.earned_at,
-      points: Number(row.points),
-    }));
+    return rows.map((row) => {
+      const points = Number(row.points);
+      // An admin's manual change is worded by its sign; the detail is the reason.
+      const activity =
+        row.rule === MANUAL_ADJUSTMENT_KEY
+          ? points > 0
+            ? 'Awarded by L&D'
+            : 'Adjusted by L&D'
+          : (label.get(row.rule) ?? row.rule);
+      return {
+        rule: row.rule,
+        activity,
+        detail: row.detail,
+        earnedAt: row.earned_at,
+        points,
+      };
+    });
   }
 
   /**

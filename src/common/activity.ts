@@ -69,6 +69,16 @@ export const ACTIVITY_TYPES = {
     group: 'recognition',
   },
 
+  // Scoring rules (0095): every Save, Reset, Lock and Unlock, and every manual
+  // points adjustment and its undo, so a change to what learners are paid is
+  // never silent.
+  scoring_rules_saved: { label: 'Scoring rules saved', group: 'recognition' },
+  scoring_rules_reset: { label: 'Scoring rules reset to defaults', group: 'recognition' },
+  scoring_rules_locked: { label: 'Scoring rules locked', group: 'recognition' },
+  scoring_rules_unlocked: { label: 'Scoring rules unlocked', group: 'recognition' },
+  points_adjusted: { label: 'Points adjusted', group: 'recognition' },
+  points_adjustment_undone: { label: 'Points adjustment undone', group: 'recognition' },
+
   service_requested: { label: 'Edstellar service requested', group: 'services' },
   // xAPI receive (0090): the connection lifecycle and the two decisions an
   // Admin takes on a statement Spectra could not match to a person.

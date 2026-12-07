@@ -38,6 +38,7 @@ function deps(enabled: boolean, overrides: Record<string, any> = {}) {
       entries: [{ id: 10, points: 390, monthPoints: 40, completionPct: 60 }],
       ranked: [{ id: 10, rank: 2 }],
       settings: { enabled: true },
+      scoring: { paused: overrides.paused === true },
     }),
   };
   const badges = { listForLearner: jest.fn().mockResolvedValue({ next: { label: 'Fast Learner', description: 'desc', hint: 'one more' } }) };
@@ -76,6 +77,19 @@ describe('LearnerInsightsService.buildContext', () => {
     expect(json).not.toContain('@');
     expect(json).not.toContain('firstname');
     expect(json).not.toContain('email');
+  });
+});
+
+describe('LearnerInsightsService: points paused', () => {
+  it('sends no real total to the coach or the lenses while points are paused', async () => {
+    const { svc } = deps(true, { paused: true });
+    const ctx = await svc.buildContext(scope, 10);
+    expect(ctx.engagement.points).toBeNull();
+    expect(ctx.engagement.monthPoints).toBeNull();
+    expect(ctx.nearestBadge?.hint).toBeNull();
+    const charts = await svc.buildCharts(scope, 10);
+    expect(charts.points.points).toBeNull();
+    expect(charts.points.monthPoints).toBeNull();
   });
 });
 

@@ -33,10 +33,23 @@ function row(id: number, first: string, last: string, points: number, hidden = 0
   } as LeaderboardRow;
 }
 
-function service(rows: LeaderboardRow[], settings = { leaderboard_enabled: 1, leaderboard_name_display: 'initial' }) {
+const noVersion = {
+  version: null, rule_values: null, rule_enabled: null, gamification_enabled: null,
+  effective_from: null, saved_by: null, saved_by_first: null, saved_by_last: null,
+  locked: false, locked_by: null, locked_by_first: null, locked_by_last: null, locked_at: null,
+};
+
+function service(
+  rows: LeaderboardRow[],
+  settings = { leaderboard_enabled: 1, leaderboard_name_display: 'initial' },
+  scoringState: object = noVersion,
+  history: object[] = [],
+) {
   const repo = {
     standings: jest.fn().mockResolvedValue(rows),
     settings: jest.fn().mockResolvedValue(settings),
+    scoringState: jest.fn().mockResolvedValue(scoringState),
+    history: jest.fn().mockResolvedValue(history),
   } as unknown as LeaderboardRepository;
   return new LeaderboardService(repo);
 }
@@ -119,5 +132,37 @@ describe('LeaderboardService badges (learner run 2026-12-03)', () => {
     const b = { ...row(2, 'Ben', 'Mills', 400), passed: 1, attempts: 1, badge_count: 9 } as LeaderboardRow;
     const s = await service([a, b]).standings(scope);
     expect(s.recognition.assessmentTopper?.passed).toBe(5);
+  });
+});
+
+describe('LeaderboardService scoring (0095)', () => {
+  it('gives the defaults when the organization never saved', async () => {
+    const c = await service([]).currentScoring(scope);
+    expect(c.version).toBeNull();
+    expect(c.locked).toBe(false);
+    expect(c.values.gamificationEnabled).toBe(true);
+    expect(c.values.points.course_completed).toBe(100);
+  });
+
+  it('passes paused, locked and version through standings, keeping real totals', async () => {
+    const state = {
+      ...noVersion, version: 3, rule_values: {}, rule_enabled: {}, gamification_enabled: false,
+      locked: true, locked_at: '2026-12-07T10:00:00Z', locked_by: 5, locked_by_first: 'Ana', locked_by_last: 'Lee',
+    };
+    const s = await service([row(1, 'Asha', 'Rao', 500)], undefined, state).standings(scope);
+    expect(s.scoring).toMatchObject({ paused: true, locked: true, version: 3 });
+    expect(s.entries[0].points).toBe(500);
+  });
+
+  it('words a manual adjustment by its sign and uses the reason as the detail', async () => {
+    const history = [
+      { user_id: 1, rule: 'manual_adjustment', points: 50, earned_at: 'x', detail: 'Great mentoring' },
+      { user_id: 1, rule: 'manual_adjustment', points: -20, earned_at: 'y', detail: 'Duplicate award' },
+      { user_id: 1, rule: 'community_post', points: 10, earned_at: 'z', detail: 'Tip' },
+    ];
+    const rows = await service([], undefined, noVersion, history).history(scope, 1);
+    expect(rows[0]).toMatchObject({ activity: 'Awarded by L&D', detail: 'Great mentoring', points: 50 });
+    expect(rows[1]).toMatchObject({ activity: 'Adjusted by L&D', points: -20 });
+    expect(rows[2].activity).toBe('Community post');
   });
 });

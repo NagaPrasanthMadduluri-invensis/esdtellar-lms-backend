@@ -3,18 +3,7 @@ import { sql, type SQL } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
 import { orgScope, type OrgScope } from '@/database/org-scope';
-import { DUE_DAYS } from '@/modules/learner/learner.constants';
-import {
-  PERFECT_SCORE,
-  POINTS_ASSESSMENT_PASSED,
-  POINTS_COURSE_COMPLETED,
-  POINTS_FEEDBACK_SUBMITTED,
-  POINTS_FINISHED_EARLY,
-  POINTS_PERFECT_SCORE,
-  POINTS_SESSION_ATTENDED,
-  POINTS_TOP_SCORE,
-  TOP_SCORE_THRESHOLD,
-} from '@/modules/leaderboard/points';
+import { pointEventsSql } from '@/modules/leaderboard/point-events.sql';
 
 export interface LeaderboardRow {
   id: number;
@@ -57,8 +46,23 @@ export interface PointEventRow {
   detail: string;
 }
 
-/** The credit-earning attendance statuses — the same three §10.7 credits. */
-const ATTENDED = sql`('present', 'late', 'partial')`;
+/** The scoring state in force for an organization, read in one round trip. */
+export interface ScoringStateRow {
+  /** Null when the organization has never saved (the defaults are in force). */
+  version: number | null;
+  rule_values: Record<string, number> | null;
+  rule_enabled: Record<string, boolean> | null;
+  gamification_enabled: boolean | null;
+  effective_from: string | null;
+  saved_by: number | null;
+  saved_by_first: string | null;
+  saved_by_last: string | null;
+  locked: boolean;
+  locked_by: number | null;
+  locked_by_first: string | null;
+  locked_by_last: string | null;
+  locked_at: string | null;
+}
 
 @Injectable()
 export class LeaderboardRepository {
@@ -68,142 +72,9 @@ export class LeaderboardRepository {
     return this.database.db;
   }
 
-  /**
-   * EVERY POINTS-EARNING EVENT, as rows of (user, rule, points, when, what).
-   *
-   * This is the single definition of what pays (`points.ts` holds the
-   * numbers). The standings SUM it and the points history LISTS it, so a
-   * learner's history always adds up to the figure on the board — written as
-   * two queries, those two would drift the first time a rule changed.
-   *
-   * Every branch is ACTIVITY and so carries `orgScope` on its own activity
-   * table, never on the content it is about: a platform-owned course is
-   * shared, but completing it happened in one tenant (§10.12).
-   *
-   *  course_completed / finished_early — every ACTIVE lesson of the course
-   *    done AND, when the course has a Live assessment, a pass (owner,
-   *    2026-12-03), the definition the course cards use. "Early" is the Quick Learner badge's own test: last lesson on or
-   *    before assigned_at + DUE_DAYS. A session's companion course pays
-   *    attendance instead, and an external certification pays nothing.
-   *  assessment tiers — ONE row per assessment, from the best PASSING score,
-   *    dated when that score was first reached. Mirrors
-   *    `assessmentTierPoints()` with the same constants.
-   *  feedback_submitted — one row per course_feedback / session_feedback row,
-   *    which are already unique per (user, course|session).
-   *  session_attended — credited attendance on a session marked completed,
-   *    dated by the session. Requiring `completed` is what keeps this in step
-   *    with the training it credits, which also waits for completion.
-   *  journey_completed — the path's own `points_bonus`.
-   *
-   * `userId` narrows every branch for the history read; omitted, it covers
-   * the whole organization for the standings.
-   */
+  /** Every points event, priced. The one definition lives in `point-events.sql.ts`. */
   private pointEvents(scope: OrgScope, userId?: number): SQL {
-    const forUser = (alias: string) =>
-      userId === undefined ? sql`` : sql`AND ${sql.identifier(alias)}.user_id = ${userId}`;
-
-    return sql`(
-      WITH lessons_done AS (
-        SELECT a.user_id, c.name AS course_name, a.assigned_at,
-               MAX(ulc.completed_at) AS lessons_done_at,
-               -- Owner decision 2026-12-03: a course with a Live assessment
-               -- pays its completion points only once that assessment is
-               -- passed, the glossary's definition of a completed course and
-               -- the rule every learner screen shows (course-status.ts).
-               EXISTS (SELECT 1 FROM assessments s
-                        WHERE s.course_id = a.course_id AND s.is_active = 1) AS has_live,
-               (SELECT MIN(t.submitted_at) FROM user_assessment_attempts t
-                  JOIN assessments s ON s.id = t.assessment_id
-                 WHERE s.course_id = a.course_id AND t.user_id = a.user_id
-                   AND t.is_passed = 1 AND ${orgScope('t', scope)}) AS passed_at,
-               -- An xAPI External completion (0090) earns the course points
-               -- (owner decision X2) but never "finished early": its
-               -- assignment is dated at the completion, so it would always
-               -- look early.
-               (c.xapi_completion_id IS NOT NULL) AS from_xapi
-        FROM user_course_assignments a
-        JOIN courses c ON c.id = a.course_id
-         AND c.session_id IS NULL
-         AND c.external_certification_id IS NULL
-        JOIN course_modules cm ON cm.course_id = c.id AND cm.is_active = 1
-        JOIN lessons l ON l.module_id = cm.id AND l.is_active = 1
-        LEFT JOIN user_lesson_completions ulc
-          ON ulc.lesson_id = l.id AND ulc.user_id = a.user_id
-        WHERE ${orgScope('a', scope)} ${forUser('a')}
-        GROUP BY a.user_id, a.course_id, c.name, a.assigned_at, c.xapi_completion_id
-        HAVING COUNT(ulc.lesson_id) = COUNT(*)
-      ),
-      course_done AS (
-        -- Completed when the last of the two happened: the final lesson, or
-        -- the first pass. "Finished early" is tested against that moment.
-        SELECT user_id, course_name, assigned_at, from_xapi,
-               GREATEST(lessons_done_at, passed_at) AS done_at
-        FROM lessons_done
-        WHERE NOT has_live OR passed_at IS NOT NULL OR from_xapi
-      ),
-      best_pass AS (
-        SELECT t.user_id, t.assessment_id, MAX(t.percentage) AS best_pct
-        FROM user_assessment_attempts t
-        WHERE t.is_passed = 1 AND ${orgScope('t', scope)} ${forUser('t')}
-        GROUP BY t.user_id, t.assessment_id
-      )
-      SELECT user_id, 'course_completed' AS rule,
-             ${POINTS_COURSE_COMPLETED}::int AS points,
-             done_at AS earned_at, course_name AS detail
-      FROM course_done
-
-      UNION ALL
-      SELECT user_id, 'finished_early', ${POINTS_FINISHED_EARLY}::int,
-             done_at, course_name
-      FROM course_done
-      WHERE done_at::date <= (assigned_at::date + ${DUE_DAYS}::int)
-        AND NOT from_xapi
-
-      UNION ALL
-      SELECT b.user_id,
-             CASE WHEN b.best_pct >= ${PERFECT_SCORE} THEN 'perfect_score'
-                  WHEN b.best_pct >= ${TOP_SCORE_THRESHOLD} THEN 'top_score'
-                  ELSE 'assessment_passed' END,
-             CASE WHEN b.best_pct >= ${PERFECT_SCORE} THEN ${POINTS_PERFECT_SCORE}::int
-                  WHEN b.best_pct >= ${TOP_SCORE_THRESHOLD} THEN ${POINTS_TOP_SCORE}::int
-                  ELSE ${POINTS_ASSESSMENT_PASSED}::int END,
-             (SELECT MIN(t.submitted_at) FROM user_assessment_attempts t
-               WHERE t.user_id = b.user_id AND t.assessment_id = b.assessment_id
-                 AND t.is_passed = 1 AND t.percentage = b.best_pct
-                 AND ${orgScope('t', scope)}),
-             a.title
-      FROM best_pass b
-      JOIN assessments a ON a.id = b.assessment_id
-
-      UNION ALL
-      SELECT f.user_id, 'feedback_submitted', ${POINTS_FEEDBACK_SUBMITTED}::int,
-             f.created_at, c.name
-      FROM course_feedback f
-      JOIN courses c ON c.id = f.course_id
-      WHERE ${orgScope('f', scope)} ${forUser('f')}
-
-      UNION ALL
-      SELECT sf.user_id, 'feedback_submitted', ${POINTS_FEEDBACK_SUBMITTED}::int,
-             sf.created_at, s.title
-      FROM session_feedback sf
-      JOIN sessions s ON s.id = sf.session_id
-      WHERE ${orgScope('sf', scope)} ${forUser('sf')}
-
-      UNION ALL
-      SELECT sa.user_id, 'session_attended', ${POINTS_SESSION_ATTENDED}::int,
-             s.date::timestamptz, s.title
-      FROM session_attendance sa
-      JOIN sessions s ON s.id = sa.session_id AND s.status = 'completed'
-      WHERE sa.status IN ${ATTENDED} AND ${orgScope('sa', scope)} ${forUser('sa')}
-
-      UNION ALL
-      SELECT je.user_id, 'journey_completed', j.points_bonus,
-             je.completed_at, j.title
-      FROM journey_enrollments je
-      JOIN journeys j ON j.id = je.journey_id
-      WHERE je.completed_at IS NOT NULL AND j.points_bonus > 0
-        AND ${orgScope('je', scope)} ${forUser('je')}
-    )`;
+    return pointEventsSql(scope, userId);
   }
 
   /**
@@ -282,7 +153,7 @@ export class LeaderboardRepository {
                         THEN ev.points ELSE 0 END) AS month_points,
                -- When they last earned points: the podium breaks a points tie
                -- in favour of whoever got there FIRST (earlier wins).
-               MAX(ev.earned_at) AS last_earned_at
+               MAX(CASE WHEN ev.points <> 0 THEN ev.earned_at END) AS last_earned_at
         FROM ${this.pointEvents(scope)} ev
         GROUP BY ev.user_id
       ) p ON p.user_id = u.id
@@ -295,8 +166,65 @@ export class LeaderboardRepository {
     return this.db.all<PointEventRow>(sql`
       SELECT ev.user_id, ev.rule, ev.points, ev.earned_at, ev.detail
       FROM ${this.pointEvents(scope, userId)} ev
+      WHERE ev.points <> 0
       ORDER BY ev.earned_at DESC NULLS LAST
       LIMIT ${limit}
     `);
+  }
+
+  /**
+   * The latest rule version and the lock, in one round trip. Both are primary
+   * or leftmost-index lookups on the organization, so this is cheap enough to
+   * run beside every standings read.
+   */
+  async scoringState(scope: OrgScope): Promise<ScoringStateRow> {
+    const rows = await this.db.all<ScoringStateRow>(sql`
+      SELECT s.version, s.rule_values, s.rule_enabled, s.gamification_enabled,
+             s.effective_from, s.saved_by,
+             su.first_name AS saved_by_first, su.last_name AS saved_by_last,
+             (l.organization_id IS NOT NULL) AS locked,
+             l.locked_by, lu.first_name AS locked_by_first,
+             lu.last_name AS locked_by_last, l.locked_at
+      FROM (SELECT ${scope.organizationId}::int AS organization_id) o
+      LEFT JOIN LATERAL (
+        SELECT version, rule_values, rule_enabled, gamification_enabled,
+               effective_from, saved_by
+        FROM scoring_rule_sets
+        WHERE organization_id = o.organization_id
+        ORDER BY version DESC
+        LIMIT 1
+      ) s ON true
+      LEFT JOIN users su ON su.id = s.saved_by
+      LEFT JOIN scoring_locks l ON l.organization_id = o.organization_id
+      LEFT JOIN users lu ON lu.id = l.locked_by
+    `);
+    return rows[0];
+  }
+
+  /**
+   * What this learner's own events actually paid for courses and sessions,
+   * grouped, for the course cards' "earned" figure. One query per request,
+   * priced when each event happened (forward-only).
+   */
+  async earnedByCourse(
+    scope: OrgScope,
+    userId: number,
+  ): Promise<Array<{ course_id: number | null; session_id: number | null; points: number }>> {
+    return this.db.all(sql`
+      SELECT ev.course_id, ev.session_id, SUM(ev.points)::int AS points
+      FROM ${this.pointEvents(scope, userId)} ev
+      WHERE ev.rule IN ('course_completed', 'finished_early', 'assessment_passed',
+                        'top_score', 'perfect_score', 'session_attended')
+      GROUP BY ev.course_id, ev.session_id
+    `);
+  }
+
+  /** One learner's all-time total (a SUM over the same events the board sums). */
+  async userTotal(scope: OrgScope, userId: number): Promise<number> {
+    const rows = await this.db.all<{ total: number }>(sql`
+      SELECT COALESCE(SUM(ev.points), 0)::int AS total
+      FROM ${this.pointEvents(scope, userId)} ev
+    `);
+    return Number(rows[0]?.total ?? 0);
   }
 }

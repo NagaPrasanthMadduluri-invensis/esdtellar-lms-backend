@@ -1,5 +1,7 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { assertLessonUnlocked, completedOn, LearnerService } from './learner.service';
+import { resolveRules } from '@/modules/leaderboard/points';
+import { BADGE_CATALOGUE } from '@/common/badges';
 
 const row = (id: number, module_id: number, done = false) => ({ id, module_id, progress_status: done ? 'completed' : 'not_started' });
 
@@ -106,5 +108,100 @@ describe('completedOn (completed card date)', () => {
     expect(completedOn('2026-11-20 10:00:00+00', null)).toBe('2026-11-20 10:00:00+00');
     expect(completedOn(null, '2026-11-24 09:00:00+00')).toBe('2026-11-24 09:00:00+00');
     expect(completedOn(null, undefined)).toBeNull();
+  });
+});
+
+describe('LearnerService.leaderboard scoring (0095)', () => {
+  const scoringOf = (over: object = {}) => ({
+    paused: false,
+    locked: false,
+    lockedAt: null,
+    version: 1,
+    values: resolveRules({
+      ruleValues: { course_completed: 120 },
+      ruleEnabled: { top_score: false },
+      gamificationEnabled: true,
+    }),
+    ...over,
+  });
+
+  const entry = {
+    id: 1, name: 'Asha Rao', publicName: 'Asha R.', hidden: false, firstName: 'Asha', lastName: 'Rao',
+    dept: 'QA', avatarUrl: null, lastEarnedAt: null, points: 500, monthPoints: 80, badges: 2,
+    passed: 1, attempts: 1, avgScore: 80, coursesMonth: 1, attemptsPerPass: 1, completionPct: 50,
+    rank: 1, monthRank: 1,
+  };
+
+  function build(scoring: object) {
+    const standings = {
+      entries: [entry], ranked: [entry], byMonth: [entry],
+      recognition: { learnerOfMonth: { id: 1, name: 'Asha Rao', publicName: 'Asha R.', points: 80, badges: 2 }, quickLearner: null, assessmentTopper: null },
+      settings: { enabled: true, nameDisplay: 'initial' },
+      scoring, hiddenCount: 0,
+    };
+    const lb = { standings: jest.fn().mockResolvedValue(standings) };
+    return new LearnerService({} as never, {} as never, {} as never, lb as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+  }
+
+  it('lists only enabled rules with the live points', async () => {
+    const res = await build(scoringOf()).leaderboard({} as never, 1);
+    const keys = res.pointRules.map((r) => r.key);
+    expect(keys).not.toContain('top_score');
+    expect(res.pointRules.find((r) => r.key === 'course_completed')?.points).toBe(120);
+    expect(res.pointRules.find((r) => r.key === 'journey_completed')?.points).toBeNull();
+    expect(res.pointNotes).toContain('Points already earned keep the value they were earned at.');
+  });
+
+  it('zeroes every points figure and sets the flag while paused', async () => {
+    const res = await build(scoringOf({ paused: true })).leaderboard({} as never, 1);
+    expect(res.scoring.paused).toBe(true);
+    expect(res.me?.allTimePoints).toBe(0);
+    expect(res.me?.monthPoints).toBe(0);
+    expect(res.allLearners[0].allTimePoints).toBe(0);
+    expect(res.podium[0]?.allTimePoints).toBe(0);
+    expect(res.privacy.you?.allTimePoints).toBe(0);
+    expect((res.recognition.learnerOfMonth as { points: number } | null)?.points).toBe(0);
+  });
+
+  it('carries the lock and when it happened', async () => {
+    const res = await build(scoringOf({ locked: true, lockedAt: '2026-12-07T10:00:00Z' })).leaderboard({} as never, 1);
+    expect(res.scoring).toEqual({ paused: false, locked: true, lockedAt: '2026-12-07T10:00:00Z' });
+    expect(res.me?.allTimePoints).toBe(500);
+  });
+});
+
+describe('LearnerService.achievements next badge while points are paused', () => {
+  function build(paused: boolean, earnedIds: string[]) {
+    const entry = { id: 1, points: 500 };
+    const lb = {
+      standings: jest.fn().mockResolvedValue({
+        entries: [entry], ranked: [entry], byMonth: [entry],
+        settings: { enabled: true, nameDisplay: 'initial' },
+        scoring: { paused },
+      }),
+      history: jest.fn().mockResolvedValue([]),
+    };
+    const badges = {
+      syncFor: jest.fn().mockResolvedValue({ stats: { points: 500, streak: 0, journeysCompleted: 0 } }),
+      earnedKeys: jest.fn().mockResolvedValue(new Set(earnedIds)),
+    };
+    return new LearnerService({} as never, {} as never, {} as never, lb as never, badges as never, {} as never, {} as never, {} as never, {} as never);
+  }
+  // Earn every badge that is not measured in points, so the next one is.
+  const nonPoints = BADGE_CATALOGUE.filter((d) => d.metric !== 'points' && d.metric !== 'journeysCompleted').map((d) => d.id);
+  const firstPoints = BADGE_CATALOGUE.find((d) => d.metric === 'points')!;
+
+  it('withholds the hint of a points badge', async () => {
+    const res = await build(true, nonPoints).achievements({} as never, 1);
+    expect(res.nextBadge?.id).toBe(firstPoints.id);
+    expect(res.nextBadge?.hint).toBeNull();
+    expect(res.nextBadge?.hint_params).toBeNull();
+  });
+
+  it('keeps the hint when points are live', async () => {
+    const res = await build(false, nonPoints).achievements({} as never, 1);
+    expect(res.nextBadge?.id).toBe(firstPoints.id);
+    expect(typeof res.nextBadge?.hint).toBe('string');
+    expect(res.nextBadge?.hint_params?.metric).toBe('points');
   });
 });

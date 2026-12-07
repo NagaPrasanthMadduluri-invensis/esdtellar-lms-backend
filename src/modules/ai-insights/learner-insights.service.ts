@@ -316,8 +316,8 @@ export class LearnerInsightsService {
         overdue: overdue.length,
         failedAssessments: coursesData.overview.failed,
         certificatesEarned: courses.filter((c) => c.certificateId !== null).length,
-        points: entry ? entry.points : null,
-        monthPoints: entry ? entry.monthPoints : null,
+        points: entry && !standings.scoring.paused ? entry.points : null,
+        monthPoints: entry && !standings.scoring.paused ? entry.monthPoints : null,
         completionPct: coursesData.summary.completionRate, // shared summary (audit AI1), not the leaderboard figure
         rankLabel,
       },
@@ -346,7 +346,7 @@ export class LearnerInsightsService {
       })),
       competencies: { gained, gaps },
       nearestBadge: next
-        ? { label: next.label, description: next.description, hint: next.hint ?? null }
+        ? { label: next.label, description: next.description, hint: standings.scoring.paused ? null : (next.hint ?? null) }
         : null,
     };
   }
@@ -526,8 +526,8 @@ export class LearnerInsightsService {
         recent: recentBadges,
       },
       points: {
-        points: entry ? entry.points : null,
-        monthPoints: entry ? entry.monthPoints : null,
+        points: entry && !standings.scoring.paused ? entry.points : null,
+        monthPoints: entry && !standings.scoring.paused ? entry.monthPoints : null,
         completionPct: coursesData.summary.completionRate, // shared summary (audit AI1)
         rankLabel,
       },

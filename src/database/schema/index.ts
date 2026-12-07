@@ -74,3 +74,6 @@ export * from './engagement.schema';
 
 /** xAPI receive: connections, statements, external completions (0090). */
 export * from './xapi.schema';
+
+/** Editable scoring rules, lock and manual point adjustments (0095). */
+export * from './scoring.schema';

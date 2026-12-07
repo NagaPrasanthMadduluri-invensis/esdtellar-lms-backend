@@ -159,6 +159,8 @@ export const communityReplies = pgTable(
   (table) => [
     index('idx_community_replies_post').on(table.postId, table.createdAt),
     index('idx_community_replies_org').on(table.organizationId),
+    // Points: the daily cap on paying replies reads a user's replies (0095).
+    index('idx_community_replies_user').on(table.userId),
     index('idx_community_replies_parent')
       .on(table.parentReplyId)
       .where(sql`${table.parentReplyId} IS NOT NULL`),
@@ -200,6 +202,10 @@ export const communityReactions = pgTable(
       .on(table.replyId, table.userId)
       .where(sql`${table.replyId} IS NOT NULL`),
     index('idx_community_reactions_org').on(table.organizationId),
+    // Points: a 'helpful' reaction on a post pays its author (0095).
+    index('idx_community_reactions_post_kind')
+      .on(table.postId, table.kind)
+      .where(sql`${table.postId} IS NOT NULL`),
   ],
 );
 

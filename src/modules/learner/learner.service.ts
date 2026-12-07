@@ -22,6 +22,7 @@ import {
   courseReward,
   POINTS_NOTES,
   POINT_RULES,
+  type ScoringValues,
   type CourseReward,
 } from '@/modules/leaderboard/points';
 import {
@@ -327,6 +328,13 @@ const toDisplayTier = (tier: BadgeDescriptor['tier']): string | null =>
   tier ? tier.toUpperCase() : null;
 
 /** The advertised reward on a course card: points, plus what they unlock. */
+/** What the card mappers need, fetched once per request (never per course). */
+interface RewardContext {
+  values: ScoringValues;
+  byCourse: Map<number, number>;
+  bySession: Map<number, number>;
+}
+
 interface CourseRewardView extends CourseReward {
   /**
    * The next course-count badge still unearned, with how many completions are
@@ -377,8 +385,17 @@ export class LearnerService {
    * for the points), because a card that
    * over-promises is worse than a card that says nothing.
    */
+  private async rewardContext(scope: OrgScope, userId: number): Promise<RewardContext> {
+    const [current, earned] = await Promise.all([
+      this.leaderboard_.currentScoring(scope),
+      this.leaderboard_.earnedByCourse(scope, userId),
+    ]);
+    return { values: current.values, ...earned };
+  }
+
   private rewardMapper(
     rows: Awaited<ReturnType<LearnerRepository['assignedCourses']>>,
+    ctx: RewardContext,
   ): (row: (typeof rows)[number]) => CourseRewardView {
     const isComplete = (row: (typeof rows)[number]) =>
       Number(row.total_lessons) > 0 &&
@@ -416,6 +433,14 @@ export class LearnerService {
         row.last_activity !== null &&
         row.last_activity.slice(0, 10) <= due;
 
+      // What the learner's own events paid (forward-only), not a re-pricing at
+      // today's values. Zero while points are paused, like every other total.
+      const earnedActual = !ctx.values.gamificationEnabled
+        ? 0
+        : isSession
+          ? (ctx.bySession.get(Number(row.session_id)) ?? 0)
+          : (ctx.byCourse.get(Number(row.course_id)) ?? 0);
+
       const reward = courseReward({
         isSession,
         isExternal,
@@ -424,7 +449,8 @@ export class LearnerService {
         bestPassedScores: (row.best_passed_scores ?? []).map(Number),
         earnedEarly,
         earlyWinnable: !complete && !isSession && !isExternal && due >= now,
-      });
+        earnedActual,
+      }, ctx.values);
 
       return {
         ...reward,
@@ -455,9 +481,10 @@ export class LearnerService {
   ───────────────────────────────────────────── */
 
   async courses(scope: OrgScope, userId: number) {
-    const [allRows, contentRows] = await Promise.all([
+    const [allRows, contentRows, rewardCtx] = await Promise.all([
       this.repository.assignedCourses(scope, userId),
       this.repository.courseContentTypes(scope, userId),
+      this.rewardContext(scope, userId),
     ]);
 
     /*
@@ -490,7 +517,7 @@ export class LearnerService {
       ]),
     );
 
-    const rewardOf = this.rewardMapper(rows);
+    const rewardOf = this.rewardMapper(rows, rewardCtx);
 
     const courses = rows.map((row) => {
       const total = Number(row.total_lessons);
@@ -651,7 +678,7 @@ export class LearnerService {
   ───────────────────────────────────────────── */
 
   async dashboard(scope: OrgScope, userId: number) {
-    const [rows, standings, lessonMinutes, scormBuckets, attempts, peers, activityDays, certList] =
+    const [rows, standings, lessonMinutes, scormBuckets, attempts, peers, activityDays, certList, rewardCtx] =
       await Promise.all([
         this.repository.assignedCourses(scope, userId),
         this.leaderboard_.standings(scope),
@@ -661,9 +688,10 @@ export class LearnerService {
         this.repository.coEnrolledPeers(scope, userId, 6),
         this.repository.activityDates(scope, userId, 60),
         this.certificates.listForLearner(scope, userId),
+        this.rewardContext(scope, userId),
       ]);
 
-    const rewardOf = this.rewardMapper(rows);
+    const rewardOf = this.rewardMapper(rows, rewardCtx);
 
     const enrolled = rows.map((row) => {
       const total = Number(row.total_lessons);
@@ -710,7 +738,10 @@ export class LearnerService {
     // Points and rank come from the shared leaderboard calculation, so the
     // figure on the dashboard is the same one the leaderboard shows.
     const myStanding = standings.entries.find((e) => e.id === userId) ?? null;
-    const points = myStanding?.points ?? 0;
+    // Paused gamification shows 0 to the learner; badges still read the real
+    // standings (they are not points).
+    const pointsPaused = standings.scoring.paused;
+    const points = pointsPaused ? 0 : (myStanding?.points ?? 0);
     // A PUBLIC rank exists only while the organization's board is on and the
     // learner takes part in it (0064). Otherwise null, never a made-up number.
     const rank = publicRank(standings, myStanding);
@@ -728,7 +759,7 @@ export class LearnerService {
           podium: standings.ranked.slice(0, 3).map((e) => ({
             id: e.id,
             name: e.publicName,
-            points: e.points,
+            points: pointsPaused ? 0 : e.points,
             rank: e.rank,
             is_you: e.id === userId,
             avatar_url: e.avatarUrl,
@@ -783,7 +814,7 @@ export class LearnerService {
         : null,
     };
 
-    const pointsThisMonth = myStanding?.monthPoints ?? 0;
+    const pointsThisMonth = pointsPaused ? 0 : (myStanding?.monthPoints ?? 0);
 
     const minutes = lessonMinutes.find((row) => Number(row.user_id) === userId);
     const scorm = scormBuckets.get(userId);
@@ -889,7 +920,7 @@ export class LearnerService {
     // Milestones from the figures already on this page (2026-12-03): the
     // first visit records the silent baseline, later ones announce new rungs
     // before Home asks for its celebrations.
-    await this.badges.evaluateMilestones(scope, userId, { points, streak, rank });
+    await this.badges.evaluateMilestones(scope, userId, { points, streak, rank, pointsPaused });
 
     return {
       enrolled_courses: enrolled,
@@ -915,6 +946,7 @@ export class LearnerService {
         completed_assessments: myStanding?.badges ?? 0,
       },
       points,
+      points_paused: pointsPaused,
       rank,
       // Out of the people actually ranked (0064), the same as Achievements.
       rank_of: standings.ranked.length,
@@ -980,7 +1012,7 @@ export class LearnerService {
     const course = await this.repository.findActiveCourse(courseId);
     if (!course) throw new NotFoundException('Course not found');
 
-    const [modules, lessons, assessments, latestAttempts, assignedRows, pathLock] =
+    const [modules, lessons, assessments, latestAttempts, assignedRows, pathLock, rewardCtx] =
       await Promise.all([
         this.repository.activeModules(courseId),
         this.repository.lessonsWithStatus(courseId, userId),
@@ -995,6 +1027,7 @@ export class LearnerService {
         // A learning-path step whose earlier courses are unfinished: the
         // page says so instead of offering a Start that 403s (2026-12-03).
         this.journeys.courseBlocker(scope, userId, courseId),
+        this.rewardContext(scope, userId),
       ]);
 
     const byModule = new Map<number, typeof lessons>();
@@ -1104,7 +1137,7 @@ export class LearnerService {
       skills,
       // Null only if the assignment vanished between the two reads, which the
       // 404 above has already ruled out for any realistic request.
-      reward: thisRow ? this.rewardMapper(assignedRows)(thisRow) : null,
+      reward: thisRow ? this.rewardMapper(assignedRows, rewardCtx)(thisRow) : null,
     };
   }
 
@@ -1814,13 +1847,14 @@ export class LearnerService {
     ]);
 
     const myStanding = standings.entries.find((e) => e.id === userId) ?? null;
-    const points = myStanding?.points ?? 0;
+    const realPoints = myStanding?.points ?? 0;
+    const pointsPaused = standings.scoring.paused;
     // Null when the board is off or the learner opted out (0064).
     const rank = publicRank(standings, myStanding);
 
     // Persisted on award, never recomputed (spec §4.5) — `points` is passed in
     // so this does not re-run the leaderboard's own bulk query a second time.
-    const { stats } = await this.badges.syncFor(scope, userId, points);
+    const { stats } = await this.badges.syncFor(scope, userId, realPoints);
     const earned = await this.badges.earnedKeys(scope, userId);
 
     // The nine badges this page has always shown — the three journey
@@ -1838,6 +1872,7 @@ export class LearnerService {
       }),
     );
     const next = badges.find((b) => !b.earned) ?? null;
+    const hidePointsHint = pointsPaused && next !== null && BADGES[next.id].metric === 'points';
 
     // The ledger the board is summed from (`LeaderboardService.history`), so
     // every row here is a payment the board actually made, at its real value.
@@ -1851,7 +1886,9 @@ export class LearnerService {
 
     return {
       summary: {
-        points,
+        // Zero while paused, but badges above were synced on the REAL total.
+        points: pointsPaused ? 0 : realPoints,
+        pointsPaused,
         rank,
         // Out of the people actually ranked, so "#4 of 20" counts only
         // participants (0064).
@@ -1865,14 +1902,18 @@ export class LearnerService {
       nextBadge: next
         ? {
             ...next,
-            hint: badgeHint(BADGES[next.id], stats[BADGES[next.id].metric]),
+            // A points badge's hint would reveal the real total, so it is
+            // withheld while points are paused.
+            hint: hidePointsHint ? null : badgeHint(BADGES[next.id], stats[BADGES[next.id].metric]),
             // The hint's ingredients, so a client can say it in the learner's
             // language (specs/i18n.md); `hint` stays the English sentence.
-            hint_params: {
-              metric: BADGES[next.id].metric,
-              threshold: BADGES[next.id].threshold,
-              remaining: Math.max(BADGES[next.id].threshold - stats[BADGES[next.id].metric], 0),
-            },
+            hint_params: hidePointsHint
+              ? null
+              : {
+                  metric: BADGES[next.id].metric,
+                  threshold: BADGES[next.id].threshold,
+                  remaining: Math.max(BADGES[next.id].threshold - stats[BADGES[next.id].metric], 0),
+                },
           }
         : null,
       pointsHistory,
@@ -1884,7 +1925,7 @@ export class LearnerService {
   ───────────────────────────────────────────── */
 
   async leaderboard(scope: OrgScope, userId: number) {
-    const { entries, ranked, byMonth, recognition, settings, hiddenCount } =
+    const { entries, ranked, byMonth, recognition, settings, scoring, hiddenCount } =
       await this.leaderboard_.standings(scope);
 
     // The organization's switch (0064), refused the way the community refuses
@@ -1892,6 +1933,11 @@ export class LearnerService {
     if (!settings.enabled) {
       throw new ForbiddenException('The leaderboard is turned off for your organization');
     }
+
+    // Points paused (gamification off): every points figure a learner sees is
+    // 0, and the page says so. Ranks and badges are untouched.
+    const paused = scoring.paused;
+    const shown = (n: number) => (paused ? 0 : n);
 
     const decorate = (e: (typeof ranked)[number]) => ({
       id: e.id,
@@ -1906,8 +1952,8 @@ export class LearnerService {
       color: avatarColor(e.name),
       allTimeRank: e.rank,
       monthRank: e.monthRank,
-      allTimePoints: e.points,
-      monthPoints: e.monthPoints,
+      allTimePoints: shown(e.points),
+      monthPoints: shown(e.monthPoints),
       badges: e.badges,
       // The rank basis below the podium (§10.5), so the board can show it.
       completionPct: e.completionPct,
@@ -1930,7 +1976,9 @@ export class LearnerService {
     const withYou = (card: { id: number; name: string; publicName: string } | null) => {
       if (!card) return null;
       const { publicName, ...rest } = card;
-      return { ...rest, name: publicName, isYou: card.id === userId };
+      const card_ = { ...rest, name: publicName, isYou: card.id === userId };
+      // Learner of the Month carries a points figure; paused shows 0.
+      return 'points' in card_ ? { ...card_, points: shown((card_ as { points: number }).points) } : card_;
     };
     const mine = entries.find((e) => e.id === userId) ?? null;
 
@@ -1938,8 +1986,18 @@ export class LearnerService {
       /* The rules, from the same constants the board pays out with
          (`modules/leaderboard/points.ts`). Sent rather than mirrored in the
          browser so the explanation cannot drift from the arithmetic. */
-      pointRules: POINT_RULES,
+      pointRules: POINT_RULES.filter((r) => scoring.values.enabled[r.key] !== false).map(
+        (r) => ({
+          key: r.key,
+          activity: r.activity,
+          earnedBy: r.earnedBy,
+          points: r.pointsEditable ? (scoring.values.points[r.key] ?? r.defaultPoints) : null,
+          ...(r.pointsLabel ? { pointsLabel: r.pointsLabel } : {}),
+          ...(r.note ? { note: r.note } : {}),
+        }),
+      ),
       pointNotes: POINTS_NOTES,
+      scoring: { paused, locked: scoring.locked, lockedAt: scoring.lockedAt },
       me: allLearners.find((l) => l.isYou) ?? null,
       /*
        * Privacy (0064). `you` is the learner's OWN standing, given whether or
@@ -1953,8 +2011,8 @@ export class LearnerService {
         you: mine
           ? {
               hidden: mine.hidden,
-              allTimePoints: mine.points,
-              monthPoints: mine.monthPoints,
+              allTimePoints: shown(mine.points),
+              monthPoints: shown(mine.monthPoints),
             }
           : null,
       },

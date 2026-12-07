@@ -37,7 +37,7 @@ export interface BadgeListEntry {
 
 export interface BadgeListResult {
   badges: BadgeListEntry[];
-  next: (BadgeListEntry & { hint: string }) | null;
+  next: (BadgeListEntry & { hint: string | null }) | null;
 }
 
 @Injectable()
@@ -155,6 +155,10 @@ export class BadgesService {
      * noise. The rank is the `subjectId`, so re-entering 2nd after a week is
      * news again but staying there is not.
      */
+    // Set by the standings read below. Points are paused (gamification off)
+    // when true: no points figure in a bell and no points milestone. Badges
+    // are not points and stay untouched.
+    let pointsPaused = false;
     void (async () => {
       try {
         const standings = await this.leaderboard.standings(scope);
@@ -164,6 +168,7 @@ export class BadgesService {
         // An opted-out learner has no public rank (0), and an organization
         // with the leaderboard off gets no rank news at all (0064).
         if (!standings.settings.enabled) return;
+        pointsPaused = standings.scoring.paused;
         const rank = standings.ranked.find((e) => e.id === userId)?.rank ?? 0;
         // A new personal-best tier (top 10, top 3, #1) celebrates once ever
         // (2026-12-03). Separate from the weekly top-3 news below.
@@ -174,7 +179,9 @@ export class BadgesService {
           organizationId: scope.organizationId,
           type: 'leaderboard_rank',
           title: `You are #${rank} on the leaderboard`,
-          body: `${stats.points} points. See where everyone stands.`,
+          body: pointsPaused
+            ? 'See where everyone stands.'
+            : `${stats.points} points. See where everyone stands.`,
           link: '/leaderboard',
           subjectType: 'leaderboard',
           subjectId: rank,
@@ -191,7 +198,12 @@ export class BadgesService {
     // either ladder is announced once ever, and celebrated on Home.
     void (async () => {
       try {
-        await this.announceMilestones(scope, userId, 'points', milestonesReached('points', stats.points));
+        // Read the pause itself: the rank block above runs concurrently and
+        // returns early when the board is off, so it cannot be relied on.
+        const paused = (await this.leaderboard.currentScoring(scope)).values.gamificationEnabled === false;
+        if (!paused) {
+          await this.announceMilestones(scope, userId, 'points', milestonesReached('points', stats.points));
+        }
         const days = await this.repository.activityDays(scope, userId, 120);
         await this.announceMilestones(scope, userId, 'streak', milestonesReached('streak', streakFromDays(days)));
       } catch (error) {
@@ -211,11 +223,11 @@ export class BadgesService {
   async evaluateMilestones(
     scope: OrgScope,
     userId: number,
-    figures: { points?: number | null; streak?: number | null; rank?: number | null },
+    figures: { points?: number | null; streak?: number | null; rank?: number | null; pointsPaused?: boolean },
   ): Promise<void> {
     try {
       await Promise.all([
-        figures.points != null ? this.announceMilestones(scope, userId, 'points', milestonesReached('points', figures.points)) : null,
+        figures.points != null && !figures.pointsPaused ? this.announceMilestones(scope, userId, 'points', milestonesReached('points', figures.points)) : null,
         figures.streak != null ? this.announceMilestones(scope, userId, 'streak', milestonesReached('streak', figures.streak)) : null,
         figures.rank != null ? this.announceMilestones(scope, userId, 'rank', milestonesReached('rank', figures.rank)) : null,
       ]);
@@ -305,6 +317,10 @@ export class BadgesService {
     const nextDef: BadgeDescriptor | undefined = BADGE_CATALOGUE.find(
       (def) => !earnedByKey.has(def.id),
     );
+    // A points badge's hint would reveal the real total while points are paused.
+    const hidePointsHint =
+      nextDef?.metric === 'points' &&
+      (await this.leaderboard.currentScoring(scope)).values.gamificationEnabled === false;
     const next = nextDef
       ? {
           id: nextDef.id,
@@ -314,7 +330,7 @@ export class BadgesService {
           icon: nextDef.icon,
           earned: false,
           earnedAt: null,
-          hint: badgeHint(BADGES[nextDef.id], stats[nextDef.metric]),
+          hint: hidePointsHint ? null : badgeHint(BADGES[nextDef.id], stats[nextDef.metric]),
         }
       : null;
 

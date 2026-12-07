@@ -6178,3 +6178,38 @@ their completions count EXACTLY like SCORM.
   statement query (GET statements) APIs, and an upload test with real bytes (the e2e stack has
   no R2: rows are written directly, like scorm.e2e-spec).
 
+### 10.77 Editable Scoring rules, forward-only pricing, Manual adjustments (0095, 2026-12-07)
+
+Owner decisions (run `2026-12-07-scoring-rules`): per-Organization editable point values, on/off per
+rule, a Gamification switch, lock, three community rules, and Admin-given points. Points already
+earned never change.
+
+- **Forward-only by versions, still computed on read.** Points stay a SUM over one priced-events
+  query (`point-events.sql.ts`, shared by the standings, the history and the guarded adjustment
+  insert). Each Save or Reset that changes something writes a whole new row in `scoring_rule_sets`
+  with `effective_from`; an event is priced by the version whose range `[effective_from, next)`
+  contains its `earned_at` (a range join over a handful of rows per org, `LEAD()` for the end).
+  A stored ledger of paid points was rejected: it would need backfilling every historic event and a
+  writer in every module that creates one.
+- **Launch version and legacy values.** 0095 gives every Organization that exists when it first
+  runs a `source = 'launch'` version (guarded to run once). An event before that launch row pays the
+  legacy values (old defaults, the three community rules 0), so community activity from before the
+  feature keeps paying nothing. An Organization with no launch row (created later) prices uncovered
+  events at the full defaults, so its first Save never reprices earlier events. The legacy test keys on
+  the launch row, never on "the org has any version" (that was the review's blocking defect).
+- **Defaults live in code** (`points.ts` `POINT_RULES`, `DEFAULT_SCORING`, `LEGACY_DEFAULT_POINTS`);
+  a stored version is merged over them, so a rule added later still has a value.
+- **Locked is 409**, not 423 (§8.2 has no 423). The lock is a row in `scoring_locks`; adjustments are
+  allowed while locked (the lock covers the rules only).
+- **Manual adjustments are events, never repriced.** `point_adjustments` rows join the priced events
+  as `manual_adjustment` at their own delta. The floor check and insert run in one transaction under
+  `pg_advisory_xact_lock(7402, hashtext(org:user))` (7401 is sessions). One undo per adjustment is a
+  partial unique index on `reverses_id`.
+- **Paused is a presentation rule for learners.** `standings()` keeps real sums (badges and the admin
+  board read them); every learner-facing reader (leaderboard, achievements, dashboard, course cards,
+  AI coach and lenses context, rank bell body, points milestones) checks `scoring.paused`.
+- **Zero-priced events are hidden** from the history and excluded from the `last_earned_at` tie-break.
+- **Grant is one-shot.** The `manage_scoring` grant to system Admin roles runs only while no role holds
+  it, so a re-boot never re-grants a permission an Organization removed or bumps `perm_version` again.
+- **Retention:** `purgeOrganization` deletes the three tables; `anonymizeUser` sets adjustment reasons
+  to "Removed" (rows and deltas kept so totals stay consistent).
