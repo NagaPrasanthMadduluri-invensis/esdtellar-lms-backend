@@ -70,6 +70,24 @@ describe('leaderboardName', () => {
   });
 });
 
+describe('LeaderboardService.standings tie order', () => {
+  // A full tie (0 points, same completion, no badges) used to keep the SQL
+  // order, which has no unique ORDER BY, so a rank could flip between two
+  // reads and an AI report written a minute earlier looked out of date.
+  function tied(id: number): LeaderboardRow {
+    return { ...row(id, `P${id}`, 'Tie', 0), last_earned_at: null } as LeaderboardRow;
+  }
+  const leaders = [row(1, 'Asha', 'Rao', 500), row(2, 'Ben', 'Mills', 400), row(3, 'Chen', 'Li', 300)];
+
+  it('ranks fully tied learners by id, whatever order the database returns', async () => {
+    const one = await service([...leaders, tied(9), tied(5), tied(7)]).standings(scope);
+    const two = await service([tied(7), ...leaders, tied(5), tied(9)]).standings(scope);
+    expect(one.ranked.map((e) => e.id)).toEqual([1, 2, 3, 5, 7, 9]);
+    expect(two.ranked.map((e) => e.id)).toEqual(one.ranked.map((e) => e.id));
+    expect(one.byMonth.map((e) => e.id).slice(3)).toEqual([5, 7, 9]);
+  });
+});
+
 describe('LeaderboardService.standings privacy', () => {
   const rows = [
     row(1, 'Asha', 'Rao', 500),

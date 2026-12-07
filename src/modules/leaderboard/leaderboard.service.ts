@@ -234,9 +234,13 @@ export class LeaderboardService {
      * Ranking them and then hiding the row would leave a gap in the numbering
      * that points straight at them.
      */
+    // Last resort for a full tie (same points, completion, badges): the user id,
+    // so a rank never flips between two reads of the same data (the input
+    // order comes from SQL without a unique ORDER BY).
+    const byId = (a: LeaderboardEntry, b: LeaderboardEntry) => a.id - b.id;
     const participants = entries.filter((e) => !e.hidden);
     const byPoints = [...participants].sort(
-      (a, b) => b.points - a.points || earnedFirst(a, b) || b.badges - a.badges,
+      (a, b) => b.points - a.points || earnedFirst(a, b) || b.badges - a.badges || byId(a, b),
     );
     const topThree = byPoints.slice(0, 3);
     const rest = byPoints
@@ -246,13 +250,14 @@ export class LeaderboardService {
           b.completionPct - a.completionPct ||
           b.points - a.points ||
           earnedFirst(a, b) ||
-          b.badges - a.badges,
+          b.badges - a.badges ||
+          byId(a, b),
       );
     const ranked = [...topThree, ...rest];
     ranked.forEach((entry, index) => { entry.rank = index + 1; });
 
     const byMonth = [...participants].sort(
-      (a, b) => b.monthPoints - a.monthPoints || b.badges - a.badges,
+      (a, b) => b.monthPoints - a.monthPoints || b.badges - a.badges || byId(a, b),
     );
     byMonth.forEach((entry, index) => { entry.monthRank = index + 1; });
 
