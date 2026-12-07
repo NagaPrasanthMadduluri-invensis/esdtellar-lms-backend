@@ -10,7 +10,7 @@ import { today } from '@/modules/learning-hours/periods';
 
 export { thisMonth, lastMonth, today, weeks } from '@/modules/learning-hours/periods';
 
-export const MONTHLY_GOAL_HOURS = 10;
+// MONTHLY_GOAL_HOURS moved: the monthly goal is the organisation yearly goal / 12 (common/hours-goal.ts, 0099).
 export const DUE_DAYS = 44;
 
 

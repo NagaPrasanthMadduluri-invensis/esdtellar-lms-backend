@@ -1,5 +1,7 @@
 import { Transform } from 'class-transformer';
-import { IsBoolean, IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
+
+import { YEARLY_HOURS_GOAL_MAX, YEARLY_HOURS_GOAL_MIN } from '@/common/hours-goal';
 
 import {
   LEADERBOARD_NAME_DISPLAYS,
@@ -154,6 +156,18 @@ export class UpdateOrgSettingsDto {
   @Transform(nullable)
   @Matches(/^\d{1,20}$/, { message: 'linkedin_page_id must be the numeric LinkedIn Company Page ID' })
   linkedin_page_id?: string | null;
+
+  /**
+   * The organisation's learning-hours goal for the year (0099), in whole
+   * hours. Null clears it back to the default (120 h, i.e. 10 h a month).
+   * Every monthly goal in the product is this divided by 12.
+   */
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsInt({ message: 'yearly_hours_goal must be a whole number of hours' })
+  @Min(YEARLY_HOURS_GOAL_MIN, { message: `yearly_hours_goal must be at least ${YEARLY_HOURS_GOAL_MIN}` })
+  @Max(YEARLY_HOURS_GOAL_MAX, { message: `yearly_hours_goal must be at most ${YEARLY_HOURS_GOAL_MAX}` })
+  yearly_hours_goal?: number | null;
 
   /**
    * The language this organisation's people see unless they pick their own

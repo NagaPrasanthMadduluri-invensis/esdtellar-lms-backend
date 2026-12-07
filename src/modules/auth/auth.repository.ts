@@ -276,8 +276,15 @@ export class AuthRepository {
       organization_name: string;
       created_at: string;
       last_active: string | null;
+      manager_id: number | null;
+      manager_first_name: string | null;
+      manager_last_name: string | null;
     }>(sql`
       SELECT u.id, u.first_name, u.last_name, u.email, u.role,
+             -- The person's manager (0099 "Share with my manager"): active and
+             -- in the same organisation, or nothing.
+             m.id AS manager_id, m.first_name AS manager_first_name,
+             m.last_name AS manager_last_name,
              r.label AS role_label,
              u.department, u.employee_id, u.job_role, u.job_level,
              u.location, u.phone, u.avatar_url, u.leaderboard_hidden, u.is_active,
@@ -297,6 +304,9 @@ export class AuthRepository {
         FROM users u
         JOIN organizations o ON o.id = u.organization_id
         LEFT JOIN roles r    ON r.id = u.role_id
+        LEFT JOIN users m    ON m.id = u.manager_id
+                            AND m.organization_id = u.organization_id
+                            AND m.is_active = 1
        WHERE u.id = ${userId}
        LIMIT 1
     `);

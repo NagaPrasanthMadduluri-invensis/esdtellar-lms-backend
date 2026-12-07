@@ -7,6 +7,7 @@ import {
   Param,
   ParseIntPipe,
   Post,
+  Put,
   Res,
 } from '@nestjs/common';
 import type { Response } from 'express';
@@ -19,6 +20,7 @@ import type { OrgScope } from '@/database/org-scope';
 import { PublicIdService } from '@/database/public-id.service';
 
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { SetWeeklyGoalDto } from './dto/set-weekly-goal.dto';
 import { LearnerService } from './learner.service';
 
 @Controller('learner')
@@ -100,6 +102,32 @@ export class LearnerController {
     @CurrentScope() scope: OrgScope,
   ) {
     return this.learner.leaderboard(scope, user.userId);
+  }
+
+  /**
+   * The learner's own weekly goal (0099): the goal, this week's minutes and
+   * the choices. Personal: nobody else reads it.
+   */
+  @Get('goal')
+  async goal(
+    @CurrentUser() user: AuthenticatedUser,
+    @CurrentScope() scope: OrgScope,
+  ) {
+    const [weekly, org] = await Promise.all([
+      this.learner.weeklyGoal(scope, user.userId),
+      this.learner.orgGoal(scope),
+    ]);
+    return { weekly_goal: weekly, organization_goal: org };
+  }
+
+  /** Sets the weekly goal; `{ minutes: null }` clears it. */
+  @Put('goal')
+  async setGoal(
+    @CurrentUser() user: AuthenticatedUser,
+    @CurrentScope() scope: OrgScope,
+    @Body() dto: SetWeeklyGoalDto,
+  ) {
+    return this.learner.setWeeklyGoal(scope, user.userId, dto.minutes ?? null);
   }
 
   @Get('learning-hours')

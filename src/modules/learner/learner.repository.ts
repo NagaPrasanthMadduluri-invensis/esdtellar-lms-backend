@@ -4,7 +4,7 @@ import { and, eq, sql } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
 import { contentScope, orgScope, type OrgScope } from '@/database/org-scope';
-import { userCourseAssignments, userLessonCompletions, users } from '@/database/schema';
+import { organizations, userCourseAssignments, userLessonCompletions, users } from '@/database/schema';
 
 import { lastMonth, thisMonth, weeks } from './learner.constants';
 
@@ -319,6 +319,33 @@ export class LearnerRepository {
       )
       .limit(1);
     return rows[0] ?? null;
+  }
+
+  /** The organisation's stored yearly hours goal (0099), or null for the default. */
+  async yearlyHoursGoal(organizationId: number): Promise<number | null> {
+    const rows = await this.db
+      .select({ v: organizations.yearlyHoursGoal })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .limit(1);
+    return rows[0]?.v ?? null;
+  }
+
+  /** The learner's own weekly goal in minutes (0099), or null for none. */
+  async weeklyGoalMinutes(scope: OrgScope, userId: number): Promise<number | null> {
+    const rows = await this.db
+      .select({ v: users.weeklyGoalMinutes })
+      .from(users)
+      .where(and(eq(users.id, userId), eq(users.organizationId, scope.organizationId)))
+      .limit(1);
+    return rows[0]?.v ?? null;
+  }
+
+  async setWeeklyGoalMinutes(scope: OrgScope, userId: number, minutes: number | null) {
+    await this.db
+      .update(users)
+      .set({ weeklyGoalMinutes: minutes })
+      .where(and(eq(users.id, userId), eq(users.organizationId, scope.organizationId)));
   }
 
   /* ─────────────────────────────────────────────

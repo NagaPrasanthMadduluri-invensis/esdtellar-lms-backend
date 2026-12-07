@@ -138,6 +138,8 @@ export const users = pgTable(
     anonymizedAt: timestamp('anonymized_at', { mode: 'string', withTimezone: true }),
     /** The learner's own leaderboard opt-out (0064). 0 = visible. */
     leaderboardHidden: integer('leaderboard_hidden').notNull().default(0),
+    /** The learner's own weekly goal in minutes (0099). NULL = no weekly goal. */
+    weeklyGoalMinutes: integer('weekly_goal_minutes'),
     /** The person's own language (0077). NULL = follow the organisation's default. */
     locale: text('locale'),
     createdAt: timestamp('created_at', { mode: 'string', withTimezone: true })

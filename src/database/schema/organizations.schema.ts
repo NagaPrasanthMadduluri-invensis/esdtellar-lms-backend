@@ -103,6 +103,12 @@ export const organizations = pgTable(
     defaultLocale: text('default_locale').notNull().default('en'),
     /** LinkedIn Company Page ID, digits only, for "Add to LinkedIn profile" (0081). */
     linkedinPageId: text('linkedin_page_id'),
+    /**
+     * The organisation's learning-hours goal for the year (0099). NULL = the
+     * default, `DEFAULT_YEARLY_HOURS_GOAL` in `common/hours-goal.ts`. Every
+     * monthly goal in the product is this divided by 12.
+     */
+    yearlyHoursGoal: integer('yearly_hours_goal'),
     /** Non-sequential PUBLIC id for URLs (/platform/organizations/:publicId). 0046. */
     publicId: uuid('public_id').defaultRandom(),
     createdAt: timestamp('created_at', { mode: 'string', withTimezone: true })

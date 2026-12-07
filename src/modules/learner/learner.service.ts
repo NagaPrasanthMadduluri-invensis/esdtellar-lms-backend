@@ -39,17 +39,13 @@ import { actorLabel } from '@/common/notifications';
 import { NotificationsService } from '@/modules/notifications/notifications.service';
 import { SpreadsheetService } from '@/modules/reports/spreadsheet.service';
 
-/**
- * The monthly learning-hours goal a manager's team is measured against.
- *
- * A CONSTANT, not a per-tenant column, and that is a deliberate first cut: it
- * appears in exactly one place (Team Learning) and nothing else in the product
- * has an opinion about how many hours a month is enough. Promoting it to an
- * organization setting means a migration, a form and a decision about what
- * happens to the months already measured against 10 — worth doing when
- * somebody asks for a different number, not before.
+/*
+ * The monthly learning-hours goal is the ORGANISATION's yearly goal divided by
+ * 12 (0099, `common/hours-goal.ts`). It used to be a constant 10 here and in
+ * learner.constants.ts; each public method below reads it once through
+ * `monthlyGoal(scope)` and passes it down, so one request never mixes two
+ * goals.
  */
-const MONTHLY_HOURS_GOAL = 10;
 
 /**
  * THE four bands, and the only place they are decided.
@@ -94,7 +90,7 @@ function goalBand(pct: number): GoalBand {
  */
 function goalStatus(
   hours: number,
-  goal: number = MONTHLY_GOAL_HOURS,
+  goal: number,
 ): {
   goal: number;
   goalPct: number;
@@ -113,7 +109,7 @@ function goalStatus(
 /**
  * What one bucket of each granularity is worth against the monthly goal.
  *
- * The goal is DEFINED monthly (`MONTHLY_GOAL_HOURS`), so every other period
+ * The goal is DEFINED monthly (the organisation's yearly goal / 12), so every other period
  * is derived from it rather than given its own constant — one number to
  * change, and a quarter is always exactly three months of it. The week is the
  * one that cannot be a whole number of months: 12 months over 52 weeks, which
@@ -139,9 +135,10 @@ function withGoals(
   rows: { period: string; label: string; total: number }[],
   granularity: keyof typeof PERIOD_MONTHS,
   now: Date,
+  monthlyGoal: number,
 ) {
   const months = PERIOD_MONTHS[granularity] ?? 1;
-  const fullGoal = MONTHLY_GOAL_HOURS * months;
+  const fullGoal = monthlyGoal * months;
   const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
   return rows.map((row) => {
@@ -267,7 +264,7 @@ function periodHours(rows: LabelledPeriod[]) {
  * mean two different things in two rows of one table. Saying "of the year so
  * far" keeps one meaning and stays honest.
  */
-function yearlyHours(rows: LabelledPeriod[]) {
+function yearlyHours(rows: LabelledPeriod[], monthlyGoal: number) {
   const now = referenceNow();
   const thisYear = now.getFullYear();
   const monthsSoFar = now.getMonth() + 1;
@@ -276,7 +273,7 @@ function yearlyHours(rows: LabelledPeriod[]) {
     const year = Number(row.period.slice(0, 4));
     const isCurrent = year === thisYear;
     const months = isCurrent ? monthsSoFar : 12;
-    const goal = round1(MONTHLY_GOAL_HOURS * months);
+    const goal = round1(monthlyGoal * months);
     return {
       ...row,
       year,
@@ -289,6 +286,14 @@ function yearlyHours(rows: LabelledPeriod[]) {
 
 import type { ChangePasswordDto } from './dto/change-password.dto';
 import {
+  isWeeklyGoalOption,
+  monthlyGoalFromYearly,
+  RECOMMENDED_WEEKLY_GOAL,
+  weekBounds,
+  WEEKLY_GOAL_OPTIONS,
+  yearlyGoal,
+} from '@/common/hours-goal';
+import {
   addDays,
   avatarColor,
   contentTypeOf,
@@ -298,7 +303,6 @@ import {
   lastMonth as previousMonthKey,
   minutesToHours,
   modeOf,
-  MONTHLY_GOAL_HOURS,
   parseScormDuration,
   parseTimestamp,
   relativeTime,
@@ -483,6 +487,57 @@ export class LearnerService {
   /* ─────────────────────────────────────────────
      GET /learner/courses
   ───────────────────────────────────────────── */
+
+  /**
+   * The organisation's learning-hours goal (0099): the yearly figure an admin
+   * set (or the default), the monthly figure every screen measures against,
+   * and the year it is for.
+   */
+  async orgGoal(scope: OrgScope): Promise<{ yearly: number; monthly: number; year: number }> {
+    const stored = await this.repository.yearlyHoursGoal(scope.organizationId);
+    return {
+      yearly: yearlyGoal(stored),
+      monthly: monthlyGoalFromYearly(stored),
+      year: referenceNow().getFullYear(),
+    };
+  }
+
+  /**
+   * The learner's own weekly goal (0099) and the minutes they have learned
+   * this week, Monday to Sunday. The minutes come from the same per-week
+   * buckets the Learning Hours page draws, so the two cannot disagree.
+   */
+  async weeklyGoal(scope: OrgScope, userId: number) {
+    const [goalMinutes, weeks] = await Promise.all([
+      this.repository.weeklyGoalMinutes(scope, userId),
+      this.hours.learnerHoursByPeriod(scope, userId, 'week'),
+    ]);
+    const { start, end } = weekBounds(referenceNow());
+    const minutes = Math.round(
+      weeks.find((w) => w.period === start)?.total ?? 0,
+    );
+    return {
+      goal_minutes: goalMinutes,
+      minutes_this_week: minutes,
+      remaining_minutes: goalMinutes === null ? null : Math.max(0, goalMinutes - minutes),
+      pct: goalMinutes ? Math.min(100, Math.round((minutes / goalMinutes) * 100)) : null,
+      week_start: start,
+      week_end: end,
+      options: [...WEEKLY_GOAL_OPTIONS],
+      recommended: RECOMMENDED_WEEKLY_GOAL,
+    };
+  }
+
+  /** Sets (or, with null, clears) the learner's own weekly goal. */
+  async setWeeklyGoal(scope: OrgScope, userId: number, minutes: number | null) {
+    if (minutes !== null && !isWeeklyGoalOption(minutes)) {
+      throw new BadRequestException(
+        `minutes must be one of ${WEEKLY_GOAL_OPTIONS.join(', ')}, or null for no weekly goal`,
+      );
+    }
+    await this.repository.setWeeklyGoalMinutes(scope, userId, minutes);
+    return { weekly_goal: await this.weeklyGoal(scope, userId) };
+  }
 
   async courses(scope: OrgScope, userId: number) {
     const [allRows, contentRows, rewardCtx] = await Promise.all([
@@ -686,7 +741,7 @@ export class LearnerService {
   ───────────────────────────────────────────── */
 
   async dashboard(scope: OrgScope, userId: number) {
-    const [rows, standings, lessonMinutes, scormBuckets, attempts, peers, activityDays, certList, rewardCtx] =
+    const [rows, standings, lessonMinutes, scormBuckets, attempts, peers, activityDays, certList, rewardCtx, orgGoal, weekly] =
       await Promise.all([
         this.repository.assignedCourses(scope, userId),
         this.leaderboard_.standings(scope),
@@ -697,6 +752,8 @@ export class LearnerService {
         this.repository.activityDates(scope, userId, 60),
         this.certificates.listForLearner(scope, userId),
         this.rewardContext(scope, userId),
+        this.orgGoal(scope),
+        this.weeklyGoal(scope, userId),
       ]);
 
     const rewardOf = this.rewardMapper(rows, rewardCtx);
@@ -951,12 +1008,17 @@ export class LearnerService {
         sessions: homeSummary.sessions,
         completion_rate: homeSummary.completionRate,
         hours_this_month: minutesToHours(Number(minutes?.this_month ?? 0)),
-        hours_goal: MONTHLY_GOAL_HOURS,
+        hours_goal: orgGoal.monthly,
+        // The organisation's goal for the year (0099); hours_goal is it / 12.
+        yearly_hours_goal: orgGoal.yearly,
+        goal_year: orgGoal.year,
         hours_all_time: minutesToHours(
           Number(minutes?.all_time ?? 0) + (scorm?.all ?? 0),
         ),
         completed_assessments: myStanding?.badges ?? 0,
       },
+      // The learner's own weekly goal and this week's minutes (0099).
+      weekly_goal: weekly,
       points,
       points_paused: pointsPaused,
       rank,
@@ -1561,7 +1623,7 @@ export class LearnerService {
   ───────────────────────────────────────────── */
 
   async progress(scope: OrgScope, userId: number) {
-    const [assigned, lessonProgress, scormRows, minutes, scormBuckets, attempts] =
+    const [assigned, lessonProgress, scormRows, minutes, scormBuckets, attempts, orgGoal] =
       await Promise.all([
         this.repository.assignedCourses(scope, userId),
         this.repository.courseLessonProgress(scope, userId),
@@ -1569,7 +1631,9 @@ export class LearnerService {
         this.hours.lessonMinutes(scope, currentMonthKey(), previousMonthKey(), monthWeeks()),
         this.hours.scormMinutes(scope, currentMonthKey(), previousMonthKey(), monthWeeks()),
         this.repository.allAttempts(scope, userId),
+        this.orgGoal(scope),
       ]);
+    const monthlyGoal = orgGoal.monthly;
 
     const progressByCourse = new Map(
       lessonProgress.map((r) => [Number(r.course_id), r]),
@@ -1824,7 +1888,9 @@ export class LearnerService {
         lastMonth,
         allTime: allTimeHours,
         diff: round1(thisMonth - lastMonth),
-        ...goalStatus(thisMonth),
+        ...goalStatus(thisMonth, monthlyGoal),
+        yearlyGoal: orgGoal.yearly,
+        goalYear: orgGoal.year,
       },
       /* The same rows the Courses tab shows, split by kind. Sessions and
          learning paths are NOT courses in this list for the reason
@@ -1850,7 +1916,7 @@ export class LearnerService {
         quarterly: periodHours(hoursByPeriod.quarterly),
         yearly: periodHours(hoursByPeriod.yearly),
       },
-      hoursByYear: yearlyHours(hoursByPeriod.yearly),
+      hoursByYear: yearlyHours(hoursByPeriod.yearly, monthlyGoal),
       skills: skillTags(completed.map((c) => c.name)),
       timeline,
     };
@@ -2058,7 +2124,7 @@ export class LearnerService {
   ───────────────────────────────────────────── */
 
   async learningHours(scope: OrgScope, userId: number) {
-    const [me, profiles, minutes, scormBuckets, courseHours, contentRows] =
+    const [me, profiles, minutes, scormBuckets, courseHours, contentRows, orgGoal] =
       await Promise.all([
       this.repository.findUser(scope, userId),
       this.repository.allLearnerProfiles(scope),
@@ -2066,7 +2132,9 @@ export class LearnerService {
       this.hours.scormMinutes(scope, currentMonthKey(), previousMonthKey(), monthWeeks()),
       this.repository.monthlyHoursByCourse(scope, userId, currentMonthKey()),
       this.repository.courseContentTypes(scope, userId),
+      this.orgGoal(scope),
     ]);
+    const monthlyGoal = orgGoal.monthly;
 
     const myDept = me?.department || 'Unknown';
     const minutesByUser = new Map(
@@ -2089,7 +2157,7 @@ export class LearnerService {
     const thisMonth = hours(userId, (r) => r.this_month, (b) => b.thisMonth);
     const lastMonth = hours(userId, (r) => r.last_month, (b) => b.lastMonth);
     const allTime = hours(userId, (r) => r.all_time, (b) => b.all);
-    const goal = goalStatus(thisMonth);
+    const goal = goalStatus(thisMonth, monthlyGoal);
     const goalPct = goal.goalPct;
 
     /* The same four granularities My Progress draws, from the same service
@@ -2098,17 +2166,17 @@ export class LearnerService {
     const trend = await this.hours.learnerHoursTrend(scope, userId);
     const now = referenceNow();
     const hoursByPeriod = {
-      weekly: withGoals(periodHours(trend.weekly), 'weekly', now),
-      monthly: withGoals(periodHours(trend.monthly), 'monthly', now),
-      quarterly: withGoals(periodHours(trend.quarterly), 'quarterly', now),
-      yearly: withGoals(periodHours(trend.yearly), 'yearly', now),
+      weekly: withGoals(periodHours(trend.weekly), 'weekly', now, monthlyGoal),
+      monthly: withGoals(periodHours(trend.monthly), 'monthly', now, monthlyGoal),
+      quarterly: withGoals(periodHours(trend.quarterly), 'quarterly', now, monthlyGoal),
+      yearly: withGoals(periodHours(trend.yearly), 'yearly', now, monthlyGoal),
     };
 
     const peers = profiles
       .filter((p) => (p.department || 'Unknown') === myDept)
       .map((p) => {
         const tm = hours(Number(p.id), (r) => r.this_month, (b) => b.thisMonth);
-        const gp = Math.min(Math.round((tm / MONTHLY_GOAL_HOURS) * 100), 100);
+        const gp = monthlyGoal > 0 ? Math.min(Math.round((tm / monthlyGoal) * 100), 100) : 0;
         return {
           id: Number(p.id),
           name: `${p.first_name} ${p.last_name}`,
@@ -2140,7 +2208,7 @@ export class LearnerService {
       for (const member of members) {
         const h = hours(Number(member.id), (r) => r.this_month, (b) => b.thisMonth);
         total += h;
-        if (h >= MONTHLY_GOAL_HOURS) onTrack++;
+        if (h >= monthlyGoal) onTrack++;
       }
       return {
         dept,
@@ -2200,6 +2268,8 @@ export class LearnerService {
         // screens sit one click apart and must not disagree about whether
         // somebody has met their goal.
         ...goal,
+        yearlyGoal: orgGoal.yearly,
+        goalYear: orgGoal.year,
         diff: round1(thisMonth - lastMonth),
         deptRank: myRank, deptTotal: peers.length, dept: myDept,
         gapToFirst:
@@ -2252,10 +2322,12 @@ export class LearnerService {
    * learner's own Learning Hours page.
    */
   async team(scope: OrgScope, userId: number) {
-    const [rows, minutesByUser] = await Promise.all([
+    const [rows, minutesByUser, orgGoal] = await Promise.all([
       this.repository.directReports(scope.organizationId, userId),
       this.hours.minutesByUser(scope),
+      this.orgGoal(scope),
     ]);
+    const monthlyHoursGoal = orgGoal.monthly;
 
     if (rows.length === 0) {
       return {
@@ -2272,7 +2344,7 @@ export class LearnerService {
           hoursThisMonth: 0,
           avgHoursPerMonth: 0,
           onTrackForHours: 0,
-          monthlyHoursGoal: MONTHLY_HOURS_GOAL,
+          monthlyHoursGoal,
           needsAttention: 0,
           note:
             'Nobody reports to you yet. An admin sets a manager on each ' +
@@ -2331,7 +2403,7 @@ export class LearnerService {
         passed: Number(r.passes ?? 0) > 0,
         hoursThisMonth,
         hoursAllTime: Math.round(((mins?.all ?? 0) / 60) * 10) / 10,
-        onTrackForHours: hoursThisMonth >= MONTHLY_HOURS_GOAL,
+        onTrackForHours: hoursThisMonth >= monthlyHoursGoal,
         lastActiveAt: r.last_active_at ?? null,
         skills: (skillsByUser.get(Number(r.id)) ?? []).map((k) => ({
           skill: k.skill,
@@ -2368,7 +2440,7 @@ export class LearnerService {
         detail:
           m.status === 'not_started' && m.coursesAssigned > 0
             ? `${m.name.split(' ')[0]} has not started ${m.coursesAssigned} assigned course${m.coursesAssigned === 1 ? '' : 's'}`
-            : `${m.name.split(' ')[0]} at ${m.hoursThisMonth}h of ${MONTHLY_HOURS_GOAL}h goal`,
+            : `${m.name.split(' ')[0]} at ${m.hoursThisMonth}h of ${monthlyHoursGoal}h goal`,
       }));
 
     return {
@@ -2397,7 +2469,7 @@ export class LearnerService {
             ? Math.round((hoursThisMonth / team.length) * 10) / 10
             : 0,
         onTrackForHours: team.filter((m) => m.onTrackForHours).length,
-        monthlyHoursGoal: MONTHLY_HOURS_GOAL,
+        monthlyHoursGoal,
         needsAttention: actions.length,
         note: null,
       },

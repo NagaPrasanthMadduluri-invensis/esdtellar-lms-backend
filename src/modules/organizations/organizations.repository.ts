@@ -65,6 +65,15 @@ export class OrganizationsRepository {
     return rows[0] ?? { enabled: 1, nameDisplay: 'initial' };
   }
 
+  /** The organisation's stored yearly hours goal (0099), or null for the default. */
+  async getYearlyHoursGoal(id: number): Promise<number | null> {
+    const rows = await this.db
+      .select({ v: organizations.yearlyHoursGoal })
+      .from(organizations)
+      .where(eq(organizations.id, id));
+    return rows[0]?.v ?? null;
+  }
+
   /** The organisation's LinkedIn Company Page ID (0081), or null. */
   async getLinkedInPageId(id: number): Promise<string | null> {
     const rows = await this.db
@@ -309,9 +318,11 @@ export class OrganizationsRepository {
       leaderboardNameDisplay?: string;
       defaultLocale?: string;
       linkedinPageId?: string | null;
+      yearlyHoursGoal?: number | null;
     },
   ): Promise<OrganizationRow | null> {
     const values: Record<string, unknown> = {};
+    if (input.yearlyHoursGoal !== undefined) values.yearlyHoursGoal = input.yearlyHoursGoal;
     if (input.linkedinPageId !== undefined) values.linkedinPageId = input.linkedinPageId;
     if (input.defaultLocale !== undefined) values.defaultLocale = input.defaultLocale;
     if (input.name !== undefined) values.name = input.name;

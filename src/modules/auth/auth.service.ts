@@ -626,6 +626,8 @@ export class AuthService {
     locale: string | null; org_default_locale: string;
     is_active: number; organization_id: number; organization_name: string;
     created_at: string; last_active: string | null;
+    manager_id?: number | null; manager_first_name?: string | null;
+    manager_last_name?: string | null;
   }) {
     return {
       id: row.id,
@@ -659,6 +661,14 @@ export class AuthService {
         row.organization_id === this.organizations.getPlatformOrganizationId(),
       joined_at: row.created_at,
       last_active: row.last_active,
+      // Their manager, for "Share with my manager" (0099). Null when none is
+      // recorded or that person is inactive; the button is hidden then.
+      manager: row.manager_id
+        ? {
+            id: Number(row.manager_id),
+            name: `${row.manager_first_name ?? ''} ${row.manager_last_name ?? ''}`.trim(),
+          }
+        : null,
     };
   }
 

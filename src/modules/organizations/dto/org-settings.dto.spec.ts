@@ -22,3 +22,20 @@ describe('UpdateOrgSettingsDto.linkedin_page_id (0081)', () => {
     expect(await errorsFor('123 456')).toHaveLength(1);
   });
 });
+
+describe('UpdateOrgSettingsDto.yearly_hours_goal (0099)', () => {
+  const errs = async (value: unknown) =>
+    (await validate(plainToInstance(UpdateOrgSettingsDto, { yearly_hours_goal: value })))
+      .filter((e) => e.property === 'yearly_hours_goal');
+  it('accepts whole hours in range, and null to clear', async () => {
+    expect(await errs(120)).toHaveLength(0);
+    expect(await errs(2000)).toHaveLength(0);
+    expect(await errs(null)).toHaveLength(0);
+  });
+  it('refuses zero, fractions, over the cap and text', async () => {
+    expect(await errs(0)).toHaveLength(1);
+    expect(await errs(12.5)).toHaveLength(1);
+    expect(await errs(2001)).toHaveLength(1);
+    expect(await errs('120')).toHaveLength(1);
+  });
+});

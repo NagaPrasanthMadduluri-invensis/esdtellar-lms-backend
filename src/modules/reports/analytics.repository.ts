@@ -192,6 +192,15 @@ export class AnalyticsRepository {
     `);
   }
 
+  /** The organisation's stored yearly hours goal (0099), or null for the default. */
+  async yearlyHoursGoal(organizationId: number): Promise<number | null> {
+    const rows = await this.db.all<{ v: number | null }>(sql`
+      SELECT yearly_hours_goal AS v FROM organizations WHERE id = ${organizationId}
+    `);
+    const v = rows[0]?.v;
+    return v === null || v === undefined ? null : Number(v);
+  }
+
   /* ── Reports extras ── */
 
   async activeCourseCount(scope: OrgScope): Promise<number> {

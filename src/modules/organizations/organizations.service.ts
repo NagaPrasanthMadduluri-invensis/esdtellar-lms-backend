@@ -1,3 +1,5 @@
+import { DEFAULT_YEARLY_HOURS_GOAL, monthlyGoalFromYearly, yearlyGoal } from '@/common/hours-goal';
+import { referenceNow } from '@/modules/learning-hours/periods';
 import {
   ConflictException,
   Injectable,
@@ -209,11 +211,12 @@ export class OrganizationsService implements OnModuleInit {
 
     const contract = contractState(row.contract_end);
     const seats = await this.seats.usage(scope);
-    const [communityEnabled, leaderboard, defaultLocale, linkedinPageId] = await Promise.all([
+    const [communityEnabled, leaderboard, defaultLocale, linkedinPageId, storedGoal] = await Promise.all([
       this.repository.getCommunityEnabled(scope.organizationId),
       this.repository.getLeaderboardSettings(scope.organizationId),
       this.repository.getDefaultLocale(scope.organizationId),
       this.repository.getLinkedInPageId(scope.organizationId),
+      this.repository.getYearlyHoursGoal(scope.organizationId),
     ]);
 
     return {
@@ -239,6 +242,13 @@ export class OrganizationsService implements OnModuleInit {
         // LinkedIn Company Page ID (0081): makes the employer the issuer, with
         // its logo, when a learner adds a certificate to LinkedIn.
         linkedin_page_id: linkedinPageId,
+        // Learning-hours goal for the year (0099). `yearly_hours_goal` is what
+        // was saved (null = never set); the effective figures always answer.
+        yearly_hours_goal: storedGoal,
+        effective_yearly_hours_goal: yearlyGoal(storedGoal),
+        default_yearly_hours_goal: DEFAULT_YEARLY_HOURS_GOAL,
+        monthly_hours_goal: monthlyGoalFromYearly(storedGoal),
+        goal_year: referenceNow().getFullYear(),
         created_at: row.created_at,
 
         /** Read-only here. Written only by `@PlatformAdmin()` routes. */
@@ -303,6 +313,7 @@ export class OrganizationsService implements OnModuleInit {
       leaderboardNameDisplay: dto.leaderboard_name_display,
       defaultLocale: dto.default_locale,
       linkedinPageId: dto.linkedin_page_id,
+      yearlyHoursGoal: dto.yearly_hours_goal,
     });
     return this.getOwnOrganization(scope);
   }

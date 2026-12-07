@@ -1,3 +1,5 @@
+import { monthlyGoalFromYearly, yearlyGoal } from '@/common/hours-goal';
+import { referenceNow } from '@/modules/learning-hours/periods';
 import { Injectable } from '@nestjs/common';
 
 import { LeaderboardService } from '@/modules/leaderboard/leaderboard.service';
@@ -17,7 +19,7 @@ import {
  * only when the data stops being seed data.
  */
 const REFERENCE_DATE = new Date('2026-06-15');
-const MONTHLY_GOAL_HOURS = 10;
+// The monthly goal is the organisation's yearly goal / 12 (0099, common/hours-goal.ts).
 const WEEKS = ['W1', 'W2', 'W3', 'W4'] as const;
 
 type LearnerStatus = 'completed' | 'failed' | 'in-progress' | 'not-started';
@@ -531,21 +533,23 @@ export class AnalyticsService {
   }
 
   async learningHours(scope: OrgScope) {
-    const [rows, weeklyRaw, enrollmentRows, completionRows, minutesByUser] =
+    const [rows, weeklyRaw, enrollmentRows, completionRows, minutesByUser, storedGoal] =
       await Promise.all([
       this.stats(scope),
       this.repository.weeklyHoursByDepartment(scope, this.thisMonth),
       this.repository.weeklyEnrollments(scope, this.thisMonth),
       this.repository.weeklyCompletions(scope, this.thisMonth),
       this.minutes(scope),
+      this.repository.yearlyHoursGoal(scope.organizationId),
     ]);
+    const MONTHLY_GOAL_HOURS = monthlyGoalFromYearly(storedGoal);
 
     const learners = rows
       .map((row) => {
         const mine = minutesByUser.get(Number(row.id));
         const thisMonth = minutesToHours(mine?.thisMonth ?? 0);
         const progressPct = Math.min(
-          Math.round((thisMonth / MONTHLY_GOAL_HOURS) * 100),
+          MONTHLY_GOAL_HOURS > 0 ? Math.round((thisMonth / MONTHLY_GOAL_HOURS) * 100) : 0,
           150,
         );
 
@@ -611,6 +615,11 @@ export class AnalyticsService {
     );
 
     return {
+      goal: {
+        monthly: MONTHLY_GOAL_HOURS,
+        yearly: yearlyGoal(storedGoal),
+        year: referenceNow().getFullYear(),
+      },
       stats: {
         totalHours,
         avgPerLearner: learners.length
