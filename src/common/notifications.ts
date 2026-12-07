@@ -136,8 +136,34 @@ export const NOTIFICATION_TYPES = {
     icon: 'AlertTriangle',
     audience: ['learner'],
     email: 'transactional',
-    cta: 'Finish the course',
-    aspiration: 'It is not too late. Your progress is saved, so pick up where you left off.',
+    cta: 'Ask for more time',
+    aspiration: 'Your progress is saved. Ask your L&D team for more time from the course page.',
+  },
+  /* Due-date lock (0098): a learner asked for more time on a locked course.
+     Bell only, to admins whose role holds assign_learning. */
+  due_extension_requested: {
+    label: 'More time requested',
+    group: 'learning',
+    icon: 'CalendarClock',
+    audience: ['admin'],
+    email: 'none',
+    cta: 'Review the request',
+  },
+  due_extension_approved: {
+    label: 'More time granted',
+    group: 'learning',
+    icon: 'CalendarClock',
+    audience: ['learner'],
+    email: 'transactional',
+    cta: 'Open the course',
+  },
+  due_extension_declined: {
+    label: 'More time not granted',
+    group: 'learning',
+    icon: 'CalendarClock',
+    audience: ['learner'],
+    email: 'transactional',
+    cta: 'Open the course',
   },
   /* An admin asked this learner to finish a specific course, from the
      dashboard's Action Required panel. Transactional (an obligation addressed
@@ -211,7 +237,7 @@ export const NOTIFICATION_TYPES = {
   leaderboard_rank: {
     label: 'Leaderboard movement',
     group: 'recognition',
-    icon: 'Trophy',
+    icon: 'Award',
     audience: ['learner'],
     email: 'announcement',
     cta: 'View the leaderboard',
@@ -249,7 +275,7 @@ export const NOTIFICATION_TYPES = {
   leaderboard_best: {
     label: 'Leaderboard personal best',
     group: 'recognition',
-    icon: 'Trophy',
+    icon: 'Award',
     audience: ['learner'],
     email: 'none',
     cta: 'View the leaderboard',
@@ -497,6 +523,22 @@ export const NOTIFICATION_TYPES = {
     audience: ['admin'],
     email: 'transactional',
     cta: 'Read the reply',
+  },
+  service_request_message: {
+    label: 'Edstellar wrote on your service request',
+    group: 'commercial',
+    icon: 'Sparkles',
+    audience: ['admin'],
+    email: 'transactional',
+    cta: 'Read the message',
+  },
+  service_request_org_message: {
+    label: 'A customer wrote on a service request',
+    group: 'commercial',
+    icon: 'Sparkles',
+    audience: ['platform'],
+    email: 'transactional',
+    cta: 'Open the conversation',
   },
   seat_requested: {
     label: 'Seat request raised',

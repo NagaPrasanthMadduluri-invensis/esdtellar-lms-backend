@@ -15,7 +15,8 @@ describe('RemindersService.sendOverdue (2026-12-02)', () => {
   it('sends one course_overdue notice per unfinished course, naming it, with no em dash', async () => {
     const { svc, notifications, repository } = deps([row]);
     await expect(svc.sendOverdue()).resolves.toEqual({ sent: 1, skipped: 0 });
-    expect(repository.recentlyReminded).toHaveBeenCalledWith(7, 'course_overdue');
+    // Deduped per due date in SQL (0098), not by a 7-day window.
+    expect(repository.recentlyReminded).not.toHaveBeenCalled();
     const n = notifications.notify.mock.calls[0][0];
     expect(n).toEqual(expect.objectContaining({
       type: 'course_overdue', userIds: [5], organizationId: 7, subjectType: 'course', subjectId: 9,
@@ -23,12 +24,8 @@ describe('RemindersService.sendOverdue (2026-12-02)', () => {
     }));
     expect(n.body).toContain('1 December 2026');
     expect(n.body).not.toMatch(/—/);
-  });
-
-  it('never sends the same course twice (deduped over the last week)', async () => {
-    const { svc, notifications } = deps([row], ['5:9']);
-    await expect(svc.sendOverdue()).resolves.toEqual({ sent: 0, skipped: 1 });
-    expect(notifications.notify).not.toHaveBeenCalled();
+    expect(n.body).toContain('now locked');
+    expect(n.body).toContain('ask your L&D team for more time');
   });
 
   it('never throws when the sweep fails', async () => {

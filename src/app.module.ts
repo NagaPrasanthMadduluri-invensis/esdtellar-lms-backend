@@ -36,6 +36,8 @@ import { AlertsModule } from './modules/alerts/alerts.module';
 import { AlertsApiWatchModule } from './modules/alerts/alerts-api-watch.module';
 import { HealthModule } from './modules/health/health.module';
 import { XapiModule } from './modules/xapi/xapi.module';
+import { HrisModule } from './modules/hris/hris.module';
+import { DueDateExtensionsModule } from './modules/due-date-extensions/due-date-extensions.module';
 import { BadgesModule } from './modules/badges/badges.module';
 import { CertificatesModule } from './modules/certificates/certificates.module';
 import { CompetenciesModule } from './modules/competencies/competencies.module';
@@ -110,6 +112,9 @@ import { AuditMiddleware } from '@/modules/audit/audit.middleware';
     HealthModule,
     // 0090: xAPI receive (Learning Record Store, connections, External completions).
     XapiModule,
+    HrisModule,
+    // 0098: due-date lock and "ask for more time".
+    DueDateExtensionsModule,
   ],
   providers: [
     // Order matters, and all four are global so a new controller is covered

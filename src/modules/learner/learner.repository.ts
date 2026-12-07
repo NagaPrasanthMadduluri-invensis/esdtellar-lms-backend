@@ -1,3 +1,4 @@
+import { extensionSummarySql, overdueLockedSql } from '@/modules/due-date-extensions/overdue-lock.sql';
 import { Injectable } from '@nestjs/common';
 import { and, eq, sql } from 'drizzle-orm';
 
@@ -367,8 +368,15 @@ export class LearnerRepository {
       session_status: string | null;
       external_certification_id: number | null;
       source_journey_id: number | null;
+      /** Due-date lock (0098): stored date passed and course unfinished. */
+      overdue_locked: boolean;
+      ext_used: number;
+      ext_pending: boolean;
+      ext_latest_status: string | null;
     }>(sql`
       SELECT uca.id AS enrollment_id, uca.assigned_at, uca.due_date,
+        ${overdueLockedSql('uca', 'c')} AS overdue_locked,
+        ${extensionSummarySql('uca')},
         c.id AS course_id, c.public_id AS course_public_id,
         c.name, c.description, c.thumbnail_url,
         c.category, c.is_mandatory,

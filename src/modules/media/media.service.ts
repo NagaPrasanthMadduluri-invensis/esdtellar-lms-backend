@@ -31,6 +31,7 @@ import {
   type PresignVideoDto,
   type VideoProgressDto,
 } from './dto/media.dto';
+import { OverdueLockService } from '@/modules/due-date-extensions/overdue-lock.service';
 
 const EXTENSION_FOR_TYPE: Record<string, string> = {
   'video/mp4': 'mp4',
@@ -49,6 +50,7 @@ export class MediaService {
     private readonly images: ImageStorageService,
     private readonly gate: JourneyGateService,
     private readonly config: ConfigService,
+    private readonly overdueLock: OverdueLockService,
   ) {}
 
   /* ─────────────────────────────────────────────
@@ -759,6 +761,9 @@ export class MediaService {
     // URL for a locked lesson would hand over exactly what the lock exists to
     // withhold (spec §4.3).
     await this.gate.assertUnlocked(scope, userId, Number(lesson.course_id));
+    if (lesson.assigned) {
+      await this.overdueLock.assertNotLocked(scope, userId, Number(lesson.course_id));
+    }
 
     const cap = lesson.video_duration_seconds;
     const watched =

@@ -1,3 +1,4 @@
+import { extensionSummary } from '@/common/due-date-extensions';
 import {
   BadRequestException,
   ForbiddenException,
@@ -309,6 +310,7 @@ import {
 } from './learner.constants';
 import { LearnerRepository } from './learner.repository';
 import { courseStatus, courseSummary } from './course-status';
+import { OverdueLockService } from '@/modules/due-date-extensions/overdue-lock.service';
 
 /**
  * The badges reached purely by finishing courses, read from the catalogue
@@ -364,6 +366,8 @@ export class LearnerService {
     /** Rebuilds the team report as .xlsx — see `teamWorkbook`. */
     private readonly spreadsheets: SpreadsheetService,
     private readonly competencies: CompetenciesService,
+    /** Due-date lock (0098): an overdue, unfinished course is read-only. */
+    private readonly overdueLock: OverdueLockService,
   ) {}
 
   /* ─────────────────────────────────────────────
@@ -558,6 +562,10 @@ export class LearnerService {
 
       return {
         enrollmentId: row.enrollment_id,
+        // Due-date lock (0098).
+        locked: Boolean(row.overdue_locked),
+        storedDueDate: row.due_date ? String(row.due_date).slice(0, 10) : null,
+        extension: lockSummaryOf(row),
         assignedAt: row.assigned_at,
         assignedFmt: formatDate(row.assigned_at),
         dueDate,
@@ -706,6 +714,10 @@ export class LearnerService {
 
       return {
         enrollment_id: row.enrollment_id,
+        // Due-date lock (0098).
+        locked: Boolean(row.overdue_locked),
+        stored_due_date: row.due_date ? String(row.due_date).slice(0, 10) : null,
+        extension: lockSummaryOf(row),
         assigned_at: row.assigned_at,
         last_activity: row.last_activity ?? null,
         status,
@@ -1012,7 +1024,7 @@ export class LearnerService {
     const course = await this.repository.findActiveCourse(courseId);
     if (!course) throw new NotFoundException('Course not found');
 
-    const [modules, lessons, assessments, latestAttempts, assignedRows, pathLock, rewardCtx] =
+    const [modules, lessons, assessments, latestAttempts, assignedRows, pathLock, rewardCtx, dueLock] =
       await Promise.all([
         this.repository.activeModules(courseId),
         this.repository.lessonsWithStatus(courseId, userId),
@@ -1028,6 +1040,8 @@ export class LearnerService {
         // page says so instead of offering a Start that 403s (2026-12-03).
         this.journeys.courseBlocker(scope, userId, courseId),
         this.rewardContext(scope, userId),
+        // Due-date lock (0098): reads stay 200, the page shows the lock.
+        this.overdueLock.detailFor(scope, userId, courseId),
       ]);
 
     const byModule = new Map<number, typeof lessons>();
@@ -1111,6 +1125,9 @@ export class LearnerService {
         lessons_count: totalLessons,
       },
       enrollment: {
+        locked: dueLock.locked,
+        stored_due_date: dueLock.storedDueDate,
+        extension: dueLock.extension,
         status: progressPct === 100 ? 'completed' : 'active',
         progress_percentage: progressPct,
         granted_at: assignment.assignedAt,
@@ -1257,6 +1274,8 @@ export class LearnerService {
      * regardless of where it sits in someone's path — spec §4.3.
      */
     await this.journeys.assertCourseUnlocked(scope, userId, Number(lesson.course_id));
+    // Due-date lock (D2): opening a lesson is refused too while locked.
+    await this.overdueLock.assertNotLocked(scope, userId, Number(lesson.course_id));
 
     // One query gives every lesson in the course with its completion state,
     // which is enough to resolve both the lock check and the next-lesson link.
@@ -1456,6 +1475,7 @@ export class LearnerService {
     // and the course completes, crediting hours, a certificate and the journey
     // itself (spec §4.3).
     await this.journeys.assertCourseUnlocked(scope, userId, courseId);
+    await this.overdueLock.assertNotLocked(scope, userId, courseId);
 
     // And the sequential lesson lock, the same rule the lesson read enforces:
     // without it a locked lesson is one POST away from being completed.
@@ -2561,4 +2581,19 @@ export function completedOn(
   );
   if (stamps.length === 0) return null;
   return stamps.sort()[stamps.length - 1];
+}
+
+/** The due-date lock summary for one `assignedCourses` row (0098). */
+function lockSummaryOf(row: {
+  overdue_locked?: boolean | null;
+  ext_used?: number | null;
+  ext_pending?: boolean | null;
+  ext_latest_status?: string | null;
+}) {
+  return extensionSummary({
+    locked: Boolean(row.overdue_locked),
+    used: Number(row.ext_used ?? 0),
+    pending: Boolean(row.ext_pending),
+    latestStatus: row.ext_latest_status ?? null,
+  });
 }

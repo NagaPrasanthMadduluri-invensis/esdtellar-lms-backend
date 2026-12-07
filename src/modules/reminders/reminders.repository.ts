@@ -194,6 +194,13 @@ export class RemindersRepository {
                  WHERE ulc.lesson_id = l.id AND ulc.user_id = a.user_id
               )
          )
+         -- Once per DUE DATE (0098): a new date from "more time" re-arms it.
+         AND NOT EXISTS (
+           SELECT 1 FROM notifications n
+            WHERE n.user_id = a.user_id AND n.type = 'course_overdue'
+              AND n.subject_id = a.course_id
+              AND n.created_at >= a.due_date::date
+         )
        ORDER BY a.user_id
     `);
   }

@@ -28,6 +28,7 @@ import { JourneysService } from '@/modules/journeys/journeys.service';
 import { ScormRepository } from './scorm.repository';
 import { ScormDatamodelRepository } from './scorm-datamodel.repository';
 import { ScormStorageService } from './storage/scorm-storage.service';
+import { OverdueLockService } from '@/modules/due-date-extensions/overdue-lock.service';
 
 interface CmiPayload {
   core?: {
@@ -67,6 +68,7 @@ export class ScormService {
     private readonly journeys: JourneysService,
     private readonly gate: JourneyGateService,
     private readonly competencies: CompetenciesService,
+    private readonly overdueLock: OverdueLockService,
   ) {}
 
   /* ── Admin ── */
@@ -513,6 +515,11 @@ export class ScormService {
     dto: SaveTrackingDto,
   ) {
     await this.assertAccess(scope, userId, packageId);
+    // Due-date lock (0098): covers SCORM commits and xAPI launch statements.
+    const lockCourseId = await this.repository.courseIdForPackage(scope, packageId);
+    if (lockCourseId !== null) {
+      await this.overdueLock.assertNotLocked(scope, userId, lockCourseId);
+    }
 
     // Read before the upsert overwrites it: whether this commit is the moment
     // the learner *became* finished is the only signal available for closing an

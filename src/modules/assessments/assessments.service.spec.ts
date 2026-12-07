@@ -24,7 +24,7 @@ function makeService(repoOverrides: Record<string, any> = {}) {
   } as any;
   const gate = { assertUnlocked: jest.fn().mockResolvedValue(undefined) } as any;
   const noop = new Proxy({}, { get: () => jest.fn().mockResolvedValue(undefined) }) as any;
-  const svc = new AssessmentsService(repo, noop, noop, gate, noop, noop);
+  const svc = new AssessmentsService(repo, noop, noop, gate, noop, noop, noop);
   return { svc, repo };
 }
 

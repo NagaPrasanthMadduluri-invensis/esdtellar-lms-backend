@@ -238,6 +238,15 @@ export class NotificationsService {
     }
   }
 
+  /** Active admins whose role holds `permission`. Never throws. */
+  async adminsWithPermission(organizationId: number, permission: string): Promise<number[]> {
+    try {
+      return await this.repository.adminRecipientsWithPermission(organizationId, permission);
+    } catch {
+      return [];
+    }
+  }
+
   /**
    * Edstellar's own staff, with the platform org id to file the rows under.
    *

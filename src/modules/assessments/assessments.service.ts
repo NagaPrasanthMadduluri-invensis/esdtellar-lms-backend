@@ -28,6 +28,7 @@ import type {
   QuestionDto,
   SubmitAttemptDto,
 } from './dto/assessment.dto';
+import { OverdueLockService } from '@/modules/due-date-extensions/overdue-lock.service';
 
 @Injectable()
 export class AssessmentsService {
@@ -39,6 +40,7 @@ export class AssessmentsService {
     /** Best-effort (§8.4) — `record` never throws. */
     private readonly activity: ActivityService,
     private readonly competencies: CompetenciesService,
+    private readonly overdueLock: OverdueLockService,
   ) {}
 
   /* ── Admin ── */
@@ -339,6 +341,7 @@ export class AssessmentsService {
     if (!assessment) throw new NotFoundException('Assessment not found');
 
     await this.assertAssigned(scope, userId, Number(assessment.course_id));
+    await this.overdueLock.assertNotLocked(scope, userId, Number(assessment.course_id));
 
     const [questions, options, attemptCount] = await Promise.all([
       this.repository.listQuestions(scope, assessmentId),
@@ -379,6 +382,7 @@ export class AssessmentsService {
     // Passing an assessment completes a course, which can advance a journey —
     // so a locked course's assessment must be refused like its lessons.
     await this.gate.assertUnlocked(scope, userId, courseId);
+    await this.overdueLock.assertNotLocked(scope, userId, courseId);
 
     const key = await this.repository.answerKey(scope, assessmentId);
 

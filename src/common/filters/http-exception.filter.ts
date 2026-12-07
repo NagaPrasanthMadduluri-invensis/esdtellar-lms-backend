@@ -13,11 +13,13 @@ import { AUDIT_ERROR } from '@/modules/audit/audit.middleware';
 
 interface ErrorBody {
   message: string;
+  /** A stable machine code, present only when the thrower chose one. */
+  code?: string;
   errors?: Record<string, string[]>;
 }
 
 /**
- * Normalises every error to `{ message, errors? }`.
+ * Normalises every error to `{ message, code?, errors? }`.
  *
  * That is exactly the shape the legacy `err()` helper produced, and
  * `client/lib/api-client.js` reads `data.message` to build its ApiError. Nest's
@@ -96,13 +98,16 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     if (typeof payload === 'string') return { message: payload };
 
-    const { message } = payload as { message?: string | string[] };
+    const { message, code } = payload as { message?: string | string[]; code?: unknown };
+    // A service may throw `new XException({ message, code })` so the client can
+    // branch on something that is not prose. Nothing else is passed through.
+    const withCode = typeof code === 'string' ? { code } : {};
 
     // class-validator returns one string per failed constraint.
     if (Array.isArray(message)) {
-      return { message: message[0] ?? 'Validation failed', errors: group(message) };
+      return { message: message[0] ?? 'Validation failed', ...withCode, errors: group(message) };
     }
-    return { message: message ?? exception.message };
+    return { message: message ?? exception.message, ...withCode };
   }
 }
 

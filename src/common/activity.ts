@@ -44,6 +44,10 @@ export const ACTIVITY_TYPES = {
   // Course Catalogue on their own (2026-12-01). Logged so L&D has a lasting
   // record beside the bell notice, which is read once and gone.
   self_enrolled: { label: 'Self-enrolled', group: 'assign' },
+  // Due-date lock (0098): a learner asks for more time, an admin answers.
+  due_date_extension_requested: { label: 'More time requested', group: 'assign' },
+  due_date_extension_approved: { label: 'More time granted', group: 'assign' },
+  due_date_extension_declined: { label: 'More time declined', group: 'assign' },
 
   session_created: { label: 'Session created', group: 'sessions' },
   session_completed: { label: 'Session completed', group: 'sessions' },

@@ -1,0 +1,5 @@
+name,category,description
+E2E Course Alpha,E2E Leadership,Fake course for the API e2e suite. Not a real Edstellar course.
+E2E Course Beta,E2E Leadership,Second fake course used to test the category filter.
+E2E Course Gamma,E2E Analytics,"Third fake course, with a comma in its description."
+E2E Course Hidden,E2E Analytics,Fake course the test switches off to prove inactive rows are hidden.

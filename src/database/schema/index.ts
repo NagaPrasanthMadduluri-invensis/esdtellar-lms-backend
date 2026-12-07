@@ -75,5 +75,14 @@ export * from './engagement.schema';
 /** xAPI receive: connections, statements, external completions (0090). */
 export * from './xapi.schema';
 
+/** HR sync: one HRIS Hub connection per organization (0092). */
+export * from './hris.schema';
+
 /** Editable scoring rules, lock and manual point adjustments (0095). */
 export * from './scoring.schema';
+
+/** Edstellar course list for the Services search (0097). */
+export * from './edstellar-courses.schema';
+
+/** Learner requests for more time on an overdue course (0098). */
+export * from './due-date-extensions.schema';

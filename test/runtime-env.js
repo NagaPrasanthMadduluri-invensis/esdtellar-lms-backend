@@ -10,6 +10,8 @@ const fs = require('node:fs');
 const RUNTIME_DIR = process.env.E2E_RUNTIME_DIR ? path.resolve(__dirname, '..', process.env.E2E_RUNTIME_DIR) : path.join(__dirname, 'runtime');
 const COVERAGE_DIR = process.env.E2E_COVERAGE_DIR ? path.resolve(__dirname, '..', process.env.E2E_COVERAGE_DIR) : path.join(__dirname, '.coverage');
 const FAKE_AI_PORT = Number(process.env.E2E_FAKE_AI_PORT || 3299);
+// The fake HRIS Hub is served by hris.e2e-spec.ts itself on this port.
+const FAKE_HRIS_PORT = Number(process.env.E2E_FAKE_HRIS_PORT || 3298);
 
 function runtimeEnv(databaseUrl, extra = {}) {
   return {
@@ -38,6 +40,7 @@ function runtimeEnv(databaseUrl, extra = {}) {
     UPLOAD_STORAGE_PATH: path.join(RUNTIME_DIR, 'uploads'),
     // No R2 in tests: raw xAPI statements go to a file store under uploads/.
     XAPI_STORE_DRIVER: 'file',
+    HRIS_HUB_URL: `http://127.0.0.1:${FAKE_HRIS_PORT}`,
     ...extra,
   };
 }

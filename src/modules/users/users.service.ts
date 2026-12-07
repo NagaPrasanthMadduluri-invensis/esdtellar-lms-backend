@@ -8,6 +8,7 @@ import {
 
 import { hashPassword } from '@/common/crypto/password.util';
 import { unknownPassword } from '@/common/crypto/unknown-password';
+import { HRIS_FIELDS } from '@/common/hris-fields';
 import { PasswordResetService } from '@/modules/auth/password-reset.service';
 import {
   OptionNotOfferedError,
@@ -207,6 +208,9 @@ export class UsersService {
         manager_id: row.manager_id !== null ? Number(row.manager_id) : null,
         manager_name: row.manager_name ?? null,
         reports_count: Number(row.reports_count ?? 0),
+        // HR sync (0092): from the HRIS Hub, and the fields an Admin changed.
+        from_hr: !!row.from_hr,
+        hris_locked_fields: row.hris_locked_fields ?? [],
         is_active: Number(row.is_active) === 1,
         created_at: row.created_at,
         last_activity: row.last_activity,
@@ -402,6 +406,7 @@ export class UsersService {
 
     const workforce = await this.resolveWorkforceFields(scope, dto);
     const managerId = await this.assertManager(scope, dto.manager_id, userId);
+    const before = await this.repository.hrisState(scope, userId);
 
     const updated = await this.repository.updateProfile(scope, userId, {
       firstName: dto.first_name,
@@ -414,7 +419,50 @@ export class UsersService {
       managerId,
     });
 
-    return { user: { ...updated, is_active: updated.is_active === 1 } };
+    /*
+     * HR locks (0092, owner 2026-12-02): on a person synced from the HRIS
+     * Hub, every HR field this edit CHANGED stops following HR, so the next
+     * sync does not undo the Admin's change. Unchanged fields keep syncing.
+     */
+    let locks: string[] = before?.hris_locked_fields ?? [];
+    if (before?.hub_id) {
+      const norm = (v: string | null | undefined) => (v ?? '').trim();
+      const changed: string[] = [];
+      if (norm(before.first_name) !== norm(dto.first_name)) changed.push('first_name');
+      if (norm(before.last_name) !== norm(dto.last_name)) changed.push('last_name');
+      if (norm(before.email).toLowerCase() !== norm(dto.email).toLowerCase()) changed.push('email');
+      if (before.department_id !== (workforce.department?.id ?? null)) changed.push('department');
+      if (before.location_id !== (workforce.location?.id ?? null)) changed.push('location');
+      if (norm(before.job_role) !== norm(dto.job_role)) changed.push('job_role');
+      if (before.manager_id !== managerId) changed.push('manager');
+      const added = changed.filter((f) => !locks.includes(f));
+      if (added.length > 0) {
+        await this.repository.addHrisLocks(scope, userId, added);
+        locks = [...locks, ...added].sort();
+      }
+    }
+
+    return {
+      user: {
+        ...updated,
+        is_active: updated.is_active === 1,
+        from_hr: !!before?.hub_id,
+        hris_locked_fields: locks,
+      },
+    };
+  }
+
+  /**
+   * "Use HR value again": the field follows HR from the next sync on.
+   * Only the HR field names are accepted (422 otherwise).
+   */
+  async clearHrisLock(scope: OrgScope, userId: number, field: string) {
+    if (!(HRIS_FIELDS as readonly string[]).includes(field)) {
+      throw new UnprocessableEntityException(`Unknown HR field: ${field}`);
+    }
+    const remaining = await this.repository.removeHrisLock(scope, userId, field);
+    if (remaining === null) throw new NotFoundException('User not found');
+    return { hris_locked_fields: remaining };
   }
 
   async setActive(

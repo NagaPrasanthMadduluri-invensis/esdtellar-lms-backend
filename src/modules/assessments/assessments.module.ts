@@ -16,10 +16,11 @@ import { AssessmentsRepository } from './assessments.repository';
 import { AssessmentsService } from './assessments.service';
 import { JourneyGateModule } from '@/modules/journeys/journey-gate.module';
 import { JourneysModule } from '@/modules/journeys/journeys.module';
+import { OverdueLockModule } from '@/modules/due-date-extensions/overdue-lock.module';
 
 /** Imports CertificatesModule so a passing attempt can auto-issue a certificate. */
 @Module({
-  imports: [ActivityModule, CertificatesModule, CompetenciesModule, JourneysModule, JourneyGateModule],
+  imports: [ActivityModule, CertificatesModule, CompetenciesModule, JourneysModule, JourneyGateModule, OverdueLockModule],
   controllers: [
     AllAssessmentsController,
     CourseAssessmentsController,

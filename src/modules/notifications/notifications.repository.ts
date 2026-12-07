@@ -186,6 +186,24 @@ export class NotificationsRepository {
     return rows.map((r) => Number(r.id));
   }
 
+  /** Active admin-portal users whose role holds `permission` (due-date lock, 0098). */
+  async adminRecipientsWithPermission(
+    organizationId: number,
+    permission: string,
+  ): Promise<number[]> {
+    const rows = await this.db.all<{ id: number }>(sql`
+      SELECT u.id
+        FROM users u
+        JOIN roles r ON r.id = u.role_id
+       WHERE u.organization_id = ${organizationId}
+         AND u.is_active = 1
+         AND r.portal = 'admin'
+         AND EXISTS (SELECT 1 FROM role_permissions rp
+                      WHERE rp.role_id = r.id AND rp.permission = ${permission})
+    `);
+    return rows.map((r) => Number(r.id));
+  }
+
   /**
    * Active admins of the PLATFORM org — Edstellar's own staff — and that
    * org's id, which the caller needs for the notification's own

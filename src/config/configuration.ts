@@ -107,6 +107,16 @@ export interface AppConfig {
      */
     days: Record<string, number>;
   };
+  /**
+   * HR sync from the HRIS Hub (0092). The Hub's address is server config; the
+   * key and the Hub company are per organization, stored encrypted in the
+   * database. Empty `hubUrl` = the feature answers 503 "not configured".
+   */
+  hris: {
+    hubUrl: string;
+    /** AES key for the stored Hub keys. Falls back to MFA_ENCRYPTION_KEY. */
+    encryptionKey: string;
+  };
   xapi: {
     /** 'r2' keeps raw statements in Cloudflare R2; 'file' on local disk (tests). */
     storeDriver: 'r2' | 'file';
@@ -351,6 +361,10 @@ export default (): AppConfig => ({
   },
   // xAPI receive (0090): where raw statements are kept. 'r2' (default) or
   // 'file' (under UPLOAD_STORAGE_PATH, for tests and machines without R2).
+  hris: {
+    hubUrl: (process.env.HRIS_HUB_URL ?? '').trim().replace(/\/+$/, ''),
+    encryptionKey: process.env.HRIS_ENCRYPTION_KEY || process.env.MFA_ENCRYPTION_KEY || '',
+  },
   xapi: {
     storeDriver: process.env.XAPI_STORE_DRIVER === 'file' ? 'file' : 'r2',
   },

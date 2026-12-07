@@ -100,6 +100,8 @@ export class RetentionRepository {
    * | external certifications | record kept, name on certificate replaced, the scan released |
    * | SCORM tracking / attempts | learner name and id removed from the saved data model |
    * | data_requests | what they wrote removed; the request's type, status and dates kept as evidence |
+   * | service_request_messages | their messages: author name to the tombstone, the text kept except their name and email, which are replaced like other free text |
+   * | service_requests | ones they filed: contact name and email to the tombstone and dummy, the contact name and phone inside the training details cleared. Their name and email replaced inside any request's note, answers and training details in the org |
    * | user_mfa, reset tokens | deleted |
    * | point_adjustments | rows kept so totals stay consistent; the free-text reason replaced with "Removed" |
    * | consent_events | rows kept as the record of what was agreed; IP and browser cleared |
@@ -155,6 +157,26 @@ export class RetentionRepository {
     await this.db.transaction(async (tx) => {
       const q = async <T = Record<string, unknown>>(query: SQL): Promise<T[]> =>
         ((await tx.execute(query)) as unknown as { rows: T[] }).rows;
+
+      /* service requests: the conversation and the contact copies */
+      await q(sql`UPDATE service_request_messages SET author_name = ${TOMBSTONE}
+                   WHERE author_user_id = ${userId} AND organization_id = ${org}`);
+      await q(sql`UPDATE service_requests
+                     SET contact_name = ${TOMBSTONE}, contact_email = ${dummyEmail},
+                         training = CASE WHEN training IS NULL THEN NULL
+                                         ELSE training || jsonb_build_object('contact_name', NULL, 'contact_phone', NULL) END
+                   WHERE requested_by = ${userId} AND organization_id = ${org}`);
+      /* their name or email written into anyone's message or request text */
+      await q(sql`UPDATE service_request_messages SET body = ${scrub(sql`body`)}
+                   WHERE organization_id = ${org} AND ${contains(sql`coalesce(body, '')`)}`);
+      await q(sql`UPDATE service_requests
+                     SET response_note = ${scrub(sql`response_note`)},
+                         answers = ${scrub(sql`answers::text`)}::jsonb,
+                         training = ${scrub(sql`training::text`)}::jsonb
+                   WHERE organization_id = ${org}
+                     AND (${contains(sql`coalesce(response_note, '')`)}
+                          OR ${contains(sql`coalesce(answers::text, '')`)}
+                          OR ${contains(sql`coalesce(training::text, '')`)})`);
 
       /* manual point adjustments: the free-text reason names the learner; the row is kept so totals stay consistent */
       await q(sql`UPDATE point_adjustments SET reason = 'Removed'
@@ -435,6 +457,8 @@ export class RetentionRepository {
       await q(sql`DELETE FROM point_adjustments WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM scoring_rule_sets WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM scoring_locks WHERE organization_id = ${organizationId}`);
+      await q(sql`DELETE FROM service_request_messages WHERE organization_id = ${organizationId}`);
+      await q(sql`DELETE FROM service_requests WHERE organization_id = ${organizationId}`);
       await q(sql`UPDATE organizations SET data_deleted_at = now(), is_active = 0,
                          contact_name = NULL, contact_email = NULL
                    WHERE id = ${organizationId}`);

@@ -156,7 +156,9 @@ CREATE TABLE public.assessment_questions (
     sort_order integer DEFAULT 0 NOT NULL,
     organization_id integer NOT NULL,
     question_type text DEFAULT 'mcq'::text NOT NULL,
-    correct_answer text
+    correct_answer text,
+    explanation text,
+    image_url text
 );
 
 
@@ -460,6 +462,8 @@ CREATE TABLE public.community_reactions (
     post_id integer,
     reply_id integer,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    kind text DEFAULT 'like'::text NOT NULL,
+    CONSTRAINT community_reactions_kind_check CHECK ((kind = ANY (ARRAY['like'::text, 'helpful'::text, 'insightful'::text, 'thanks'::text, 'great_explanation'::text, 'agree'::text]))),
     CONSTRAINT community_reactions_one_target CHECK (((((post_id IS NOT NULL))::integer + ((reply_id IS NOT NULL))::integer) = 1))
 );
 
@@ -498,7 +502,8 @@ CREATE TABLE public.community_replies (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     edited_at timestamp with time zone,
     deleted_at timestamp with time zone,
-    deleted_by integer
+    deleted_by integer,
+    parent_reply_id integer
 );
 
 
@@ -687,7 +692,8 @@ CREATE TABLE public.courses (
     feedback_template_id integer,
     self_enrol integer DEFAULT 0 NOT NULL,
     external_certification_id integer,
-    public_id uuid DEFAULT gen_random_uuid()
+    public_id uuid DEFAULT gen_random_uuid(),
+    xapi_completion_id integer
 );
 
 
@@ -790,6 +796,43 @@ ALTER SEQUENCE public.direct_messages_id_seq OWNED BY public.direct_messages.id;
 
 
 --
+-- Name: edstellar_courses; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.edstellar_courses (
+    id integer NOT NULL,
+    public_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    name text NOT NULL,
+    category text NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    is_active boolean DEFAULT true NOT NULL,
+    search tsvector GENERATED ALWAYS AS (((setweight(to_tsvector('simple'::regconfig, COALESCE(name, ''::text)), 'A'::"char") || setweight(to_tsvector('simple'::regconfig, COALESCE(category, ''::text)), 'B'::"char")) || setweight(to_tsvector('simple'::regconfig, COALESCE(description, ''::text)), 'C'::"char"))) STORED,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: edstellar_courses_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.edstellar_courses_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: edstellar_courses_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.edstellar_courses_id_seq OWNED BY public.edstellar_courses.id;
+
+
+--
 -- Name: email_outbox; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -819,6 +862,7 @@ CREATE TABLE public.email_outbox (
     org_logo_url text,
     facts jsonb,
     subject_name text,
+    attachments jsonb,
     CONSTRAINT email_outbox_policy_check CHECK ((policy = ANY (ARRAY['transactional'::text, 'announcement'::text]))),
     CONSTRAINT email_outbox_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'sending'::text, 'sent'::text, 'failed'::text, 'suppressed'::text])))
 );
@@ -938,6 +982,48 @@ CREATE SEQUENCE public.external_certifications_id_seq
 --
 
 ALTER SEQUENCE public.external_certifications_id_seq OWNED BY public.external_certifications.id;
+
+
+--
+-- Name: external_completions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.external_completions (
+    id integer NOT NULL,
+    organization_id integer NOT NULL,
+    user_id integer NOT NULL,
+    connection_id integer NOT NULL,
+    activity_id text NOT NULL,
+    title text NOT NULL,
+    provider_name text NOT NULL,
+    completed_at timestamp with time zone NOT NULL,
+    hours numeric(6,2) DEFAULT 0 NOT NULL,
+    score numeric(5,2),
+    passed boolean,
+    source text DEFAULT 'xapi'::text NOT NULL,
+    course_id integer,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: external_completions_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.external_completions_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: external_completions_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.external_completions_id_seq OWNED BY public.external_completions.id;
 
 
 --
@@ -1204,6 +1290,40 @@ ALTER SEQUENCE public.journeys_id_seq OWNED BY public.journeys.id;
 
 
 --
+-- Name: learner_milestones; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.learner_milestones (
+    id integer NOT NULL,
+    organization_id integer NOT NULL,
+    user_id integer NOT NULL,
+    kind text NOT NULL,
+    value integer NOT NULL,
+    reached_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: learner_milestones_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.learner_milestones_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: learner_milestones_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.learner_milestones_id_seq OWNED BY public.learner_milestones.id;
+
+
+--
 -- Name: lesson_resources; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1366,6 +1486,16 @@ ALTER SEQUENCE public.mfa_email_codes_id_seq OWNED BY public.mfa_email_codes.id;
 
 
 --
+-- Name: migration_backfills; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.migration_backfills (
+    name text NOT NULL,
+    applied_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
 -- Name: notifications; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1381,7 +1511,8 @@ CREATE TABLE public.notifications (
     subject_id integer,
     actor_name text,
     read_at timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    celebrated_at timestamp with time zone
 );
 
 
@@ -1403,6 +1534,59 @@ CREATE SEQUENCE public.notifications_id_seq
 --
 
 ALTER SEQUENCE public.notifications_id_seq OWNED BY public.notifications.id;
+
+
+--
+-- Name: organization_departments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.organization_departments (
+    id integer NOT NULL,
+    public_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    organization_id integer NOT NULL,
+    name text NOT NULL,
+    hub_id text,
+    remote_id text,
+    is_active integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: organization_departments_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.organization_departments_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: organization_departments_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.organization_departments_id_seq OWNED BY public.organization_departments.id;
+
+
+--
+-- Name: organization_hris_connections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.organization_hris_connections (
+    organization_id integer NOT NULL,
+    hub_company_id text NOT NULL,
+    hub_company_name text,
+    api_key_enc text NOT NULL,
+    api_key_last4 text NOT NULL,
+    last_synced_at timestamp with time zone,
+    last_sync_summary jsonb,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
 
 
 --
@@ -1452,7 +1636,10 @@ CREATE TABLE public.organization_locations (
     state_name text,
     is_active integer DEFAULT 1 NOT NULL,
     sort_order integer DEFAULT 0 NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    public_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    hub_id text,
+    remote_id text
 );
 
 
@@ -1510,7 +1697,10 @@ CREATE TABLE public.organizations (
     leaderboard_enabled integer DEFAULT 1 NOT NULL,
     leaderboard_name_display text DEFAULT 'initial'::text NOT NULL,
     data_deletion_due_at timestamp with time zone,
-    data_deleted_at timestamp with time zone
+    data_deleted_at timestamp with time zone,
+    default_locale text DEFAULT 'en'::text NOT NULL,
+    linkedin_page_id text,
+    CONSTRAINT organizations_default_locale_check CHECK ((default_locale = ANY (ARRAY['en'::text, 'es'::text, 'fr'::text, 'ar'::text, 'pt-BR'::text])))
 );
 
 
@@ -1567,6 +1757,47 @@ CREATE SEQUENCE public.password_reset_tokens_id_seq
 --
 
 ALTER SEQUENCE public.password_reset_tokens_id_seq OWNED BY public.password_reset_tokens.id;
+
+
+--
+-- Name: point_adjustments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.point_adjustments (
+    id integer NOT NULL,
+    public_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    organization_id integer NOT NULL,
+    user_id integer NOT NULL,
+    delta integer NOT NULL,
+    mode text NOT NULL,
+    reason text NOT NULL,
+    created_by integer,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    reverses_id integer,
+    CONSTRAINT point_adjustments_delta_check CHECK ((delta <> 0)),
+    CONSTRAINT point_adjustments_mode_check CHECK ((mode = ANY (ARRAY['add'::text, 'set'::text, 'undo'::text]))),
+    CONSTRAINT point_adjustments_reason_check CHECK (((char_length(reason) >= 1) AND (char_length(reason) <= 200)))
+);
+
+
+--
+-- Name: point_adjustments_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.point_adjustments_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: point_adjustments_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.point_adjustments_id_seq OWNED BY public.point_adjustments.id;
 
 
 --
@@ -1667,6 +1898,55 @@ ALTER SEQUENCE public.roles_id_seq OWNED BY public.roles.id;
 
 
 --
+-- Name: scoring_locks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.scoring_locks (
+    organization_id integer NOT NULL,
+    locked_by integer,
+    locked_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: scoring_rule_sets; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.scoring_rule_sets (
+    id integer NOT NULL,
+    organization_id integer NOT NULL,
+    version integer NOT NULL,
+    rule_values jsonb NOT NULL,
+    rule_enabled jsonb NOT NULL,
+    gamification_enabled boolean DEFAULT true NOT NULL,
+    source text NOT NULL,
+    effective_from timestamp with time zone DEFAULT now() NOT NULL,
+    saved_by integer,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: scoring_rule_sets_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.scoring_rule_sets_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: scoring_rule_sets_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.scoring_rule_sets_id_seq OWNED BY public.scoring_rule_sets.id;
+
+
+--
 -- Name: scorm_attempts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1762,7 +2042,12 @@ CREATE TABLE public.scorm_packages (
     organization_id integer NOT NULL,
     storage_prefix text,
     claimed_at timestamp with time zone DEFAULT now(),
-    public_id uuid DEFAULT gen_random_uuid()
+    public_id uuid DEFAULT gen_random_uuid(),
+    standard text DEFAULT 'scorm'::text NOT NULL,
+    activity_id text,
+    cmi5_move_on text,
+    cmi5_mastery_score numeric(4,3),
+    CONSTRAINT scorm_packages_standard_check CHECK ((standard = ANY (ARRAY['scorm'::text, 'tincan'::text, 'cmi5'::text])))
 );
 
 
@@ -1967,6 +2252,48 @@ ALTER SEQUENCE public.security_incidents_id_seq OWNED BY public.security_inciden
 
 
 --
+-- Name: service_request_messages; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.service_request_messages (
+    id integer NOT NULL,
+    request_id integer NOT NULL,
+    organization_id integer NOT NULL,
+    kind text NOT NULL,
+    side text NOT NULL,
+    author_user_id integer,
+    author_name text NOT NULL,
+    body text,
+    status_from text,
+    status_to text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT service_request_messages_body_check CHECK (((body IS NULL) OR (char_length(body) <= 2000))),
+    CONSTRAINT service_request_messages_kind_check CHECK ((kind = ANY (ARRAY['message'::text, 'status'::text]))),
+    CONSTRAINT service_request_messages_side_check CHECK ((side = ANY (ARRAY['org'::text, 'edstellar'::text])))
+);
+
+
+--
+-- Name: service_request_messages_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.service_request_messages_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: service_request_messages_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.service_request_messages_id_seq OWNED BY public.service_request_messages.id;
+
+
+--
 -- Name: service_requests; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1984,7 +2311,12 @@ CREATE TABLE public.service_requests (
     contact_name text NOT NULL,
     contact_email text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    kind text DEFAULT 'service'::text NOT NULL,
+    courses jsonb DEFAULT '[]'::jsonb NOT NULL,
+    training jsonb,
+    org_last_read_at timestamp with time zone,
+    edstellar_last_read_at timestamp with time zone
 );
 
 
@@ -2047,6 +2379,41 @@ ALTER SEQUENCE public.session_attendance_id_seq OWNED BY public.session_attendan
 
 
 --
+-- Name: session_batch_members; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.session_batch_members (
+    id integer NOT NULL,
+    organization_id integer NOT NULL,
+    session_id integer NOT NULL,
+    session_date_id integer NOT NULL,
+    batch_id integer NOT NULL,
+    user_id integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: session_batch_members_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.session_batch_members_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: session_batch_members_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.session_batch_members_id_seq OWNED BY public.session_batch_members.id;
+
+
+--
 -- Name: session_batches; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2062,7 +2429,9 @@ CREATE TABLE public.session_batches (
     capacity integer,
     trainer_user_id integer,
     status text DEFAULT 'scheduled'::text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    end_date text,
+    session_date_id integer
 );
 
 
@@ -2084,6 +2453,84 @@ CREATE SEQUENCE public.session_batches_id_seq
 --
 
 ALTER SEQUENCE public.session_batches_id_seq OWNED BY public.session_batches.id;
+
+
+--
+-- Name: session_dates; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.session_dates (
+    id integer NOT NULL,
+    organization_id integer NOT NULL,
+    session_id integer NOT NULL,
+    date text NOT NULL,
+    original_date text NOT NULL,
+    previous_date text,
+    change text,
+    changed_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT session_dates_change_check CHECK ((change = ANY (ARRAY['postponed'::text, 'preponed'::text])))
+);
+
+
+--
+-- Name: session_dates_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.session_dates_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: session_dates_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.session_dates_id_seq OWNED BY public.session_dates.id;
+
+
+--
+-- Name: session_day_attendance; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.session_day_attendance (
+    id integer NOT NULL,
+    organization_id integer NOT NULL,
+    session_id integer NOT NULL,
+    session_date_id integer NOT NULL,
+    user_id integer NOT NULL,
+    status text,
+    join_time text,
+    notes text,
+    marked_by integer,
+    is_locked integer DEFAULT 0 NOT NULL,
+    marked_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT session_day_attendance_status_check CHECK ((status = ANY (ARRAY['present'::text, 'absent'::text, 'late'::text, 'partial'::text, 'excused'::text])))
+);
+
+
+--
+-- Name: session_day_attendance_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.session_day_attendance_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: session_day_attendance_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.session_day_attendance_id_seq OWNED BY public.session_day_attendance.id;
 
 
 --
@@ -2169,7 +2616,8 @@ CREATE TABLE public.session_waitlist (
     organization_id integer NOT NULL,
     session_id integer NOT NULL,
     user_id integer NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    batch_id integer
 );
 
 
@@ -2216,7 +2664,8 @@ CREATE TABLE public.sessions (
     trainer_user_id integer,
     archived_at timestamp with time zone,
     enroll_mode text DEFAULT 'assigned'::text NOT NULL,
-    public_id uuid DEFAULT gen_random_uuid()
+    public_id uuid DEFAULT gen_random_uuid(),
+    end_date text
 );
 
 
@@ -2589,7 +3038,14 @@ CREATE TABLE public.users (
     consented_at timestamp with time zone,
     deactivated_at timestamp with time zone,
     anonymized_at timestamp with time zone,
-    leaderboard_hidden integer DEFAULT 0 NOT NULL
+    leaderboard_hidden integer DEFAULT 0 NOT NULL,
+    locale text,
+    department_id integer,
+    location_id integer,
+    hub_id text,
+    remote_id text,
+    hris_locked_fields text[] DEFAULT '{}'::text[] NOT NULL,
+    CONSTRAINT users_locale_check CHECK (((locale IS NULL) OR (locale = ANY (ARRAY['en'::text, 'es'::text, 'fr'::text, 'ar'::text, 'pt-BR'::text]))))
 );
 
 
@@ -2611,6 +3067,165 @@ CREATE SEQUENCE public.users_id_seq
 --
 
 ALTER SEQUENCE public.users_id_seq OWNED BY public.users.id;
+
+
+--
+-- Name: xapi_connections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.xapi_connections (
+    id integer NOT NULL,
+    organization_id integer NOT NULL,
+    name text NOT NULL,
+    client_id text NOT NULL,
+    secret_hash text NOT NULL,
+    default_hours numeric(6,2),
+    created_by integer,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    revoked_at timestamp with time zone,
+    last_used_at timestamp with time zone
+);
+
+
+--
+-- Name: xapi_connections_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.xapi_connections_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: xapi_connections_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.xapi_connections_id_seq OWNED BY public.xapi_connections.id;
+
+
+--
+-- Name: xapi_launches; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.xapi_launches (
+    id integer NOT NULL,
+    organization_id integer NOT NULL,
+    user_id integer NOT NULL,
+    package_id integer NOT NULL,
+    registration uuid NOT NULL,
+    secret_hash text NOT NULL,
+    fetch_hash text,
+    fetch_used_at timestamp with time zone,
+    expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: xapi_launches_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.xapi_launches_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: xapi_launches_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.xapi_launches_id_seq OWNED BY public.xapi_launches.id;
+
+
+--
+-- Name: xapi_state; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.xapi_state (
+    id integer NOT NULL,
+    organization_id integer NOT NULL,
+    user_id integer NOT NULL,
+    package_id integer NOT NULL,
+    activity_id text NOT NULL,
+    registration text DEFAULT ''::text NOT NULL,
+    state_id text NOT NULL,
+    content text NOT NULL,
+    content_type text DEFAULT 'application/octet-stream'::text NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: xapi_state_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.xapi_state_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: xapi_state_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.xapi_state_id_seq OWNED BY public.xapi_state.id;
+
+
+--
+-- Name: xapi_statements; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.xapi_statements (
+    id integer NOT NULL,
+    organization_id integer NOT NULL,
+    connection_id integer,
+    statement_id uuid NOT NULL,
+    verb_id text NOT NULL,
+    activity_id text NOT NULL,
+    activity_name text,
+    actor_email text,
+    r2_key text NOT NULL,
+    raw_pending jsonb,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    outcome text DEFAULT 'ignored'::text NOT NULL,
+    user_id integer,
+    external_completion_id integer,
+    launch_id integer,
+    package_id integer,
+    CONSTRAINT xapi_statements_outcome_check CHECK ((outcome = ANY (ARRAY['matched'::text, 'unmatched'::text, 'ignored'::text, 'discarded'::text])))
+);
+
+
+--
+-- Name: xapi_statements_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.xapi_statements_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: xapi_statements_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.xapi_statements_id_seq OWNED BY public.xapi_statements.id;
 
 
 --
@@ -2747,6 +3362,13 @@ ALTER TABLE ONLY public.direct_messages ALTER COLUMN id SET DEFAULT nextval('pub
 
 
 --
+-- Name: edstellar_courses id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.edstellar_courses ALTER COLUMN id SET DEFAULT nextval('public.edstellar_courses_id_seq'::regclass);
+
+
+--
 -- Name: email_outbox id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -2765,6 +3387,13 @@ ALTER TABLE ONLY public.engagement_daily ALTER COLUMN id SET DEFAULT nextval('pu
 --
 
 ALTER TABLE ONLY public.external_certifications ALTER COLUMN id SET DEFAULT nextval('public.external_certifications_id_seq'::regclass);
+
+
+--
+-- Name: external_completions id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.external_completions ALTER COLUMN id SET DEFAULT nextval('public.external_completions_id_seq'::regclass);
 
 
 --
@@ -2817,6 +3446,13 @@ ALTER TABLE ONLY public.journeys ALTER COLUMN id SET DEFAULT nextval('public.jou
 
 
 --
+-- Name: learner_milestones id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.learner_milestones ALTER COLUMN id SET DEFAULT nextval('public.learner_milestones_id_seq'::regclass);
+
+
+--
 -- Name: lesson_resources id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -2852,6 +3488,13 @@ ALTER TABLE ONLY public.notifications ALTER COLUMN id SET DEFAULT nextval('publi
 
 
 --
+-- Name: organization_departments id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.organization_departments ALTER COLUMN id SET DEFAULT nextval('public.organization_departments_id_seq'::regclass);
+
+
+--
 -- Name: organization_job_levels id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -2880,6 +3523,13 @@ ALTER TABLE ONLY public.password_reset_tokens ALTER COLUMN id SET DEFAULT nextva
 
 
 --
+-- Name: point_adjustments id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.point_adjustments ALTER COLUMN id SET DEFAULT nextval('public.point_adjustments_id_seq'::regclass);
+
+
+--
 -- Name: referrals id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -2891,6 +3541,13 @@ ALTER TABLE ONLY public.referrals ALTER COLUMN id SET DEFAULT nextval('public.re
 --
 
 ALTER TABLE ONLY public.roles ALTER COLUMN id SET DEFAULT nextval('public.roles_id_seq'::regclass);
+
+
+--
+-- Name: scoring_rule_sets id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.scoring_rule_sets ALTER COLUMN id SET DEFAULT nextval('public.scoring_rule_sets_id_seq'::regclass);
 
 
 --
@@ -2943,6 +3600,13 @@ ALTER TABLE ONLY public.security_incidents ALTER COLUMN id SET DEFAULT nextval('
 
 
 --
+-- Name: service_request_messages id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.service_request_messages ALTER COLUMN id SET DEFAULT nextval('public.service_request_messages_id_seq'::regclass);
+
+
+--
 -- Name: service_requests id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -2957,10 +3621,31 @@ ALTER TABLE ONLY public.session_attendance ALTER COLUMN id SET DEFAULT nextval('
 
 
 --
+-- Name: session_batch_members id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_batch_members ALTER COLUMN id SET DEFAULT nextval('public.session_batch_members_id_seq'::regclass);
+
+
+--
 -- Name: session_batches id; Type: DEFAULT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.session_batches ALTER COLUMN id SET DEFAULT nextval('public.session_batches_id_seq'::regclass);
+
+
+--
+-- Name: session_dates id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_dates ALTER COLUMN id SET DEFAULT nextval('public.session_dates_id_seq'::regclass);
+
+
+--
+-- Name: session_day_attendance id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_day_attendance ALTER COLUMN id SET DEFAULT nextval('public.session_day_attendance_id_seq'::regclass);
 
 
 --
@@ -3052,6 +3737,34 @@ ALTER TABLE ONLY public.user_skills ALTER COLUMN id SET DEFAULT nextval('public.
 --
 
 ALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT nextval('public.users_id_seq'::regclass);
+
+
+--
+-- Name: xapi_connections id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_connections ALTER COLUMN id SET DEFAULT nextval('public.xapi_connections_id_seq'::regclass);
+
+
+--
+-- Name: xapi_launches id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_launches ALTER COLUMN id SET DEFAULT nextval('public.xapi_launches_id_seq'::regclass);
+
+
+--
+-- Name: xapi_state id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_state ALTER COLUMN id SET DEFAULT nextval('public.xapi_state_id_seq'::regclass);
+
+
+--
+-- Name: xapi_statements id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_statements ALTER COLUMN id SET DEFAULT nextval('public.xapi_statements_id_seq'::regclass);
 
 
 --
@@ -3279,6 +3992,14 @@ ALTER TABLE ONLY public.direct_messages
 
 
 --
+-- Name: edstellar_courses edstellar_courses_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.edstellar_courses
+    ADD CONSTRAINT edstellar_courses_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: email_outbox email_outbox_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3308,6 +4029,22 @@ ALTER TABLE ONLY public.engagement_daily
 
 ALTER TABLE ONLY public.external_certifications
     ADD CONSTRAINT external_certifications_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: external_completions external_completions_organization_id_user_id_connection_id__key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.external_completions
+    ADD CONSTRAINT external_completions_organization_id_user_id_connection_id__key UNIQUE (organization_id, user_id, connection_id, activity_id);
+
+
+--
+-- Name: external_completions external_completions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.external_completions
+    ADD CONSTRAINT external_completions_pkey PRIMARY KEY (id);
 
 
 --
@@ -3391,6 +4128,22 @@ ALTER TABLE ONLY public.journeys
 
 
 --
+-- Name: learner_milestones learner_milestones_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.learner_milestones
+    ADD CONSTRAINT learner_milestones_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: learner_milestones learner_milestones_user_id_kind_value_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.learner_milestones
+    ADD CONSTRAINT learner_milestones_user_id_kind_value_key UNIQUE (user_id, kind, value);
+
+
+--
 -- Name: lesson_resources lesson_resources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3439,11 +4192,35 @@ ALTER TABLE ONLY public.mfa_email_codes
 
 
 --
+-- Name: migration_backfills migration_backfills_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.migration_backfills
+    ADD CONSTRAINT migration_backfills_pkey PRIMARY KEY (name);
+
+
+--
 -- Name: notifications notifications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.notifications
     ADD CONSTRAINT notifications_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: organization_departments organization_departments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.organization_departments
+    ADD CONSTRAINT organization_departments_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: organization_hris_connections organization_hris_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.organization_hris_connections
+    ADD CONSTRAINT organization_hris_connections_pkey PRIMARY KEY (organization_id);
 
 
 --
@@ -3487,6 +4264,14 @@ ALTER TABLE ONLY public.password_reset_tokens
 
 
 --
+-- Name: point_adjustments point_adjustments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.point_adjustments
+    ADD CONSTRAINT point_adjustments_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: referrals referrals_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3524,6 +4309,22 @@ ALTER TABLE ONLY public.roles
 
 ALTER TABLE ONLY public.roles
     ADD CONSTRAINT roles_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: scoring_locks scoring_locks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.scoring_locks
+    ADD CONSTRAINT scoring_locks_pkey PRIMARY KEY (organization_id);
+
+
+--
+-- Name: scoring_rule_sets scoring_rule_sets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.scoring_rule_sets
+    ADD CONSTRAINT scoring_rule_sets_pkey PRIMARY KEY (id);
 
 
 --
@@ -3615,6 +4416,14 @@ ALTER TABLE ONLY public.security_incidents
 
 
 --
+-- Name: service_request_messages service_request_messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.service_request_messages
+    ADD CONSTRAINT service_request_messages_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: service_requests service_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3639,11 +4448,59 @@ ALTER TABLE ONLY public.session_attendance
 
 
 --
+-- Name: session_batch_members session_batch_members_date_user_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_batch_members
+    ADD CONSTRAINT session_batch_members_date_user_unique UNIQUE (session_date_id, user_id);
+
+
+--
+-- Name: session_batch_members session_batch_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_batch_members
+    ADD CONSTRAINT session_batch_members_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: session_batches session_batches_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.session_batches
     ADD CONSTRAINT session_batches_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: session_dates session_dates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_dates
+    ADD CONSTRAINT session_dates_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: session_dates session_dates_session_date_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_dates
+    ADD CONSTRAINT session_dates_session_date_unique UNIQUE (session_id, date);
+
+
+--
+-- Name: session_day_attendance session_day_attendance_date_user_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_day_attendance
+    ADD CONSTRAINT session_day_attendance_date_user_unique UNIQUE (session_date_id, user_id);
+
+
+--
+-- Name: session_day_attendance session_day_attendance_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_day_attendance
+    ADD CONSTRAINT session_day_attendance_pkey PRIMARY KEY (id);
 
 
 --
@@ -3855,6 +4712,70 @@ ALTER TABLE ONLY public.users
 
 
 --
+-- Name: xapi_connections xapi_connections_client_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_connections
+    ADD CONSTRAINT xapi_connections_client_id_key UNIQUE (client_id);
+
+
+--
+-- Name: xapi_connections xapi_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_connections
+    ADD CONSTRAINT xapi_connections_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: xapi_launches xapi_launches_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_launches
+    ADD CONSTRAINT xapi_launches_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: xapi_launches xapi_launches_registration_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_launches
+    ADD CONSTRAINT xapi_launches_registration_key UNIQUE (registration);
+
+
+--
+-- Name: xapi_state xapi_state_organization_id_user_id_package_id_activity_id_r_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_state
+    ADD CONSTRAINT xapi_state_organization_id_user_id_package_id_activity_id_r_key UNIQUE (organization_id, user_id, package_id, activity_id, registration, state_id);
+
+
+--
+-- Name: xapi_state xapi_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_state
+    ADD CONSTRAINT xapi_state_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: xapi_statements xapi_statements_organization_id_statement_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_statements
+    ADD CONSTRAINT xapi_statements_organization_id_statement_id_key UNIQUE (organization_id, statement_id);
+
+
+--
+-- Name: xapi_statements xapi_statements_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_statements
+    ADD CONSTRAINT xapi_statements_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: ai_insights_subject_key; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3936,6 +4857,13 @@ CREATE UNIQUE INDEX courses_public_id_key ON public.courses USING btree (public_
 --
 
 CREATE UNIQUE INDEX courses_session_unique ON public.courses USING btree (session_id);
+
+
+--
+-- Name: edstellar_courses_public_id_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX edstellar_courses_public_id_key ON public.edstellar_courses USING btree (public_id);
 
 
 --
@@ -4135,6 +5063,13 @@ CREATE INDEX idx_community_reactions_org ON public.community_reactions USING btr
 
 
 --
+-- Name: idx_community_reactions_post_kind; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_community_reactions_post_kind ON public.community_reactions USING btree (post_id, kind) WHERE (post_id IS NOT NULL);
+
+
+--
 -- Name: idx_community_replies_org; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4142,10 +5077,24 @@ CREATE INDEX idx_community_replies_org ON public.community_replies USING btree (
 
 
 --
+-- Name: idx_community_replies_parent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_community_replies_parent ON public.community_replies USING btree (parent_reply_id) WHERE (parent_reply_id IS NOT NULL);
+
+
+--
 -- Name: idx_community_replies_post; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX idx_community_replies_post ON public.community_replies USING btree (post_id, created_at);
+
+
+--
+-- Name: idx_community_replies_user; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_community_replies_user ON public.community_replies USING btree (user_id);
 
 
 --
@@ -4261,6 +5210,27 @@ CREATE INDEX idx_dm_sender_recipient ON public.direct_messages USING btree (send
 
 
 --
+-- Name: idx_edstellar_courses_category_name; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_edstellar_courses_category_name ON public.edstellar_courses USING btree (category, name) WHERE is_active;
+
+
+--
+-- Name: idx_edstellar_courses_name_category; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_edstellar_courses_name_category ON public.edstellar_courses USING btree (lower(name), lower(category));
+
+
+--
+-- Name: idx_edstellar_courses_search; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_edstellar_courses_search ON public.edstellar_courses USING gin (search);
+
+
+--
 -- Name: idx_email_outbox_claimable; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4328,6 +5298,13 @@ CREATE INDEX idx_external_certs_org_status ON public.external_certifications USI
 --
 
 CREATE INDEX idx_external_certs_user ON public.external_certifications USING btree (user_id, created_at DESC);
+
+
+--
+-- Name: idx_external_completions_org_user; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_external_completions_org_user ON public.external_completions USING btree (organization_id, user_id);
 
 
 --
@@ -4478,6 +5455,34 @@ CREATE INDEX idx_options_question ON public.assessment_options USING btree (ques
 
 
 --
+-- Name: idx_org_departments_hub_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_org_departments_hub_id ON public.organization_departments USING btree (organization_id, hub_id) WHERE (hub_id IS NOT NULL);
+
+
+--
+-- Name: idx_org_departments_org_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_org_departments_org_id ON public.organization_departments USING btree (organization_id, id);
+
+
+--
+-- Name: idx_org_departments_public_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_org_departments_public_id ON public.organization_departments USING btree (public_id);
+
+
+--
+-- Name: idx_org_departments_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_org_departments_unique ON public.organization_departments USING btree (organization_id, lower(name));
+
+
+--
 -- Name: idx_org_job_levels_org; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4492,10 +5497,31 @@ CREATE UNIQUE INDEX idx_org_job_levels_unique ON public.organization_job_levels 
 
 
 --
+-- Name: idx_org_locations_hub_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_org_locations_hub_id ON public.organization_locations USING btree (organization_id, hub_id) WHERE (hub_id IS NOT NULL);
+
+
+--
 -- Name: idx_org_locations_org; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX idx_org_locations_org ON public.organization_locations USING btree (organization_id, sort_order);
+
+
+--
+-- Name: idx_org_locations_org_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_org_locations_org_id ON public.organization_locations USING btree (organization_id, id);
+
+
+--
+-- Name: idx_org_locations_public_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_org_locations_public_id ON public.organization_locations USING btree (public_id);
 
 
 --
@@ -4524,6 +5550,20 @@ CREATE INDEX idx_organizations_data_deletion ON public.organizations USING btree
 --
 
 CREATE INDEX idx_password_reset_user ON public.password_reset_tokens USING btree (user_id, created_at DESC);
+
+
+--
+-- Name: idx_point_adjustments_org_created; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_point_adjustments_org_created ON public.point_adjustments USING btree (organization_id, created_at DESC);
+
+
+--
+-- Name: idx_point_adjustments_org_user; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_point_adjustments_org_user ON public.point_adjustments USING btree (organization_id, user_id, created_at);
 
 
 --
@@ -4573,6 +5613,13 @@ CREATE INDEX idx_roles_org ON public.roles USING btree (organization_id);
 --
 
 CREATE INDEX idx_roster_user ON public.session_roster USING btree (user_id);
+
+
+--
+-- Name: idx_scoring_rule_sets_org_from; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_scoring_rule_sets_org_from ON public.scoring_rule_sets USING btree (organization_id, effective_from);
 
 
 --
@@ -4709,6 +5756,27 @@ CREATE INDEX idx_security_incidents_discovered ON public.security_incidents USIN
 
 
 --
+-- Name: idx_service_request_messages_request; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_service_request_messages_request ON public.service_request_messages USING btree (request_id, created_at);
+
+
+--
+-- Name: idx_service_request_messages_request_side; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_service_request_messages_request_side ON public.service_request_messages USING btree (request_id, side, created_at);
+
+
+--
+-- Name: idx_service_requests_kind_created; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_service_requests_kind_created ON public.service_requests USING btree (kind, created_at DESC);
+
+
+--
 -- Name: idx_service_requests_org_created; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4730,6 +5798,34 @@ CREATE INDEX idx_session_attendance_org_session ON public.session_attendance USI
 
 
 --
+-- Name: idx_session_batch_members_batch; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_session_batch_members_batch ON public.session_batch_members USING btree (batch_id);
+
+
+--
+-- Name: idx_session_batch_members_org; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_session_batch_members_org ON public.session_batch_members USING btree (organization_id, session_id);
+
+
+--
+-- Name: idx_session_batch_members_session_user; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_session_batch_members_session_user ON public.session_batch_members USING btree (session_id, user_id);
+
+
+--
+-- Name: idx_session_batches_date_no; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_session_batches_date_no ON public.session_batches USING btree (session_date_id, batch_no);
+
+
+--
 -- Name: idx_session_batches_org; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4744,10 +5840,24 @@ CREATE INDEX idx_session_batches_session ON public.session_batches USING btree (
 
 
 --
--- Name: idx_session_batches_session_no; Type: INDEX; Schema: public; Owner: -
+-- Name: idx_session_dates_org; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX idx_session_batches_session_no ON public.session_batches USING btree (session_id, batch_no);
+CREATE INDEX idx_session_dates_org ON public.session_dates USING btree (organization_id, session_id);
+
+
+--
+-- Name: idx_session_day_attendance_org; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_session_day_attendance_org ON public.session_day_attendance USING btree (organization_id, session_id);
+
+
+--
+-- Name: idx_session_day_attendance_session_user; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_session_day_attendance_session_user ON public.session_day_attendance USING btree (session_id, user_id);
 
 
 --
@@ -4783,6 +5893,13 @@ CREATE INDEX idx_session_roster_batch ON public.session_roster USING btree (batc
 --
 
 CREATE INDEX idx_session_roster_org_session ON public.session_roster USING btree (organization_id, session_id);
+
+
+--
+-- Name: idx_session_waitlist_batch; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_session_waitlist_batch ON public.session_waitlist USING btree (batch_id) WHERE (batch_id IS NOT NULL);
 
 
 --
@@ -4905,6 +6022,20 @@ CREATE INDEX idx_users_manager ON public.users USING btree (manager_id) WHERE (m
 
 
 --
+-- Name: idx_users_org_department_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_users_org_department_id ON public.users USING btree (organization_id, department_id) WHERE (department_id IS NOT NULL);
+
+
+--
+-- Name: idx_users_org_hub_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_users_org_hub_id ON public.users USING btree (organization_id, hub_id) WHERE (hub_id IS NOT NULL);
+
+
+--
 -- Name: idx_users_org_job_level; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4916,6 +6047,13 @@ CREATE INDEX idx_users_org_job_level ON public.users USING btree (organization_i
 --
 
 CREATE INDEX idx_users_org_location ON public.users USING btree (organization_id, location);
+
+
+--
+-- Name: idx_users_org_location_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_users_org_location_id ON public.users USING btree (organization_id, location_id) WHERE (location_id IS NOT NULL);
 
 
 --
@@ -4968,6 +6106,55 @@ CREATE INDEX idx_video_progress_org_user ON public.lesson_video_progress USING b
 
 
 --
+-- Name: idx_xapi_connections_org; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_xapi_connections_org ON public.xapi_connections USING btree (organization_id);
+
+
+--
+-- Name: idx_xapi_launches_expires; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_xapi_launches_expires ON public.xapi_launches USING btree (expires_at);
+
+
+--
+-- Name: idx_xapi_launches_org_user_pkg; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_xapi_launches_org_user_pkg ON public.xapi_launches USING btree (organization_id, user_id, package_id);
+
+
+--
+-- Name: idx_xapi_statements_org_outcome; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_xapi_statements_org_outcome ON public.xapi_statements USING btree (organization_id, outcome, received_at DESC);
+
+
+--
+-- Name: idx_xapi_statements_package; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_xapi_statements_package ON public.xapi_statements USING btree (package_id) WHERE (package_id IS NOT NULL);
+
+
+--
+-- Name: idx_xapi_statements_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_xapi_statements_pending ON public.xapi_statements USING btree (id) WHERE (raw_pending IS NOT NULL);
+
+
+--
+-- Name: idx_xapi_statements_received; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_xapi_statements_received ON public.xapi_statements USING btree (received_at);
+
+
+--
 -- Name: lessons_public_id_key; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4989,6 +6176,27 @@ CREATE UNIQUE INDEX organizations_public_id_key ON public.organizations USING bt
 
 
 --
+-- Name: point_adjustments_public_id_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX point_adjustments_public_id_key ON public.point_adjustments USING btree (public_id);
+
+
+--
+-- Name: point_adjustments_reverses_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX point_adjustments_reverses_key ON public.point_adjustments USING btree (reverses_id) WHERE (reverses_id IS NOT NULL);
+
+
+--
+-- Name: scoring_rule_sets_org_version_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX scoring_rule_sets_org_version_key ON public.scoring_rule_sets USING btree (organization_id, version);
+
+
+--
 -- Name: scorm_packages_public_id_key; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5007,6 +6215,13 @@ CREATE UNIQUE INDEX sessions_public_id_key ON public.sessions USING btree (publi
 --
 
 CREATE UNIQUE INDEX skills_organization_id_slug_key ON public.skills USING btree (organization_id, slug);
+
+
+--
+-- Name: uq_courses_xapi_completion; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_courses_xapi_completion ON public.courses USING btree (xapi_completion_id) WHERE (xapi_completion_id IS NOT NULL);
 
 
 --
@@ -5247,6 +6462,14 @@ ALTER TABLE ONLY public.community_replies
 
 
 --
+-- Name: community_replies community_replies_parent_reply_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.community_replies
+    ADD CONSTRAINT community_replies_parent_reply_id_fkey FOREIGN KEY (parent_reply_id) REFERENCES public.community_replies(id) ON DELETE CASCADE;
+
+
+--
 -- Name: community_replies community_replies_post_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5356,6 +6579,14 @@ ALTER TABLE ONLY public.courses
 
 ALTER TABLE ONLY public.courses
     ADD CONSTRAINT courses_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: courses courses_xapi_completion_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.courses
+    ADD CONSTRAINT courses_xapi_completion_id_fkey FOREIGN KEY (xapi_completion_id) REFERENCES public.external_completions(id) ON DELETE CASCADE;
 
 
 --
@@ -5492,6 +6723,30 @@ ALTER TABLE ONLY public.external_certifications
 
 ALTER TABLE ONLY public.external_certifications
     ADD CONSTRAINT external_certifications_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: external_completions external_completions_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.external_completions
+    ADD CONSTRAINT external_completions_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.xapi_connections(id) ON DELETE CASCADE;
+
+
+--
+-- Name: external_completions external_completions_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.external_completions
+    ADD CONSTRAINT external_completions_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: external_completions external_completions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.external_completions
+    ADD CONSTRAINT external_completions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -5959,6 +7214,22 @@ ALTER TABLE ONLY public.journey_enrollments
 
 
 --
+-- Name: learner_milestones learner_milestones_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.learner_milestones
+    ADD CONSTRAINT learner_milestones_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: learner_milestones learner_milestones_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.learner_milestones
+    ADD CONSTRAINT learner_milestones_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
 -- Name: lesson_resources lesson_resources_lesson_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6023,6 +7294,22 @@ ALTER TABLE ONLY public.notifications
 
 
 --
+-- Name: organization_departments organization_departments_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.organization_departments
+    ADD CONSTRAINT organization_departments_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: organization_hris_connections organization_hris_connections_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.organization_hris_connections
+    ADD CONSTRAINT organization_hris_connections_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
 -- Name: organization_job_levels organization_job_levels_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6044,6 +7331,30 @@ ALTER TABLE ONLY public.organization_locations
 
 ALTER TABLE ONLY public.password_reset_tokens
     ADD CONSTRAINT password_reset_tokens_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: point_adjustments point_adjustments_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.point_adjustments
+    ADD CONSTRAINT point_adjustments_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: point_adjustments point_adjustments_reverses_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.point_adjustments
+    ADD CONSTRAINT point_adjustments_reverses_id_fkey FOREIGN KEY (reverses_id) REFERENCES public.point_adjustments(id);
+
+
+--
+-- Name: point_adjustments point_adjustments_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.point_adjustments
+    ADD CONSTRAINT point_adjustments_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -6084,6 +7395,22 @@ ALTER TABLE ONLY public.role_permissions
 
 ALTER TABLE ONLY public.roles
     ADD CONSTRAINT roles_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: scoring_locks scoring_locks_locked_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.scoring_locks
+    ADD CONSTRAINT scoring_locks_locked_by_fkey FOREIGN KEY (locked_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: scoring_rule_sets scoring_rule_sets_saved_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.scoring_rule_sets
+    ADD CONSTRAINT scoring_rule_sets_saved_by_fkey FOREIGN KEY (saved_by) REFERENCES public.users(id) ON DELETE SET NULL;
 
 
 --
@@ -6215,6 +7542,30 @@ ALTER TABLE ONLY public.security_incidents
 
 
 --
+-- Name: service_request_messages service_request_messages_author_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.service_request_messages
+    ADD CONSTRAINT service_request_messages_author_user_id_fkey FOREIGN KEY (author_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: service_request_messages service_request_messages_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.service_request_messages
+    ADD CONSTRAINT service_request_messages_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: service_request_messages service_request_messages_request_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.service_request_messages
+    ADD CONSTRAINT service_request_messages_request_id_fkey FOREIGN KEY (request_id) REFERENCES public.service_requests(id) ON DELETE CASCADE;
+
+
+--
 -- Name: service_requests service_requests_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6255,11 +7606,51 @@ ALTER TABLE ONLY public.session_attendance
 
 
 --
+-- Name: session_batch_members session_batch_members_batch_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_batch_members
+    ADD CONSTRAINT session_batch_members_batch_id_fkey FOREIGN KEY (batch_id) REFERENCES public.session_batches(id) ON DELETE CASCADE;
+
+
+--
+-- Name: session_batch_members session_batch_members_session_date_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_batch_members
+    ADD CONSTRAINT session_batch_members_session_date_id_fkey FOREIGN KEY (session_date_id) REFERENCES public.session_dates(id) ON DELETE CASCADE;
+
+
+--
+-- Name: session_batch_members session_batch_members_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_batch_members
+    ADD CONSTRAINT session_batch_members_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: session_batch_members session_batch_members_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_batch_members
+    ADD CONSTRAINT session_batch_members_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
 -- Name: session_batches session_batches_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.session_batches
     ADD CONSTRAINT session_batches_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: session_batches session_batches_session_date_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_batches
+    ADD CONSTRAINT session_batches_session_date_id_fkey FOREIGN KEY (session_date_id) REFERENCES public.session_dates(id) ON DELETE CASCADE;
 
 
 --
@@ -6276,6 +7667,46 @@ ALTER TABLE ONLY public.session_batches
 
 ALTER TABLE ONLY public.session_batches
     ADD CONSTRAINT session_batches_trainer_user_id_fkey FOREIGN KEY (trainer_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: session_dates session_dates_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_dates
+    ADD CONSTRAINT session_dates_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: session_day_attendance session_day_attendance_marked_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_day_attendance
+    ADD CONSTRAINT session_day_attendance_marked_by_fkey FOREIGN KEY (marked_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: session_day_attendance session_day_attendance_session_date_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_day_attendance
+    ADD CONSTRAINT session_day_attendance_session_date_id_fkey FOREIGN KEY (session_date_id) REFERENCES public.session_dates(id) ON DELETE CASCADE;
+
+
+--
+-- Name: session_day_attendance session_day_attendance_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_day_attendance
+    ADD CONSTRAINT session_day_attendance_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: session_day_attendance session_day_attendance_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_day_attendance
+    ADD CONSTRAINT session_day_attendance_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -6324,6 +7755,14 @@ ALTER TABLE ONLY public.session_roster
 
 ALTER TABLE ONLY public.session_roster
     ADD CONSTRAINT session_roster_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: session_waitlist session_waitlist_batch_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_waitlist
+    ADD CONSTRAINT session_waitlist_batch_id_fkey FOREIGN KEY (batch_id) REFERENCES public.session_batches(id) ON DELETE SET NULL;
 
 
 --
@@ -6551,6 +7990,22 @@ ALTER TABLE ONLY public.user_skills
 
 
 --
+-- Name: users users_department_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.users
+    ADD CONSTRAINT users_department_id_fkey FOREIGN KEY (organization_id, department_id) REFERENCES public.organization_departments(organization_id, id);
+
+
+--
+-- Name: users users_location_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.users
+    ADD CONSTRAINT users_location_id_fkey FOREIGN KEY (organization_id, location_id) REFERENCES public.organization_locations(organization_id, id);
+
+
+--
 -- Name: users users_manager_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6564,6 +8019,118 @@ ALTER TABLE ONLY public.users
 
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_role_same_org FOREIGN KEY (organization_id, role_id) REFERENCES public.roles(organization_id, id);
+
+
+--
+-- Name: xapi_connections xapi_connections_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_connections
+    ADD CONSTRAINT xapi_connections_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: xapi_connections xapi_connections_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_connections
+    ADD CONSTRAINT xapi_connections_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: xapi_launches xapi_launches_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_launches
+    ADD CONSTRAINT xapi_launches_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: xapi_launches xapi_launches_package_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_launches
+    ADD CONSTRAINT xapi_launches_package_id_fkey FOREIGN KEY (package_id) REFERENCES public.scorm_packages(id) ON DELETE CASCADE;
+
+
+--
+-- Name: xapi_launches xapi_launches_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_launches
+    ADD CONSTRAINT xapi_launches_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: xapi_state xapi_state_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_state
+    ADD CONSTRAINT xapi_state_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: xapi_state xapi_state_package_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_state
+    ADD CONSTRAINT xapi_state_package_id_fkey FOREIGN KEY (package_id) REFERENCES public.scorm_packages(id) ON DELETE CASCADE;
+
+
+--
+-- Name: xapi_state xapi_state_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_state
+    ADD CONSTRAINT xapi_state_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: xapi_statements xapi_statements_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_statements
+    ADD CONSTRAINT xapi_statements_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.xapi_connections(id) ON DELETE CASCADE;
+
+
+--
+-- Name: xapi_statements xapi_statements_external_completion_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_statements
+    ADD CONSTRAINT xapi_statements_external_completion_id_fkey FOREIGN KEY (external_completion_id) REFERENCES public.external_completions(id) ON DELETE SET NULL;
+
+
+--
+-- Name: xapi_statements xapi_statements_launch_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_statements
+    ADD CONSTRAINT xapi_statements_launch_id_fkey FOREIGN KEY (launch_id) REFERENCES public.xapi_launches(id) ON DELETE SET NULL;
+
+
+--
+-- Name: xapi_statements xapi_statements_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_statements
+    ADD CONSTRAINT xapi_statements_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: xapi_statements xapi_statements_package_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_statements
+    ADD CONSTRAINT xapi_statements_package_id_fkey FOREIGN KEY (package_id) REFERENCES public.scorm_packages(id) ON DELETE CASCADE;
+
+
+--
+-- Name: xapi_statements xapi_statements_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.xapi_statements
+    ADD CONSTRAINT xapi_statements_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
 
 
 --

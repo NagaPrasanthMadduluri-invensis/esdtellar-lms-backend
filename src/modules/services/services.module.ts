@@ -9,6 +9,7 @@ import { ServicesController } from './services.controller';
 import { ServicesRepository } from './services.repository';
 import { ServicesService } from './services.service';
 
+/** Services: requests, the course list and the request conversation (0097). */
 @Module({
   imports: [ActivityModule, NotificationsModule],
   controllers: [ServicesController, PlatformServicesController],

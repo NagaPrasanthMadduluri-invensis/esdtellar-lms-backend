@@ -32,6 +32,10 @@ export interface DirectoryRow extends EmployeeAggregateRow {
   role_id: number | null;
   manager_id: number | null;
   manager_name: string | null;
+  /** Synced from the HRIS Hub (0092). */
+  from_hr: boolean;
+  /** HR fields an Admin changed, which a sync no longer overwrites. */
+  hris_locked_fields: string[];
   reports_count: number;
   /** The role key, so the UI can style without matching on a display string. */
   role_key: string | null;
@@ -252,6 +256,10 @@ export class UsersRepository {
              -- admin cannot tell a no-op from a change.
              u.role_id AS role_id,
              u.manager_id AS manager_id,
+             -- HR sync (0092): whether this person comes from the HRIS Hub,
+             -- and which HR fields an Admin changed (a sync leaves those).
+             (u.hub_id IS NOT NULL) AS from_hr,
+             u.hris_locked_fields AS hris_locked_fields,
              -- Denormalised for display, and LEFT so a person whose manager
              -- has been deleted still renders (ON DELETE SET NULL means the
              -- column is already null in that case, but the join must not
@@ -685,6 +693,51 @@ export class UsersRepository {
         is_active: users.isActive,
       });
     return updated;
+  }
+
+  /**
+   * What the HR-lock rule compares an Admin's edit against (0092): the
+   * person's Hub link and the current HR-synced values.
+   */
+  async hrisState(scope: OrgScope, id: number) {
+    const rows = await this.db.all<{
+      hub_id: string | null;
+      first_name: string;
+      last_name: string;
+      email: string;
+      department_id: number | null;
+      location_id: number | null;
+      job_role: string | null;
+      manager_id: number | null;
+      hris_locked_fields: string[];
+    }>(sql`
+      SELECT hub_id, first_name, last_name, email, department_id, location_id,
+             job_role, manager_id, hris_locked_fields
+        FROM users
+       WHERE id = ${id} AND organization_id = ${scope.organizationId}
+    `);
+    return rows[0] ?? null;
+  }
+
+  /** Add fields to the person's HR locks (deduplicated, sorted). */
+  async addHrisLocks(scope: OrgScope, id: number, fields: string[]): Promise<void> {
+    if (fields.length === 0) return;
+    await this.db.run(sql`
+      UPDATE users
+         SET hris_locked_fields = ARRAY(
+               SELECT DISTINCT f FROM unnest(hris_locked_fields || ARRAY[${sql.join(fields.map((f) => sql`${f}`), sql`, `)}]::text[]) AS f ORDER BY f)
+       WHERE id = ${id} AND organization_id = ${scope.organizationId}
+    `);
+  }
+
+  /** Remove one HR lock; returns the remaining locks, or null if no such person. */
+  async removeHrisLock(scope: OrgScope, id: number, field: string): Promise<string[] | null> {
+    const rows = await this.db.all<{ hris_locked_fields: string[] }>(sql`
+      UPDATE users SET hris_locked_fields = array_remove(hris_locked_fields, ${field})
+       WHERE id = ${id} AND organization_id = ${scope.organizationId}
+      RETURNING hris_locked_fields
+    `);
+    return rows[0]?.hris_locked_fields ?? null;
   }
 
   async setActive(scope: OrgScope, id: number, isActive: boolean) {

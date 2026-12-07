@@ -136,6 +136,17 @@ export class UsersController {
     return this.users.update(scope, userId, dto);
   }
 
+  /** "Use HR value again": this field follows the HRIS Hub from the next sync (0092). */
+  @Delete(':userId/hris-locks/:field')
+  @Permissions('edit_employees')
+  async clearHrisLock(
+    @CurrentScope() scope: OrgScope,
+    @Param('userId', ParseIntPipe) userId: number,
+    @Param('field') field: string,
+  ) {
+    return this.users.clearHrisLock(scope, userId, field);
+  }
+
   @Patch(':userId')
   @Permissions('edit_employees')
   async toggle(

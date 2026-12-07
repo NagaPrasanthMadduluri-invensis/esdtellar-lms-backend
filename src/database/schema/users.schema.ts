@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { index, integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
 
 /**
@@ -49,6 +50,11 @@ export const users = pgTable(
      */
     hubId: text('hub_id'),
     remoteId: text('remote_id'),
+    /**
+     * HR fields an Admin changed on a synced person (0092). A HRIS Hub sync
+     * never overwrites a field listed here; "Use HR value again" removes it.
+     */
+    hrisLockedFields: text('hris_locked_fields').array().notNull().default(sql`'{}'::text[]`),
     jobRole: text('job_role'),
     /**
      * Free text, and the person's own to edit (`0029`). No `manager_id`

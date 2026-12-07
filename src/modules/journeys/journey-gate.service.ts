@@ -4,6 +4,8 @@ import { sql } from 'drizzle-orm';
 import { DatabaseService } from '@/database/database.service';
 import { orgScope, type OrgScope } from '@/database/org-scope';
 
+import { courseCompleteSql } from './course-complete.sql';
+
 /**
  * "May this learner open this course's content right now?"
  *
@@ -64,7 +66,7 @@ export class JourneyGateService {
               WHERE earlier.journey_id = je.journey_id
                 AND earlier.is_required = 1
                 AND earlier.sort_order < jc.sort_order
-                AND NOT ${this.courseComplete(sql`earlier.course_id`, sql`je.user_id`)}
+                AND NOT ${courseCompleteSql(sql`earlier.course_id`, sql`je.user_id`)}
             )
         )
       ) AS locked
@@ -100,7 +102,7 @@ export class JourneyGateService {
        AND earlier.sort_order < jc.sort_order
       JOIN courses c ON c.id = earlier.course_id
       WHERE je.user_id = ${userId} AND ${orgScope('je', scope)}
-        AND NOT ${this.courseComplete(sql`earlier.course_id`, sql`je.user_id`)}
+        AND NOT ${courseCompleteSql(sql`earlier.course_id`, sql`je.user_id`)}
       ORDER BY earlier.sort_order
       LIMIT 1
     `);
@@ -123,38 +125,5 @@ export class JourneyGateService {
       );
     }
     throw new ForbiddenException('Finish the earlier courses in this learning path first.');
-  }
-
-  /**
-   * The ONE definition of a complete course, matching
-   * `CertificatesService.evaluate()`: every active lesson done, and any active
-   * assessment passed. Written as an expression so the gate stays one query.
-   */
-  private courseComplete(courseIdExpr: ReturnType<typeof sql>, userIdExpr: ReturnType<typeof sql>) {
-    return sql`(
-      EXISTS (
-        SELECT 1 FROM lessons l
-        JOIN course_modules cm ON cm.id = l.module_id
-        WHERE cm.course_id = ${courseIdExpr} AND l.is_active = 1 AND cm.is_active = 1
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM lessons l
-        JOIN course_modules cm ON cm.id = l.module_id
-        WHERE cm.course_id = ${courseIdExpr} AND l.is_active = 1 AND cm.is_active = 1
-          AND NOT EXISTS (
-            SELECT 1 FROM user_lesson_completions ulc
-            WHERE ulc.lesson_id = l.id AND ulc.user_id = ${userIdExpr}
-          )
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM assessments a
-        WHERE a.course_id = ${courseIdExpr} AND a.is_active = 1
-          AND NOT EXISTS (
-            SELECT 1 FROM user_assessment_attempts t
-            WHERE t.assessment_id = a.id AND t.user_id = ${userIdExpr}
-              AND t.is_passed = 1
-          )
-      )
-    )`;
   }
 }

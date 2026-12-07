@@ -6178,6 +6178,78 @@ their completions count EXACTLY like SCORM.
   statement query (GET statements) APIs, and an upload test with real bytes (the e2e stack has
   no R2: rows are written directly, like scorm.e2e-spec).
 
+### 10.75 HR sync from the HRIS Hub (0092, 2026-12-02)
+
+Owner decisions (spec `specs/hris-sync.md`): one HRIS Hub, a key per organization entered by
+the Platform admin; manual sync with a preview; link existing people by email once; HR fields
+copied, but an Admin's change is never overwritten; the sync never changes who is active;
+PENDING skipped; new people up to the seat limit; welcome emails to new accounts.
+
+- **Module `hris`.** `HrisHubClient` reads the Hub's Unified API (Bearer key, `company_id`,
+  cursor pages of 500, `include_deleted=true`) and passes the Hub's own error `message` through,
+  because it names the fix ("allow this company on the key"). Read-only to the Hub.
+- **One plan, two uses.** `hris-plan.ts` is pure: preview and sync both build it from a FRESH
+  read, so a confirm never applies a stale preview. Sync first adds or links the Departments
+  and Locations current employees use (by `hub_id`, else by name), then updates, creates,
+  sets managers in one statement (after creates, so a manager made in the same run resolves),
+  then queues welcomes through `sendWelcomeMany` (best-effort, §8.4).
+- **The key.** `organization_hris_connections.api_key_enc` is AES-256-GCM (`secret-box`) under
+  `HRIS_ENCRYPTION_KEY`, falling back to `MFA_ENCRYPTION_KEY`. Losing that key means re-entering
+  the Hub key, nothing worse. Saved only after the Hub accepts it (`GET companies/{id}`).
+- **Admin edits win.** `users.hris_locked_fields text[]`: `UsersService.update` adds every HR
+  field the edit CHANGED on a person with a `hub_id`; the plan skips locked fields and reports
+  them as kept. `DELETE admin/users/:id/hris-locks/:field` ("Use HR value again").
+- **Not done (deferred):** automatic or nightly syncs, Hub webhooks, deactivating leavers. One
+  sync per organization at a time is an in-memory guard (single API process).
+- Env: `HRIS_HUB_URL` (the Hub's address; empty = 503 "not set up"), `HRIS_ENCRYPTION_KEY` (optional).
+
+### 10.76 Edstellar courses, course training requests and the request conversation (0097, 2026-12-07)
+
+Owner decisions (run `2026-12-07-services-search-thread`): one search over services and courses,
+course training requests with details, and a real conversation per request in place of one reply.
+
+- **Course list is a table, not catalogue-as-code.** `edstellar_courses` (platform-owned, no
+  organization_id, active flag) is filled by `npm run courses:import` from the owner's CSV/XLSX.
+  The 42 services stay in `common/edstellar-services.ts` (a short list, changes with releases);
+  the courses are owner data that changes without a deploy. Empty until imported; no names are invented.
+  The script reads a buffer (ESM xlsx has no readFile), upserts in one set-based statement inside a
+  transaction, dedupes in SQL (`DISTINCT ON (lower(name), lower(category))`, first row wins), rejects
+  empty name or category and descriptions over 450. Dry run is the default and rolls back, so counts
+  are exact; `--apply` commits; `--deactivate-missing` is optional.
+- **Search is Postgres full text with the `simple` configuration.** A generated `tsvector` over name,
+  category and description with a GIN index, prefix matching (`term:*`) for type-ahead, ranked by
+  `ts_rank`. No extension (pg_trgm) so the migration needs nothing installed. A query with nothing
+  searchable falls back to the plain list by name.
+- **Course training lives in `service_requests`** (`kind = 'course_training'`, default `service`),
+  not a second table: one queue, one number sequence, one status machine. The chosen courses are a
+  `jsonb` snapshot (`courses`) and the Training details a `jsonb` (`training`), so renaming or
+  deactivating a course never changes a filed request. `service` is stored as "Course training".
+- **Status rows share the messages table.** `service_request_messages` holds both messages and status
+  lines (a `kind` discriminator), so one ordered read gives the timeline. Order is `(created_at, id)`
+  with `clock_timestamp()`, so a note and a status line in one transaction sort correctly. The status
+  line is written when the status differs from the one read under `SELECT ... FOR UPDATE` in the same
+  transaction; a PATCH with the same status and no note writes nothing and returns `{ id, changed: false }`.
+- **Unread is two per-side markers** on the request (`org_last_read_at`, `edstellar_last_read_at`),
+  not a row per message per reader. The count is every row from the other side after the marker, status
+  lines included (a status change is news). `POST .../read` returns 200 `{ ok: true }`.
+- **`response_note` stays as a compatibility mirror** of the latest Edstellar note. The migration
+  backfills each non-empty note as the first message. PATCH without a note now keeps the note
+  (it used to overwrite with null).
+- **Closed statuses** are `completed`, `declined`, `closed`; sends are refused with 409. Platform changes
+  the status to reopen.
+- **Retention by explicit list.** The messages and requests have no cascade that fires, because offboarding
+  and anonymising never delete the organization or user row. `purgeOrganization` deletes the messages then
+  the requests; `anonymizeUser` sets `author_name`, the request contact fields (placeholders, as they are NOT NULL)
+  and nulls the Training details contact with a jsonb merge, all in the same transaction. Rule added to the
+  new-module checklist in `.claude/rules/server-architecture.md`.
+- **Limits.** Message text up to 2000 code points (400 above), checked before the request lookup. Rate
+  limits per user: Admin 20 per 600 s (`service-message`), Platform 60 per 600 s (`service-message-platform`), 429.
+  Unknown or inactive course ids give 422; month and start date together or neither give 400.
+- **Notifications:** `service_request_message` to the requester (or the Organization's Admins when that
+  person is gone or inactive); `service_request_org_message` through `notifyPlatform`. Links carry `?request=<id>`.
+- **Not done:** attachments, the course routes in the current `client/` (the v2 UI consumes them), and
+  a row lock on the status line beyond the transaction read.
+
 ### 10.77 Editable Scoring rules, forward-only pricing, Manual adjustments (0095, 2026-12-07)
 
 Owner decisions (run `2026-12-07-scoring-rules`): per-Organization editable point values, on/off per
@@ -6213,3 +6285,37 @@ earned never change.
   it, so a re-boot never re-grants a permission an Organization removed or bumps `perm_version` again.
 - **Retention:** `purgeOrganization` deletes the three tables; `anonymizeUser` sets adjustment reasons
   to "Removed" (rows and deltas kept so totals stay consistent).
+
+### 10.78 Due-date lock and more-time requests (0098, 2026-12-07)
+
+An assigned course past its STORED due date and unfinished is read-only for the
+learner until an admin with `assign_learning` approves a new date.
+
+- **One lock expression.** `overdueLockedSql(uca, c)` (`modules/due-date-extensions/overdue-lock.sql.ts`)
+  is used by the guard and by every learner payload, so a card and a 403 cannot
+  disagree. "Complete" is `courseCompleteSql`, extracted verbatim from
+  `JourneyGateService` (every active lesson done, every active assessment
+  passed). Known edge: the JS `courseStatus` treats any passed attempt as passed,
+  so a 2+ assessment course could read Completed yet be locked.
+- **`OverdueLockModule` depends on the DB only**, like `JourneyGateModule`, so
+  Learner, Media, Scorm and Assessments import it without a cycle. Guarded: lesson
+  GET and complete, video progress, SCORM/xAPI tracking commit, assessment GET and
+  attempt. Course GET stays 200 with `enrollment.locked`, `stored_due_date`,
+  `extension`.
+- **The error envelope gained `code`** (`HttpExceptionFilter.toBody`): a service
+  may throw `new XException({ message, code })`; nothing else passes through.
+- **Limits in SQL:** the INSERT ... SELECT ... WHERE count < 2 enforces the cap in
+  one statement; the partial unique index `due_ext_one_pending_per_assignment`
+  turns a concurrent second ask into 23505 → 409.
+- **Approve** updates the request (`WHERE status = 'pending'`) and
+  `user_course_assignments.due_date` in one transaction; a lost race is 409.
+- **Reminders:** `overdueSinceYesterday` skips a learner already sent
+  `course_overdue` for this course since the current due date, replacing the
+  7-day window, so a new date re-arms the notice.
+- Routes: `POST learner/courses/:courseId/extension-request` (learner),
+  `GET admin/extension-requests`, `PATCH admin/extension-requests/:id`
+  (`assign_learning`). Recipients for the request bell come from
+  `NotificationsService.adminsWithPermission`.
+- Follow-ups: the reason and note are free text not yet in the My Data export or
+  `anonymizeUser`; Action Required still offers Nudge on a locked course.
+

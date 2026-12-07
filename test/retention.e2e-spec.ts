@@ -21,8 +21,9 @@ import { RetentionService } from '@/modules/retention/retention.service';
 
 import { createTestApp } from './app';
 import { anon, dbQuery, fixtures, newPerson, signIn, type Agent, type Person } from './helpers';
-import { tag, waitNotifications } from './support/5';
 import { provisionOrg } from './support/1';
+import { limitedAdmin } from './support/6';
+import { tag, waitNotifications } from './support/5';
 
 describe('retention sweep', () => {
   let app: NestExpressApplication;
@@ -142,6 +143,81 @@ describe('retention sweep', () => {
     expect(res.anonymized).toBe(0);
     const dry = await retention.sweep({ enabled: true, dryRun: true });
     expect(dry.candidates).toBe(0);
+  });
+
+  describe('Edstellar service requests and their conversations', () => {
+    const TNA = 'Training Needs Analysis (TNA)';
+
+    it('anonymising a person removes their real name from the conversation and the request contact', async () => {
+      const lim = await limitedAdmin(app, adminA, fx.A, ['request_services']);
+      const sa = await signIn(app, fx.platform.admin);
+      const req = (await lim.agent.post('/api/admin/services/requests').send({ service: TNA }).expect(201)).body.request;
+      const fullName = `${lim.person.firstName} Temp`;
+      await lim.agent.post(`/api/admin/services/requests/${req.id}/messages`).send({ body: `Hello from the requester ${fullName}` }).expect(201);
+      await sa.post(`/api/platform/service-requests/${req.id}/messages`).send({ body: `Thanks ${fullName}, we will call` }).expect(201);
+      // Own course, so the training branch always runs whatever other specs seeded.
+      const courseName = `Retention Probe Course ${Date.now()}`;
+      const [courses] = await dbQuery<{ public_id: string }>(
+        "INSERT INTO edstellar_courses (name, category) VALUES ($1, 'Retention Probe') RETURNING public_id", [courseName]);
+      let trainingId: number | null = null;
+      {
+        const month = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 2, 1)).toISOString().slice(0, 7);
+        const c = await lim.agent.post('/api/admin/services/course-requests').send({
+          course_ids: [courses.public_id], participants: 5, delivery_mode: 'virtual', preferred_start_month: month,
+          contact_name: `${lim.person.firstName} Contact`, contact_phone: '+65 9123 4567',
+        }).expect(201);
+        trainingId = c.body.request.id;
+      }
+      const before = await dbQuery('SELECT author_name FROM service_request_messages WHERE request_id = $1 AND side = \'org\'', [req.id]);
+      expect(before[0].author_name).toContain(lim.person.firstName);
+
+      // Admin accounts are not editable through PATCH /api/admin/users (by design), so deactivate by SQL: the sweep reads only these columns.
+      await dbQuery("UPDATE users SET is_active = 0, deactivated_at = now() - interval '400 days' WHERE id = $1", [lim.person.id]);
+      await retention.sweep({ enabled: true, dryRun: false });
+      expect((await userRow(lim.person.id)).anonymized_at).not.toBeNull();
+
+      const msgs = await dbQuery('SELECT author_name, side FROM service_request_messages WHERE request_id = $1', [req.id]);
+      expect(msgs).toHaveLength(2);
+      for (const m of msgs) expect(m.author_name).not.toContain(lim.person.firstName);
+      // The person's name written inside the text is scrubbed too (stage 10 backend).
+      const bodies = await dbQuery<{ body: string }>('SELECT body FROM service_request_messages WHERE request_id = $1', [req.id]);
+      for (const b of bodies) expect(b.body).not.toContain(fullName);
+      expect(msgs.find((m) => m.side === 'edstellar')).toBeTruthy();
+      const rows = await dbQuery('SELECT contact_name, contact_email, training FROM service_requests WHERE requested_by = $1', [lim.person.id]);
+      expect(rows.length).toBeGreaterThanOrEqual(1);
+      for (const r of rows) {
+        expect(r.contact_name).not.toContain(lim.person.firstName);
+        expect(r.contact_email).not.toBe(lim.person.email);
+        expect(r.contact_email).toMatch(/@retention\.invalid$/);
+        expect(JSON.stringify(r.training ?? {})).not.toContain(lim.person.firstName);
+        expect(JSON.stringify(r.training ?? {})).not.toContain('9123 4567');
+      }
+      expect(trainingId).not.toBeNull();
+      await dbQuery('DELETE FROM edstellar_courses WHERE name = $1', [courseName]);
+    });
+
+    it('the offboarding purge leaves no service requests or messages for the organization, and none for another', async () => {
+      const sa = await signIn(app, fx.platform.admin);
+      const Z = await provisionOrg(app, sa);
+      const req = (await Z.adminAgent.post('/api/admin/services/requests').send({ service: TNA }).expect(201)).body.request;
+      await Z.adminAgent.post(`/api/admin/services/requests/${req.id}/messages`).send({ body: 'Offboarding probe' }).expect(201);
+      await sa.post(`/api/platform/service-requests/${req.id}/messages`).send({ body: 'Reply' }).expect(201);
+      const other = (await adminA.post('/api/admin/services/requests').send({ service: TNA }).expect(201)).body.request;
+      await sa.post(`/api/platform/service-requests/${other.id}/messages`).send({ body: 'Stays' }).expect(201);
+      const count = async (sql: string, id: number) => (await dbQuery<{ n: number }>(sql, [id]))[0].n;
+      expect(await count('SELECT COUNT(*)::int AS n FROM service_request_messages WHERE organization_id = $1', Z.id)).toBe(2);
+
+      await sa.patch(`/api/platform/organizations/${Z.publicId}`).send({ isActive: false }).expect(200);
+      await sa.put(`/api/platform/organizations/${Z.publicId}/data-deletion`).send({ due_at: new Date(Date.now() + 3 * 86_400_000).toISOString() }).expect(200);
+      await dbQuery("UPDATE organizations SET data_deletion_due_at = now() - interval '1 hour' WHERE id = $1", [Z.id]);
+      await retention.sweep({ enabled: true, dryRun: false });
+
+      expect(await count('SELECT COUNT(*)::int AS n FROM organizations WHERE id = $1 AND data_deleted_at IS NOT NULL', Z.id)).toBe(1);
+      expect(await count('SELECT COUNT(*)::int AS n FROM service_requests WHERE organization_id = $1', Z.id)).toBe(0);
+      expect(await count('SELECT COUNT(*)::int AS n FROM service_request_messages WHERE organization_id = $1', Z.id)).toBe(0);
+      expect(await count('SELECT COUNT(*)::int AS n FROM service_request_messages WHERE request_id = $1', other.id)).toBe(1);
+      expect(await count('SELECT COUNT(*)::int AS n FROM service_requests WHERE id = $1', other.id)).toBe(1);
+    });
   });
 
   describe('scoring rules and point adjustments (0095)', () => {

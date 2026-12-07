@@ -20,6 +20,7 @@ import { SCORM_STORAGE_DRIVER } from './storage/scorm-storage.driver';
 import { ScormStorageService } from './storage/scorm-storage.service';
 import { JourneyGateModule } from '@/modules/journeys/journey-gate.module';
 import { JourneysModule } from '@/modules/journeys/journeys.module';
+import { OverdueLockModule } from '@/modules/due-date-extensions/overdue-lock.module';
 
 /**
  * ScormStorageService, ScormContentMiddleware and ScormContentHandler are all
@@ -38,7 +39,7 @@ import { JourneysModule } from '@/modules/journeys/journeys.module';
     AuthModule,
     CertificatesModule,
     OrganizationsModule,
-    MediaModule, JourneysModule, JourneyGateModule, CompetenciesModule],
+    MediaModule, JourneysModule, JourneyGateModule, CompetenciesModule, OverdueLockModule],
   controllers: [AdminScormController, LearnerScormController],
   providers: [
     ScormService,

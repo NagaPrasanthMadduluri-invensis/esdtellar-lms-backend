@@ -15,6 +15,7 @@ import { LearnerController } from './learner.controller';
 import { LearnerRepository } from './learner.repository';
 import { LearnerService } from './learner.service';
 import { JourneysModule } from '@/modules/journeys/journeys.module';
+import { OverdueLockModule } from '@/modules/due-date-extensions/overdue-lock.module';
 
 /**
  * Imports CertificatesModule so completing a lesson can auto-issue, and
@@ -22,7 +23,7 @@ import { JourneysModule } from '@/modules/journeys/journeys.module';
  * and on `GET /learner/achievements` (spec §4.5).
  */
 @Module({
-  imports: [NotificationsModule, ReportsModule, LeaderboardModule, LearningHoursModule, CertificatesModule, CompetenciesModule, BadgesModule, JourneysModule],
+  imports: [NotificationsModule, ReportsModule, LeaderboardModule, LearningHoursModule, CertificatesModule, CompetenciesModule, BadgesModule, JourneysModule, OverdueLockModule],
   controllers: [LearnerController, AdminCoursePreviewController],
   providers: [LearnerService, LearnerRepository],
   // Exported so the AI Insights vertical can reuse the ONE definition of a

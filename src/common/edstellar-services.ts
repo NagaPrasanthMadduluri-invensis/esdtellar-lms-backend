@@ -81,7 +81,76 @@ export const REQUEST_STATUSES = [
   'pending',
   'in_discussion',
   'proposal_sent',
+  'completed',
+  'declined',
   'closed',
 ] as const;
 
 export type RequestStatus = (typeof REQUEST_STATUSES)[number];
+
+/**
+ * Statuses after which the conversation is read-only. `closed` is the legacy
+ * value, kept valid so existing rows need no data migration. Edstellar can
+ * reopen a request by changing its status back.
+ */
+export const CLOSED_STATUSES: readonly string[] = [
+  'completed',
+  'declined',
+  'closed',
+];
+
+export function isClosedStatus(status: string): boolean {
+  return CLOSED_STATUSES.includes(status);
+}
+
+/** `service` is the per-service form, `course_training` is a course request. */
+export const REQUEST_KINDS = ['service', 'course_training'] as const;
+export type RequestKind = (typeof REQUEST_KINDS)[number];
+
+/** The `service` value a course training request is filed under. */
+export const COURSE_TRAINING_SERVICE = 'Course training';
+
+export const PARTICIPANT_LEVELS = [
+  'new_hire',
+  'experienced',
+  'manager',
+  'senior_leader',
+] as const;
+export const DELIVERY_MODES = ['onsite', 'virtual', 'hybrid'] as const;
+export const TRAINING_DURATIONS = [
+  'half_day',
+  'one_day',
+  'two_days',
+  'custom',
+] as const;
+
+/** Longest message in a request conversation, in characters. */
+export const MESSAGE_MAX_LENGTH = 2000;
+/** Most courses one training request may carry. */
+export const MAX_COURSES_PER_REQUEST = 20;
+
+export const CLOSED_REQUEST_MESSAGE =
+  'This request is closed. Send a new request to continue.';
+
+const MAX_SEARCH_TOKENS = 5;
+
+/**
+ * Turns what a person typed into a Postgres prefix tsquery string
+ * (`alp:* & man:*`) for `to_tsquery('simple', ...)`, or null when nothing
+ * searchable is left.
+ *
+ * Everything that is not a letter or a digit is dropped, which removes every
+ * tsquery operator (`& | ! ( ) : * '` and backslash) so the result cannot be
+ * a syntax error or an injected operator. The value is still passed to the
+ * database as a bound parameter.
+ */
+export function toPrefixTsQuery(q: string | null | undefined): string | null {
+  if (!q) return null;
+  const tokens = q
+    .normalize('NFKC')
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((t) => t.length > 0)
+    .slice(0, MAX_SEARCH_TOKENS);
+  if (tokens.length === 0) return null;
+  return tokens.map((t) => `${t}:*`).join(' & ');
+}

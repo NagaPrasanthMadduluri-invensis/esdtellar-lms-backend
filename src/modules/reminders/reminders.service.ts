@@ -126,7 +126,8 @@ export class RemindersService {
   /**
    * OVERDUE (2026-12-02): the day after the due date, once per course, to a
    * learner who has not finished it. Its own type so the bell shows it red
-   * and pops it up; deduped over 7 days so a re-run can never send it twice.
+   * and pops it up; sent once per due date (the query skips a learner already
+   * told about this date), so a re-run can never send it twice.
    * Never throws (§8.4).
    */
   async sendOverdue(): Promise<{ sent: number; skipped: number }> {
@@ -134,12 +135,9 @@ export class RemindersService {
     try {
       const rows = await this.repository.overdueSinceYesterday();
       if (rows.length === 0) return result;
-      const already = await this.repository.recentlyReminded(7, 'course_overdue');
+      // Deduped per due date in the query itself (0098), so a new date
+      // granted through "ask for more time" can be overdue again.
       for (const row of rows) {
-        if (already.has(`${row.user_id}:${row.course_id}`)) {
-          result.skipped += 1;
-          continue;
-        }
         const when = new Date(`${String(row.due_date).slice(0, 10)}T00:00:00Z`).toLocaleDateString(
           'en-GB',
           { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' },
@@ -150,8 +148,8 @@ export class RemindersService {
           type: 'course_overdue',
           title: `"${row.course_name}" is overdue`,
           body:
-            `This course was due on ${when} and is not finished yet. ` +
-            'Your progress is saved, so pick up where you left off and complete it soon.',
+            `This course was due on ${when}, is not finished and is now locked. ` +
+            'Open it to ask your L&D team for more time.',
           link: `/my-courses/${row.course_id}`,
           subjectType: 'course',
           subjectId: row.course_id,

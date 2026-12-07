@@ -24,6 +24,7 @@
     "test:isolation": "node scripts/test-isolation.mjs",
     "db:clean-orphan-scorm": "node scripts/clean-orphan-scorm.mjs",
     "db:seed-history": "node scripts/seed-history.mjs",
+    "courses:import": "node scripts/import-edstellar-courses.mjs",
     "email:verify": "node scripts/verify-email.mjs",
     "db:migrate:scorm-r2": "node scripts/migrate-scorm-to-r2.mjs",
     "email:gmail-authorize": "node scripts/gmail-authorize.mjs",

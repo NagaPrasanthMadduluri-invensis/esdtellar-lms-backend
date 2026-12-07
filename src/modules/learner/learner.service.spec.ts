@@ -48,8 +48,12 @@ describe('LearnerService course preview (§10.64)', () => {
     } as any;
     const competencies = { courseSkillsFor: jest.fn().mockResolvedValue([{ skillId: 1, name: 'APIs', earned: true, heldLevel: 2 }]) } as any;
     const journeys = { assertCourseUnlocked: jest.fn() } as any;
+    const overdueLock = {
+      assertNotLocked: jest.fn(),
+      detailFor: jest.fn().mockResolvedValue({ locked: false, storedDueDate: null, extension: { limit: 2, requestsUsed: 0, requestsLeft: 2, pending: false, latestStatus: null, canRequest: false, requests: [] } }),
+    } as any;
     const noop = {} as any;
-    const svc = new LearnerService(repo, noop, noop, noop, noop, journeys, noop, noop, competencies);
+    const svc = new LearnerService(repo, noop, noop, noop, noop, journeys, noop, noop, competencies, overdueLock);
     return { svc, repo, journeys };
   }
 
@@ -86,7 +90,7 @@ describe('LearnerService course preview (§10.64)', () => {
 
 describe('LearnerService due date (learner audit 2026-12-02)', () => {
   const noop = {} as any;
-  const svc = new LearnerService(noop, noop, noop, noop, noop, noop, noop, noop, noop) as any;
+  const svc = new LearnerService(noop, noop, noop, noop, noop, noop, noop, noop, noop, noop) as any;
 
   it('shows the due date the admin set on the enrolment first', () => {
     expect(svc.dueDateFor({ assigned_at: '2026-11-01 10:00:00+00', due_date: '2026-11-22 00:00:00+00', session_date: '2026-12-10' }))
@@ -140,7 +144,7 @@ describe('LearnerService.leaderboard scoring (0095)', () => {
       scoring, hiddenCount: 0,
     };
     const lb = { standings: jest.fn().mockResolvedValue(standings) };
-    return new LearnerService({} as never, {} as never, {} as never, lb as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+    return new LearnerService({} as never, {} as never, {} as never, lb as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
   }
 
   it('lists only enabled rules with the live points', async () => {
@@ -185,7 +189,7 @@ describe('LearnerService.achievements next badge while points are paused', () =>
       syncFor: jest.fn().mockResolvedValue({ stats: { points: 500, streak: 0, journeysCompleted: 0 } }),
       earnedKeys: jest.fn().mockResolvedValue(new Set(earnedIds)),
     };
-    return new LearnerService({} as never, {} as never, {} as never, lb as never, badges as never, {} as never, {} as never, {} as never, {} as never);
+    return new LearnerService({} as never, {} as never, {} as never, lb as never, badges as never, {} as never, {} as never, {} as never, {} as never, {} as never);
   }
   // Earn every badge that is not measured in points, so the next one is.
   const nonPoints = BADGE_CATALOGUE.filter((d) => d.metric !== 'points' && d.metric !== 'journeysCompleted').map((d) => d.id);

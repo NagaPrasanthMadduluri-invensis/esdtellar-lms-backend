@@ -10,7 +10,7 @@ import {
   MinLength,
 } from 'class-validator';
 
-import { REQUEST_STATUSES, SERVICE_NAMES } from '@/common/edstellar-services';
+import { REQUEST_KINDS, REQUEST_STATUSES, SERVICE_NAMES } from '@/common/edstellar-services';
 
 const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
@@ -82,6 +82,12 @@ export class ListPlatformRequestsDto {
     message: `status must be one of: ${REQUEST_STATUSES.join(', ')}`,
   })
   status?: string;
+
+  @IsOptional()
+  @IsIn(REQUEST_KINDS, {
+    message: `kind must be one of: ${REQUEST_KINDS.join(', ')}`,
+  })
+  kind?: string;
 
   @IsOptional() @Type(() => Number) @IsInt() organization_id?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) limit?: number;
