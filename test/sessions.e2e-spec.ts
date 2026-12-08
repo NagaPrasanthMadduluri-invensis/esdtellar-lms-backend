@@ -8,7 +8,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 
 import { createTestApp } from './app';
 import { dbQuery, fixtures, newPerson, signIn, uniq, type Agent, type Person } from './helpers';
-import { makeSession, notificationsOf, sessionBody, settle } from './support/3';
+import { makeCourse, makeSession, notificationsOf, sessionBody, settle } from './support/3';
 
 describe('sessions', () => {
   let app: NestExpressApplication;
@@ -356,6 +356,33 @@ describe('sessions', () => {
       // Another org cannot book or read it.
       await (await signIn(app, fx.B.learner)).post(`/api/learner/catalogue/sessions/${s.id}/enrol`).send({ batch_ids: [am1.batch_id] }).expect(404);
       await adminB.get(`/api/admin/sessions/${s.id}/schedule`).expect(404);
+    });
+
+    it('the learner sessions list carries the category: companion course first, else the linked course, else null', async () => {
+      const p = await person();
+      const s = await makeSession(adminA, fx.A, { date: '2030-07-01', start_time: '09:00', end_time: '12:00' });
+      await adminA.post(`/api/admin/sessions/${s.id}/roster`).send({ user_id: p.id }).expect(200);
+      const agent = await signIn(app, p);
+      const row = async () => (await agent.get('/api/learner/sessions').expect(200)).body.sessions.find((x: { id: number }) => Number(x.id) === s.id);
+
+      // The companion course's category wins.
+      await dbQuery('UPDATE courses SET category = $1 WHERE id = $2', ['Product training', s.trainingCourseId]);
+      expect((await row()).category).toBe('Product training');
+
+      // Neither course has one: the key is present and null.
+      await dbQuery('UPDATE courses SET category = NULL WHERE id = $1', [s.trainingCourseId]);
+      const none = await row();
+      expect(Object.keys(none)).toContain('category');
+      expect(none.category).toBeNull();
+
+      // Only the linked course has one: it is used.
+      const linked = await makeCourse(adminA);
+      await dbQuery('UPDATE sessions SET course_id = $1 WHERE id = $2', [linked.id, s.id]);
+      await dbQuery('UPDATE courses SET category = $1 WHERE id = $2', ['Leadership', linked.id]);
+      expect((await row()).category).toBe('Leadership');
+      // The companion's still wins over the linked course.
+      await dbQuery('UPDATE courses SET category = $1 WHERE id = $2', ['Compliance', s.trainingCourseId]);
+      expect((await row()).category).toBe('Compliance');
     });
 
     it('moving a date keeps its batches, places and attendance, labels it postponed or preponed, and tells the roster and trainer (0076)', async () => {

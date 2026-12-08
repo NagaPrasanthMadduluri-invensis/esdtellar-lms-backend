@@ -150,3 +150,26 @@ describe('SessionsService schedule (0076)', () => {
     expect(notifications.notify).not.toHaveBeenCalled();
   });
 });
+
+describe('SessionsService listForLearner category', () => {
+  function makeList(category: string | null) {
+    const repository = {
+      listForLearner: jest.fn().mockResolvedValue([{ id: 5, status: 'upcoming', date: null, start_time: null, end_time: null, category }]),
+      listDatesForSessions: jest.fn().mockResolvedValue([]),
+      membersFor: jest.fn().mockResolvedValue([]),
+    };
+    const service = new SessionsService(repository as never, {} as never, { record: jest.fn() } as never, { notify: jest.fn() } as never, {} as never, {} as never);
+    (service as unknown as { sittingsFor: () => Promise<Map<number, unknown[]>> }).sittingsFor = () => Promise.resolve(new Map());
+    return service;
+  }
+
+  it('passes the course category through unchanged', async () => {
+    const res = await makeList('Product training').listForLearner(scope, 1);
+    expect((res.sessions[0] as { category?: string | null }).category).toBe('Product training');
+  });
+
+  it('keeps null when neither course has a category', async () => {
+    const res = await makeList(null).listForLearner(scope, 1);
+    expect((res.sessions[0] as { category?: string | null }).category).toBeNull();
+  });
+});

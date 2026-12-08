@@ -1241,6 +1241,8 @@ export class SessionsRepository {
              (SELECT COUNT(*)::int FROM session_roster r2
                WHERE r2.session_id = s.id) AS roster_count,
              c.name AS course_name,
+             -- The card's category chip: the companion course's, else the linked one's.
+             COALESCE(tc.category, c.category) AS category,
              tc.id AS training_course_id,
              -- A session's picture IS its companion training course's (§10.10),
              -- so the card has art without a second column or a new upload.
