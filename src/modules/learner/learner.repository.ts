@@ -456,6 +456,8 @@ export class LearnerRepository {
       ext_used: number;
       ext_pending: boolean;
       ext_latest_status: string | null;
+      /** When the pending request for more time was sent, if one is pending. */
+      ext_pending_at: string | null;
     }>(sql`
       SELECT uca.id AS enrollment_id, uca.assigned_at, uca.due_date,
         ${overdueLockedSql('uca', 'c')} AS overdue_locked,

@@ -86,6 +86,26 @@ describe('learner home', () => {
       expect(row.nextLesson).toMatchObject({ resume_seconds: 912, started: true });
     });
 
+    it('carries the stage tag Do now shows, built from the course data', async () => {
+      const person = await newPerson(adminA, fx.A);
+      const agent = await signIn(app, person);
+      const c = await makeCourse(adminA, { assign: [person.id], lessons: 1, minutes: 40 });
+      const rowOf = async () =>
+        (await agent.get('/api/learner/courses').expect(200)).body.courses.find(
+          (r: { course: { id: number } }) => r.course.id === c.id,
+        );
+      expect((await rowOf()).stage).toMatchObject({ key: 'none', label: 'Not started', message: '40 min in all · one sitting', tone: 'idle' });
+
+      // Due tomorrow (a day either side still reads Due soon): the status wins over the % stage.
+      await dbQuery(
+        `UPDATE user_course_assignments SET due_date = (CURRENT_DATE + 1) WHERE user_id = $1 AND course_id = $2`,
+        [person.id, c.id],
+      );
+      const soon = (await rowOf()).stage;
+      expect(soon).toMatchObject({ key: 'dueSoon', label: 'Due soon' });
+      expect(soon.message).toMatch(/^Due (today|tomorrow|in 2 days) · 40 min to go$/);
+    });
+
     it('another organisation\'s learner never sees the course', async () => {
       const rows = (await learnerB.get('/api/learner/courses').expect(200)).body.courses;
       expect(rows.some((r: { course: { id: number } }) => r.course.id === course.id)).toBe(false);

@@ -1,4 +1,5 @@
 import { learnedToday, streakFromDays } from '@/common/achievements';
+import { courseStage } from '@/common/course-stages';
 import { extensionSummary } from '@/common/due-date-extensions';
 import {
   BadRequestException,
@@ -590,6 +591,7 @@ export class LearnerService {
       this.repository.nextLessons(scope, userId),
     ]);
     const nextByCourse = new Map(nextRows.map((n) => [Number(n.course_id), n]));
+    const todayKey = today();
 
     /*
      * SESSIONS ARE EXCLUDED FROM MY COURSES — they have their own module.
@@ -660,12 +662,31 @@ export class LearnerService {
       // The one rule every learner screen uses (course-status.ts, audit X1).
       const status = courseStatus({ pct, hasAssessment, hasPassed });
 
+      const extension = lockSummaryOf(row);
+      const reward = rewardOf(row);
+      const nextLesson = nextLessonOf(nextByCourse.get(Number(row.course_id)));
       return {
         enrollmentId: row.enrollment_id,
         // Due-date lock (0098).
         locked: Boolean(row.overdue_locked),
         storedDueDate: row.due_date ? String(row.due_date).slice(0, 10) : null,
-        extension: lockSummaryOf(row),
+        extension,
+        // The one stage tag Home's Do now shows (common/course-stages.ts,
+        // owner 2026-12-08): label fixed, message from this course's data.
+        stage: courseStage({
+          status,
+          pct,
+          dueDate,
+          today: todayKey,
+          locked: Boolean(row.overdue_locked),
+          extension: { pending: extension.pending, requestsLeft: extension.requestsLeft, pendingSince: row.ext_pending_at ?? null },
+          bestScore,
+          passingScore: row.passing_score !== null ? Number(row.passing_score) : 60,
+          totalMinutes: Number(row.total_minutes),
+          remainingMinutes: remainingMinutes(row),
+          nextLessonMinutes: nextLesson?.duration_minutes ?? null,
+          earnedPoints: reward.earnedPoints ?? null,
+        }),
         assignedAt: row.assigned_at,
         assignedFmt: formatDate(row.assigned_at),
         dueDate,
@@ -688,7 +709,7 @@ export class LearnerService {
         lessonsCount: total,
         completedLessons: done,
         assessmentCount: Number(row.assessment_count ?? 0),
-        nextLesson: nextLessonOf(nextByCourse.get(Number(row.course_id))),
+        nextLesson,
         totalMinutes: Number(row.total_minutes),
         // Declared minutes of the lessons not yet done, so a card can say
         // "25 min left" rather than only a percentage.
@@ -699,7 +720,7 @@ export class LearnerService {
         earlyBy: addDays(row.assigned_at, DUE_DAYS),
         // What finishing this course is worth, so the card can say so before
         // the learner starts rather than only crediting them afterwards.
-        reward: rewardOf(row),
+        reward,
         bestScore,
         passingScore:
           row.passing_score !== null ? Number(row.passing_score) : 60,

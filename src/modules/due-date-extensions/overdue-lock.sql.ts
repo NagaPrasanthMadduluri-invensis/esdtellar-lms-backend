@@ -59,5 +59,7 @@ export function extensionSummarySql(ucaAlias: string) {
       WHERE x.assignment_id = ${a}.id AND x.status = 'pending') AS ext_pending,
     (SELECT x.status FROM due_date_extension_requests x
       WHERE x.assignment_id = ${a}.id
-      ORDER BY x.created_at DESC, x.id DESC LIMIT 1) AS ext_latest_status`;
+      ORDER BY x.created_at DESC, x.id DESC LIMIT 1) AS ext_latest_status,
+    (SELECT MAX(x.created_at)::text FROM due_date_extension_requests x
+      WHERE x.assignment_id = ${a}.id AND x.status = 'pending') AS ext_pending_at`;
 }
