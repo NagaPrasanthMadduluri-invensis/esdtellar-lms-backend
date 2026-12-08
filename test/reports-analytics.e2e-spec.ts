@@ -226,6 +226,53 @@ describe('reports and analytics', () => {
     });
   });
 
+  describe('the admin leaderboard extras and feed (v2 admin board, 2026-12-08)', () => {
+    it('adds streak, courses, badges, quarter points and weekly gain; lists opted-out learners apart; feeds real events for this org only', async () => {
+      const p = await newPerson(adminA, fx.A);
+      const c = await makeCourse(adminA, [p.id]);
+      // A lesson done today: the one-lesson course is complete (no assessment), and the streak is 1.
+      await dbQuery('INSERT INTO user_lesson_completions (organization_id, user_id, lesson_id, completed_at) VALUES ($1, $2, $3, now())', [fx.A.id, p.id, c.lessonId]);
+      await dbQuery("INSERT INTO user_badges (organization_id, user_id, badge_key, earned_at) VALUES ($1, $2, 'first_steps', now())", [fx.A.id, p.id]);
+      // Another organization's badge must appear in neither response.
+      await dbQuery("INSERT INTO user_badges (organization_id, user_id, badge_key, earned_at) VALUES ($1, $2, 'scholar', now() + interval '1 minute') ON CONFLICT DO NOTHING", [fx.B.id, fx.B.learner.id]);
+      const hidden = await newPerson(adminA, fx.A);
+      await dbQuery('UPDATE users SET leaderboard_hidden = 1 WHERE id = $1', [hidden.id]);
+
+      const lb = await adminA.get('/api/admin/leaderboard').expect(200);
+      const me = lb.body.learners.find((l: { id: number }) => l.id === p.id);
+      expect(me).toEqual(expect.objectContaining({
+        streak: 1,
+        quarterPoints: expect.any(Number),
+        weekGain: { all: expect.any(Number), month: expect.any(Number), quarter: expect.any(Number) },
+        coursesCompleted: { all: 1, month: 1, quarter: 1 },
+        badgeList: [expect.objectContaining({ key: 'first_steps', label: 'First Steps', icon: 'target' })],
+      }));
+      expect(me.weekGain.all).toBe(me.allTimePoints);
+      expect(me.quarterPoints).toBe(me.allTimePoints);
+      // Opted out: not ranked, but listed apart for the admin.
+      expect(lb.body.learners.map((l: { id: number }) => l.id)).not.toContain(hidden.id);
+      expect(lb.body.optedOut).toEqual(expect.arrayContaining([expect.objectContaining({ id: hidden.id, optedOut: true, streak: 0 })]));
+      expect(JSON.stringify(lb.body)).not.toContain('"scholar"');
+
+      const feed = await adminA.get('/api/admin/leaderboard/feed').expect(200);
+      expect(feed.body.achievements.length).toBeLessThanOrEqual(6);
+      const mine = feed.body.achievements.filter((a: { userId: number }) => a.userId === p.id);
+      expect(mine).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'badge', title: 'First Steps', name: expect.stringContaining(' ') }),
+        expect.objectContaining({ type: 'course', title: c.name }),
+      ]));
+      expect(feed.body.achievements.map((a: { userId: number }) => a.userId)).not.toContain(fx.B.learner.id);
+      const feedB = await adminB.get('/api/admin/leaderboard/feed').expect(200);
+      expect(feedB.body.achievements.map((a: { userId: number }) => a.userId)).not.toContain(p.id);
+    });
+
+    it('refuses the feed to a learner and to the learner-portal manager', async () => {
+      for (const who of [await signIn(app, fx.A.learner), await signIn(app, fx.A.manager)]) {
+        await who.get('/api/admin/leaderboard/feed').expect(403);
+      }
+    });
+  });
+
   describe('who may read insight', () => {
     it('refuses the learner-portal manager and a learner on every admin insight route', async () => {
       const manager = await signIn(app, fx.A.manager);

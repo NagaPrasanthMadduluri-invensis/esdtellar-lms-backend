@@ -46,6 +46,53 @@ export interface PointEventRow {
   detail: string;
 }
 
+/**
+ * The admin board's extra figures per learner, from the same `pointEvents`
+ * ledger the standings sum: quarter points, what each period gained in the
+ * last 7 days (the page ranks "last week" on points minus that gain), and
+ * courses completed per period (the `course_completed` events).
+ */
+export interface AdminExtrasRow {
+  user_id: number;
+  quarter_points: number;
+  gain_all: number;
+  gain_month: number;
+  gain_quarter: number;
+  courses_all: number;
+  courses_month: number;
+  courses_quarter: number;
+}
+
+/** One distinct learning day (a lesson completion or an assessment attempt). */
+export interface ActivityDayRow {
+  user_id: number;
+  day: string;
+}
+
+/** One earned badge, journey badges labelled from the journey row. */
+export interface EarnedBadgeListRow {
+  user_id: number;
+  badge_key: string;
+  earned_at: string;
+  journey_badge_label: string | null;
+  journey_badge_icon: string | null;
+}
+
+/** One achievement for the admin's Recent achievements feed. */
+export interface AchievementRow {
+  type: 'badge' | 'course' | 'path';
+  user_id: number;
+  first_name: string;
+  last_name: string;
+  department: string | null;
+  avatar_url: string | null;
+  /** The badge key (catalogue badges are labelled by the service), else null. */
+  badge_key: string | null;
+  /** Course or path name, or a journey badge's own label. */
+  title: string | null;
+  at: string;
+}
+
 /** The scoring state in force for an organization, read in one round trip. */
 export interface ScoringStateRow {
   /** Null when the organization has never saved (the defaults are in force). */
@@ -162,6 +209,95 @@ export class LeaderboardRepository {
   }
 
   /** One learner's point events, newest first — the Achievements history. */
+  /** The admin board's per-learner extras, one round trip (§7.2). */
+  async adminExtras(scope: OrgScope, thisMonth: string, quarterStart: string): Promise<AdminExtrasRow[]> {
+    return this.db.all<AdminExtrasRow>(sql`
+      SELECT ev.user_id,
+        COALESCE(SUM(ev.points) FILTER (WHERE ev.earned_at >= ${quarterStart}::date), 0) AS quarter_points,
+        COALESCE(SUM(ev.points) FILTER (WHERE ev.earned_at >= now() - interval '7 days'), 0) AS gain_all,
+        COALESCE(SUM(ev.points) FILTER (WHERE ev.earned_at >= now() - interval '7 days'
+          AND to_char(ev.earned_at, 'YYYY-MM') = ${thisMonth}), 0) AS gain_month,
+        COALESCE(SUM(ev.points) FILTER (WHERE ev.earned_at >= now() - interval '7 days'
+          AND ev.earned_at >= ${quarterStart}::date), 0) AS gain_quarter,
+        COUNT(*) FILTER (WHERE ev.rule = 'course_completed') AS courses_all,
+        COUNT(*) FILTER (WHERE ev.rule = 'course_completed'
+          AND to_char(ev.earned_at, 'YYYY-MM') = ${thisMonth}) AS courses_month,
+        COUNT(*) FILTER (WHERE ev.rule = 'course_completed'
+          AND ev.earned_at >= ${quarterStart}::date) AS courses_quarter
+      FROM ${this.pointEvents(scope)} ev
+      GROUP BY ev.user_id
+    `);
+  }
+
+  /**
+   * Every active learner's distinct learning days in the window, the learning
+   * streak's input: the same definition as Home's streak
+   * (`LearnerRepository.activityDates`), for the whole organization at once.
+   */
+  async activityDays(scope: OrgScope, sinceDays: number): Promise<ActivityDayRow[]> {
+    return this.db.all<ActivityDayRow>(sql`
+      SELECT DISTINCT d.user_id, d.day::text AS day FROM (
+        SELECT c.user_id, (c.completed_at)::date AS day
+        FROM user_lesson_completions c
+        WHERE ${orgScope('c', scope)}
+          AND c.completed_at >= now() - (${sinceDays} || ' days')::interval
+        UNION
+        SELECT a.user_id, (a.submitted_at)::date AS day
+        FROM user_assessment_attempts a
+        WHERE ${orgScope('a', scope)}
+          AND a.submitted_at >= now() - (${sinceDays} || ' days')::interval
+      ) d
+      JOIN users u ON u.id = d.user_id AND u.role = 'learner' AND u.is_active = 1
+        AND ${orgScope('u', scope)}
+    `);
+  }
+
+  /** Every badge earned in this organization, newest first. */
+  async earnedBadges(scope: OrgScope): Promise<EarnedBadgeListRow[]> {
+    return this.db.all<EarnedBadgeListRow>(sql`
+      SELECT ub.user_id, ub.badge_key, ub.earned_at,
+             j.badge_label AS journey_badge_label, j.badge_icon AS journey_badge_icon
+      FROM user_badges ub
+      LEFT JOIN journeys j ON j.id = ub.journey_id
+      WHERE ub.organization_id = ${scope.organizationId}
+      ORDER BY ub.earned_at DESC
+    `);
+  }
+
+  /**
+   * The latest achievements of this organization's active learners, newest
+   * first: badges earned, courses completed (the ledger's `course_completed`
+   * events, so the same rule as points) and learning paths finished. Every
+   * source is filtered by its OWN organization column, so a completion of a
+   * shared Platform course in another organization never appears.
+   */
+  async recentAchievements(scope: OrgScope, limit: number): Promise<AchievementRow[]> {
+    return this.db.all<AchievementRow>(sql`
+      SELECT a.type, a.user_id, u.first_name, u.last_name, u.department, u.avatar_url,
+             a.badge_key, a.title, a.at
+      FROM (
+        SELECT 'badge'::text AS type, ub.user_id, ub.badge_key, j.badge_label AS title, ub.earned_at AS at
+        FROM user_badges ub
+        LEFT JOIN journeys j ON j.id = ub.journey_id
+        WHERE ub.organization_id = ${scope.organizationId}
+        UNION ALL
+        SELECT 'course'::text, ev.user_id, NULL::text, ev.detail, ev.earned_at
+        FROM ${this.pointEvents(scope)} ev
+        WHERE ev.rule = 'course_completed'
+        UNION ALL
+        SELECT 'path'::text, je.user_id, NULL::text, jj.title, je.completed_at
+        FROM journey_enrollments je
+        JOIN journeys jj ON jj.id = je.journey_id
+        WHERE je.completed_at IS NOT NULL AND ${orgScope('je', scope)}
+      ) a
+      JOIN users u ON u.id = a.user_id AND u.role = 'learner' AND u.is_active = 1
+        AND ${orgScope('u', scope)}
+      WHERE a.at IS NOT NULL
+      ORDER BY a.at DESC
+      LIMIT ${limit}
+    `);
+  }
+
   async history(scope: OrgScope, userId: number, limit: number): Promise<PointEventRow[]> {
     return this.db.all<PointEventRow>(sql`
       SELECT ev.user_id, ev.rule, ev.points, ev.earned_at, ev.detail

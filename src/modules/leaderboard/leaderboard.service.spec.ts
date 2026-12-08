@@ -2,7 +2,7 @@ import { leaderboardName, toNameDisplay } from '@/common/leaderboard-privacy';
 import type { OrgScope } from '@/database/org-scope';
 
 import type { LeaderboardRepository, LeaderboardRow } from './leaderboard.repository';
-import { LeaderboardService, publicRank } from './leaderboard.service';
+import { LeaderboardService, badgeLabel, publicRank, quarterStartOf } from './leaderboard.service';
 
 /**
  * Leaderboard privacy (0064). These pin the guarantees the privacy notice and
@@ -182,5 +182,73 @@ describe('LeaderboardService scoring (0095)', () => {
     expect(rows[0]).toMatchObject({ activity: 'Awarded by L&D', detail: 'Great mentoring', points: 50 });
     expect(rows[1]).toMatchObject({ activity: 'Adjusted by L&D', points: -20 });
     expect(rows[2].activity).toBe('Community post');
+  });
+});
+
+/*
+ * The admin board's extra figures (2026-12-08, v2 admin leaderboard). The
+ * repository is mocked; these pin the shaping: quarter boundaries, the streak
+ * reusing Home's definition, badges labelled from the catalogue or the path.
+ */
+describe('admin board details', () => {
+  const day = (offset: number) => {
+    const d = new Date();
+    d.setUTCDate(d.getUTCDate() - offset);
+    return d.toISOString().slice(0, 10);
+  };
+
+  function detailsService(extras: object[], days: object[], badges: object[], feed: object[] = []) {
+    const repo = {
+      adminExtras: jest.fn().mockResolvedValue(extras),
+      activityDays: jest.fn().mockResolvedValue(days),
+      earnedBadges: jest.fn().mockResolvedValue(badges),
+      recentAchievements: jest.fn().mockResolvedValue(feed),
+    } as unknown as LeaderboardRepository;
+    return { svc: new LeaderboardService(repo), repo };
+  }
+
+  it('starts the quarter on its first month', () => {
+    expect(quarterStartOf('2026-01')).toBe('2026-01-01');
+    expect(quarterStartOf('2026-03')).toBe('2026-01-01');
+    expect(quarterStartOf('2026-05')).toBe('2026-04-01');
+    expect(quarterStartOf('2026-12')).toBe('2026-10-01');
+  });
+
+  it('labels catalogue badges, path badges and unknown keys', () => {
+    expect(badgeLabel('first_steps', null, null).label).toBe('First Steps');
+    expect(badgeLabel('journey:12', 'Compliant 2026', 'shield')).toEqual({ label: 'Compliant 2026', icon: 'shield' });
+    expect(badgeLabel('journey:12', null, null)).toEqual({ label: 'Path complete', icon: 'award' });
+    expect(badgeLabel('mystery', null, null)).toEqual({ label: 'mystery', icon: 'award' });
+  });
+
+  it('builds streak, quarter points, weekly gain, courses and badges per learner', async () => {
+    const { svc, repo } = detailsService(
+      [{ user_id: 1, quarter_points: '300', gain_all: '50', gain_month: '40', gain_quarter: '50', courses_all: '4', courses_month: '1', courses_quarter: '2' }],
+      [{ user_id: 1, day: day(0) }, { user_id: 1, day: day(1) }, { user_id: 1, day: day(2) }, { user_id: 2, day: day(5) }],
+      [{ user_id: 1, badge_key: 'first_steps', earned_at: '2026-12-01T10:00:00Z', journey_badge_label: null, journey_badge_icon: null }],
+    );
+    const map = await svc.adminDetails(scope, '2026-12');
+    expect(repo.adminExtras).toHaveBeenCalledWith(scope, '2026-12', '2026-10-01');
+    expect(map.get(1)).toEqual({
+      streak: 3,
+      quarterPoints: 300,
+      weekGain: { all: 50, month: 40, quarter: 50 },
+      coursesCompleted: { all: 4, month: 1, quarter: 2 },
+      badgeList: [{ key: 'first_steps', label: 'First Steps', icon: 'target', earnedAt: '2026-12-01T10:00:00Z' }],
+    });
+    // Learned 5 days ago only: no current streak.
+    expect(map.get(2)?.streak).toBe(0);
+  });
+
+  it('names the feed with full names and labels badge events', async () => {
+    const { svc } = detailsService([], [], [], [
+      { type: 'badge', user_id: 3, first_name: 'Asha', last_name: 'Rao', department: null, avatar_url: null, badge_key: 'quick_learner', title: null, at: '2026-12-08T09:00:00Z' },
+      { type: 'course', user_id: 4, first_name: 'Ravi', last_name: 'Iyer', department: 'Sales', avatar_url: null, badge_key: null, title: 'Data Privacy Basics', at: '2026-12-07T09:00:00Z' },
+    ]);
+    const feed = await svc.recentAchievements(scope, 6);
+    expect(feed).toEqual([
+      { type: 'badge', userId: 3, name: 'Asha Rao', dept: null, avatarUrl: null, title: 'Quick Learner', at: '2026-12-08T09:00:00Z' },
+      { type: 'course', userId: 4, name: 'Ravi Iyer', dept: 'Sales', avatarUrl: null, title: 'Data Privacy Basics', at: '2026-12-07T09:00:00Z' },
+    ]);
   });
 });

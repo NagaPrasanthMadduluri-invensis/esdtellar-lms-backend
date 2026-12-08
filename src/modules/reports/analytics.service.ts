@@ -464,13 +464,27 @@ export class AnalyticsService {
    * because they are useful to an admin, but they no longer decide the order.
    */
   async leaderboard(scope: OrgScope) {
-    const [{ ranked: standings, recognition, hiddenCount, scoring }, statRows, minutesByUser] = await Promise.all([
-      this.leaderboard_.standings(scope),
-      this.stats(scope),
-      this.minutes(scope),
-    ]);
+    const [{ entries, ranked: standings, recognition, hiddenCount, scoring }, statRows, minutesByUser, details] =
+      await Promise.all([
+        this.leaderboard_.standings(scope),
+        this.stats(scope),
+        this.minutes(scope),
+        this.leaderboard_.adminDetails(scope),
+      ]);
 
     const statsById = new Map(statRows.map((r) => [Number(r.id), r]));
+    // The admin-only figures (2026-12-08, v2 admin board): streak, quarter
+    // points, the last 7 days' gain per period, courses per period, badges.
+    const extra = (id: number) => {
+      const d = details.get(id);
+      return {
+        streak: d?.streak ?? 0,
+        quarterPoints: d?.quarterPoints ?? 0,
+        weekGain: d?.weekGain ?? { all: 0, month: 0, quarter: 0 },
+        coursesCompleted: d?.coursesCompleted ?? { all: 0, month: 0, quarter: 0 },
+        badgeList: d?.badgeList ?? [],
+      };
+    };
 
     // Order and rank already carry the owner's rule (top 3 by points, the rest
     // by completion — §10.5). `completionPct` comes from the standings so the
@@ -501,8 +515,27 @@ export class AnalyticsService {
         allTime: minutesToHours(minutesByUser.get(entry.id)?.all ?? 0),
         completionPct: entry.completionPct,
         assessScore: Number(row?.best_score ?? 0),
+        ...extra(entry.id),
       };
     });
+
+    // Learners who opted out (0064): not ranked, but an admin sees them, flagged.
+    const optedOut = entries
+      .filter((entry) => entry.hidden)
+      .map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        dept: entry.dept,
+        optedOut: true,
+        points: entry.points,
+        allTimePoints: entry.points,
+        monthPoints: entry.monthPoints,
+        badges: entry.badges,
+        completionPct: entry.completionPct,
+        thisMonth: minutesToHours(minutesByUser.get(entry.id)?.thisMonth ?? 0),
+        allTime: minutesToHours(minutesByUser.get(entry.id)?.all ?? 0),
+        ...extra(entry.id),
+      }));
 
     const totalLearners = ranked.length;
 
@@ -526,10 +559,16 @@ export class AnalyticsService {
       // either. The page states the count so the board is not mistaken for
       // the full headcount. Their records stay in every other admin view.
       hiddenCount,
+      optedOut,
       // The admin board keeps REAL totals even while points are paused for
       // learners; this lets the page say so (0095).
       scoring: { paused: scoring.paused, locked: scoring.locked, version: scoring.version },
     };
+  }
+
+  /** The admin board's Recent achievements: the latest 6 real events. */
+  async leaderboardFeed(scope: OrgScope) {
+    return { achievements: await this.leaderboard_.recentAchievements(scope, 6) };
   }
 
   async learningHours(scope: OrgScope) {

@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
+import { streakFromDays } from '@/common/achievements';
+import { BADGES, isBadge, isJourneyBadgeKey } from '@/common/badges';
 import {
   leaderboardName,
   toNameDisplay,
@@ -14,7 +16,41 @@ import {
 } from '@/modules/leaderboard/points';
 import { thisMonth } from '@/modules/learning-hours/periods';
 
-import { LeaderboardRepository, type ScoringStateRow } from './leaderboard.repository';
+import {
+  LeaderboardRepository,
+  type AchievementRow,
+  type ScoringStateRow,
+} from './leaderboard.repository';
+
+/** The first day of the calendar quarter holding `month` ("YYYY-MM"), as "YYYY-MM-01". */
+export function quarterStartOf(month: string): string {
+  const [year, mm] = month.split('-').map(Number);
+  const first = Math.floor((mm - 1) / 3) * 3 + 1;
+  return `${year}-${String(first).padStart(2, '0')}-01`;
+}
+
+/** A badge's name and icon: the catalogue's, or a path badge's own. */
+export function badgeLabel(
+  key: string,
+  journeyLabel: string | null,
+  journeyIcon: string | null,
+): { label: string; icon: string } {
+  if (isBadge(key)) return { label: BADGES[key].label, icon: BADGES[key].icon };
+  if (isJourneyBadgeKey(key)) return { label: journeyLabel ?? 'Path complete', icon: journeyIcon ?? 'award' };
+  return { label: key, icon: 'award' };
+}
+
+/** Per-learner figures only the admin board shows. */
+export interface AdminLearnerDetails {
+  streak: number;
+  quarterPoints: number;
+  weekGain: { all: number; month: number; quarter: number };
+  coursesCompleted: { all: number; month: number; quarter: number };
+  badgeList: { key: string; label: string; icon: string; earnedAt: string }[];
+}
+
+/** Days of activity read for a streak (the badge milestone check reads the same). */
+const STREAK_WINDOW_DAYS = 120;
 
 export interface LeaderboardEntry {
   id: number;
@@ -154,6 +190,71 @@ export class LeaderboardService {
       else if (row.course_id !== null) byCourse.set(Number(row.course_id), points);
     }
     return { byCourse, bySession };
+  }
+
+  /**
+   * The admin board's extra figures for every learner, keyed by user id: the
+   * streak (Home's definition), quarter points, the last 7 days' gain per
+   * period, courses completed per period and the earned badges. Three
+   * organization-wide queries, never one per learner (§7.1).
+   */
+  async adminDetails(scope: OrgScope, month: string = thisMonth()): Promise<Map<number, AdminLearnerDetails>> {
+    const [extras, days, badges] = await Promise.all([
+      this.repository.adminExtras(scope, month, quarterStartOf(month)),
+      this.repository.activityDays(scope, STREAK_WINDOW_DAYS),
+      this.repository.earnedBadges(scope),
+    ]);
+    const out = new Map<number, AdminLearnerDetails>();
+    const get = (id: number) => {
+      let d = out.get(id);
+      if (!d) {
+        d = {
+          streak: 0,
+          quarterPoints: 0,
+          weekGain: { all: 0, month: 0, quarter: 0 },
+          coursesCompleted: { all: 0, month: 0, quarter: 0 },
+          badgeList: [],
+        };
+        out.set(id, d);
+      }
+      return d;
+    };
+    for (const r of extras) {
+      const d = get(Number(r.user_id));
+      d.quarterPoints = Number(r.quarter_points);
+      d.weekGain = { all: Number(r.gain_all), month: Number(r.gain_month), quarter: Number(r.gain_quarter) };
+      d.coursesCompleted = { all: Number(r.courses_all), month: Number(r.courses_month), quarter: Number(r.courses_quarter) };
+    }
+    const daysByUser = new Map<number, string[]>();
+    for (const r of days) {
+      const id = Number(r.user_id);
+      const list = daysByUser.get(id) ?? [];
+      list.push(String(r.day));
+      daysByUser.set(id, list);
+    }
+    for (const [id, list] of daysByUser) get(id).streak = streakFromDays(list);
+    for (const b of badges) {
+      get(Number(b.user_id)).badgeList.push({
+        key: b.badge_key,
+        ...badgeLabel(b.badge_key, b.journey_badge_label, b.journey_badge_icon),
+        earnedAt: b.earned_at,
+      });
+    }
+    return out;
+  }
+
+  /** The admin's Recent achievements feed: the latest real events, full names. */
+  async recentAchievements(scope: OrgScope, limit = 6) {
+    const rows: AchievementRow[] = await this.repository.recentAchievements(scope, limit);
+    return rows.map((r) => ({
+      type: r.type,
+      userId: Number(r.user_id),
+      name: `${r.first_name} ${r.last_name}`,
+      dept: r.department || null,
+      avatarUrl: r.avatar_url ?? null,
+      title: r.type === 'badge' && r.badge_key ? badgeLabel(r.badge_key, r.title, null).label : (r.title ?? ''),
+      at: r.at,
+    }));
   }
 
   async standings(scope: OrgScope, month: string = thisMonth()) {

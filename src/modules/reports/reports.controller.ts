@@ -291,6 +291,12 @@ export class ReportsController {
     return this.analytics.leaderboard(scope);
   }
 
+  @Get('leaderboard/feed')
+  @Permissions('view_reports')
+  async leaderboardFeed(@CurrentScope() scope: OrgScope) {
+    return this.analytics.leaderboardFeed(scope);
+  }
+
   @Get('learning-hours')
   @Permissions('view_reports')
   async learningHours(@CurrentScope() scope: OrgScope) {
