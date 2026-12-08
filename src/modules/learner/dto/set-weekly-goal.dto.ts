@@ -1,15 +1,15 @@
-import { IsIn, ValidateIf } from 'class-validator';
-
-import { WEEKLY_GOAL_OPTIONS } from '@/common/hours-goal';
+import { IsInt, Max, Min, ValidateIf } from 'class-validator';
 
 /**
- * The learner's own weekly goal (0099). One of the four reference options in
- * minutes, or null for "No weekly goal".
+ * The learner's own weekly goal (0099). Minutes, or null for "No weekly goal".
+ * The service checks the value is one of the four reference options or the
+ * organisation's weekly pace (owner, 2026-12-08), which depends on the org's
+ * yearly goal and so cannot be a fixed list here.
  */
 export class SetWeeklyGoalDto {
   @ValidateIf((_, value) => value !== null)
-  @IsIn(WEEKLY_GOAL_OPTIONS as unknown as number[], {
-    message: `minutes must be one of ${WEEKLY_GOAL_OPTIONS.join(', ')}, or null for no weekly goal`,
-  })
+  @IsInt({ message: 'minutes must be a whole number of minutes, or null for no weekly goal' })
+  @Min(5, { message: 'minutes must be at least 5' })
+  @Max(600, { message: 'minutes must be at most 600' })
   minutes!: number | null;
 }

@@ -113,11 +113,12 @@ export class LearnerController {
     @CurrentUser() user: AuthenticatedUser,
     @CurrentScope() scope: OrgScope,
   ) {
-    const [weekly, org] = await Promise.all([
+    const [weekly, org, year] = await Promise.all([
       this.learner.weeklyGoal(scope, user.userId),
       this.learner.orgGoal(scope),
+      this.learner.yearGoal(scope, user.userId),
     ]);
-    return { weekly_goal: weekly, organization_goal: org };
+    return { weekly_goal: weekly, organization_goal: org, year_goal: year };
   }
 
   /** Sets the weekly goal; `{ minutes: null }` clears it. */

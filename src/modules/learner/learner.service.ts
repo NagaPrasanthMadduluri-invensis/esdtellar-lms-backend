@@ -286,11 +286,13 @@ function yearlyHours(rows: LabelledPeriod[], monthlyGoal: number) {
 
 import type { ChangePasswordDto } from './dto/change-password.dto';
 import {
-  isWeeklyGoalOption,
+  isAllowedWeeklyGoal,
   monthlyGoalFromYearly,
+  orgWeeklyPaceMinutes,
   RECOMMENDED_WEEKLY_GOAL,
   weekBounds,
   WEEKLY_GOAL_OPTIONS,
+  yearGoalProgress,
   yearlyGoal,
 } from '@/common/hours-goal';
 import {
@@ -493,11 +495,20 @@ export class LearnerService {
    * set (or the default), the monthly figure every screen measures against,
    * and the year it is for.
    */
-  async orgGoal(scope: OrgScope): Promise<{ yearly: number; monthly: number; year: number }> {
+  async orgGoal(scope: OrgScope): Promise<{
+    yearly: number;
+    monthly: number;
+    year: number;
+    is_set: boolean;
+    weekly_pace_minutes: number | null;
+  }> {
     const stored = await this.repository.yearlyHoursGoal(scope.organizationId);
     return {
       yearly: yearlyGoal(stored),
       monthly: monthlyGoalFromYearly(stored),
+      // Whether an admin chose the goal; the 120 h default is never shown as one.
+      is_set: orgWeeklyPaceMinutes(stored) !== null,
+      weekly_pace_minutes: orgWeeklyPaceMinutes(stored),
       year: referenceNow().getFullYear(),
     };
   }
@@ -508,10 +519,14 @@ export class LearnerService {
    * buckets the Learning Hours page draws, so the two cannot disagree.
    */
   async weeklyGoal(scope: OrgScope, userId: number) {
-    const [goalMinutes, weeks] = await Promise.all([
+    const [goalMinutes, weeks, stored] = await Promise.all([
       this.repository.weeklyGoalMinutes(scope, userId),
       this.hours.learnerHoursByPeriod(scope, userId, 'week'),
+      this.repository.yearlyHoursGoal(scope.organizationId),
     ]);
+    // The weekly time that matches the organisation's yearly goal (owner,
+    // 2026-12-08): offered first and recommended when the org set a goal.
+    const pace = orgWeeklyPaceMinutes(stored);
     const { start, end } = weekBounds(referenceNow());
     const minutes = Math.round(
       weeks.find((w) => w.period === start)?.total ?? 0,
@@ -524,16 +539,43 @@ export class LearnerService {
       week_start: start,
       week_end: end,
       options: [...WEEKLY_GOAL_OPTIONS],
-      recommended: RECOMMENDED_WEEKLY_GOAL,
+      org_pace_minutes: pace,
+      org_yearly_hours: pace === null ? null : yearlyGoal(stored),
+      recommended: pace ?? RECOMMENDED_WEEKLY_GOAL,
     };
+  }
+
+  /**
+   * This year's learning hours against the organisation's yearly goal,
+   * January to December, from the same month buckets the Learning Hours page
+   * draws. Null when the organisation set no goal (the default is not shown).
+   */
+  async yearGoal(scope: OrgScope, userId: number) {
+    const [stored, months] = await Promise.all([
+      this.repository.yearlyHoursGoal(scope.organizationId),
+      this.hours.learnerHoursByPeriod(scope, userId, 'month'),
+    ]);
+    if (orgWeeklyPaceMinutes(stored) === null) return null;
+    const now = referenceNow();
+    const prefix = `${now.getFullYear()}-`;
+    const minutes = months
+      .filter((m) => m.period.startsWith(prefix))
+      .reduce((a, m) => a + m.total, 0);
+    return yearGoalProgress(yearlyGoal(stored), minutes / 60, now);
   }
 
   /** Sets (or, with null, clears) the learner's own weekly goal. */
   async setWeeklyGoal(scope: OrgScope, userId: number, minutes: number | null) {
-    if (minutes !== null && !isWeeklyGoalOption(minutes)) {
-      throw new BadRequestException(
-        `minutes must be one of ${WEEKLY_GOAL_OPTIONS.join(', ')}, or null for no weekly goal`,
+    if (minutes !== null) {
+      const pace = orgWeeklyPaceMinutes(
+        await this.repository.yearlyHoursGoal(scope.organizationId),
       );
+      if (!isAllowedWeeklyGoal(minutes, pace)) {
+        const allowed = pace === null ? WEEKLY_GOAL_OPTIONS : [pace, ...WEEKLY_GOAL_OPTIONS];
+        throw new BadRequestException(
+          `minutes must be one of ${allowed.join(', ')}, or null for no weekly goal`,
+        );
+      }
     }
     await this.repository.setWeeklyGoalMinutes(scope, userId, minutes);
     return { weekly_goal: await this.weeklyGoal(scope, userId) };
@@ -741,7 +783,7 @@ export class LearnerService {
   ───────────────────────────────────────────── */
 
   async dashboard(scope: OrgScope, userId: number) {
-    const [rows, standings, lessonMinutes, scormBuckets, attempts, peers, activityDays, certList, rewardCtx, orgGoal, weekly] =
+    const [rows, standings, lessonMinutes, scormBuckets, attempts, peers, activityDays, certList, rewardCtx, orgGoal, weekly, yearGoal, nextRows] =
       await Promise.all([
         this.repository.assignedCourses(scope, userId),
         this.leaderboard_.standings(scope),
@@ -754,9 +796,13 @@ export class LearnerService {
         this.rewardContext(scope, userId),
         this.orgGoal(scope),
         this.weeklyGoal(scope, userId),
+        this.yearGoal(scope, userId),
+        this.repository.nextLessons(scope, userId),
       ]);
 
     const rewardOf = this.rewardMapper(rows, rewardCtx);
+    // Home's play buttons open this lesson (public uuid, 0046), not the course page.
+    const nextByCourse = new Map(nextRows.map((n) => [Number(n.course_id), n]));
 
     const enrolled = rows.map((row) => {
       const total = Number(row.total_lessons);
@@ -791,6 +837,7 @@ export class LearnerService {
         // category cover photo and show the Required/Compliance flag.
         category: row.category ?? null,
         is_mandatory: Number(row.is_mandatory) === 1,
+        next_lesson: nextLessonOf(nextByCourse.get(Number(row.course_id))),
         course: {
           id: row.course_id,
           // Public uuid so dashboard links point at /my-courses/<uuid> (0046).
@@ -1019,6 +1066,8 @@ export class LearnerService {
       },
       // The learner's own weekly goal and this week's minutes (0099).
       weekly_goal: weekly,
+      // This year against the organisation's yearly goal; null when unset.
+      year_goal: yearGoal,
       points,
       points_paused: pointsPaused,
       rank,
@@ -2583,6 +2632,30 @@ export class LearnerService {
       month: 'short',
     });
   }
+}
+
+/**
+ * Home's "next lesson" for one course: the lesson's public uuid (0046) with its
+ * title, type and minutes, or null when every lesson is done.
+ */
+export function nextLessonOf(
+  row:
+    | {
+        lesson_id: number;
+        lesson_public_id: string | null;
+        title: string | null;
+        content_type: string | null;
+        duration_minutes: number | null;
+      }
+    | undefined,
+) {
+  if (!row) return null;
+  return {
+    id: row.lesson_public_id ?? Number(row.lesson_id),
+    title: row.title ?? null,
+    content_type: row.content_type ?? null,
+    duration_minutes: row.duration_minutes != null ? Number(row.duration_minutes) : null,
+  };
 }
 
 /**

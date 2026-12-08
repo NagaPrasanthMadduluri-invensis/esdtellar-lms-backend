@@ -50,3 +50,76 @@ export function weekBounds(now: Date): { start: string; end: string } {
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   return { start: iso(start), end: iso(end) };
 }
+
+/**
+ * The weekly pace that matches the organisation's yearly goal (owner,
+ * 2026-12-08): yearly hours over 52 weeks, in minutes, rounded to 5 and at
+ * least 5. 30 h a year is 35 min a week. Null when the organisation set no
+ * goal: the 120 h default is not a target anyone chose, so it is never offered.
+ */
+export function orgWeeklyPaceMinutes(stored: number | null | undefined): number | null {
+  const n = Number(stored);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.max(5, Math.round((n * 60) / 52 / 5) * 5);
+}
+
+/** A weekly goal a learner may save: one of the four, or the org pace. */
+export function isAllowedWeeklyGoal(value: unknown, orgPace: number | null): boolean {
+  return isWeeklyGoalOption(value) || (orgPace !== null && Number(value) === orgPace);
+}
+
+/** Hours either side of an even pace that still count as "on track". */
+export const YEAR_ON_TRACK_BAND_HOURS = 1;
+
+export type YearGoalStatus = 'reached' | 'ahead' | 'on_track' | 'behind';
+
+/**
+ * Where a learner stands against the organisation's yearly goal, January to
+ * December, compared with an even pace through the year.
+ * - `expected_hours`: what an even pace would have reached by today.
+ * - `catch_up_minutes_per_week`: when behind, the weekly time that reaches the
+ *   goal by 31 December from here (rounded up to 5 min).
+ * - `projected_date`: at the learner's own pace so far, the day they reach it
+ *   (null when they have no hours yet, or it falls after this year).
+ */
+export function yearGoalProgress(goalHours: number, hours: number, now: Date) {
+  const year = now.getFullYear();
+  const start = new Date(year, 0, 1);
+  const end = new Date(year + 1, 0, 1);
+  const dayMs = 86_400_000;
+  const daysInYear = Math.round((end.getTime() - start.getTime()) / dayMs);
+  const today = new Date(year, now.getMonth(), now.getDate());
+  const elapsedDays = Math.round((today.getTime() - start.getTime()) / dayMs) + 1;
+  const r1 = (x: number) => Math.round(x * 10) / 10;
+  const expected = (goalHours * elapsedDays) / daysInYear;
+  const diff = hours - expected;
+  const status: YearGoalStatus =
+    hours >= goalHours ? 'reached'
+      : diff > YEAR_ON_TRACK_BAND_HOURS ? 'ahead'
+        : diff < -YEAR_ON_TRACK_BAND_HOURS ? 'behind'
+          : 'on_track';
+  const weeksLeft = Math.max(1, (daysInYear - elapsedDays + 1) / 7);
+  const catchUp = status === 'behind'
+    ? Math.ceil((((goalHours - hours) * 60) / weeksLeft) / 5) * 5
+    : null;
+  let projected: string | null = null;
+  if (status !== 'reached' && hours > 0) {
+    const daysNeeded = Math.ceil(((goalHours - hours) / hours) * elapsedDays);
+    const at = new Date(year, now.getMonth(), now.getDate() + daysNeeded);
+    if (at.getFullYear() === year) {
+      projected = `${year}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`;
+    }
+  }
+  return {
+    year,
+    goal_hours: goalHours,
+    hours: r1(hours),
+    expected_hours: r1(expected),
+    pct: Math.min(100, Math.round((hours / goalHours) * 100)),
+    expected_pct: Math.min(100, Math.round((expected / goalHours) * 100)),
+    status,
+    diff_hours: r1(Math.abs(diff)),
+    catch_up_minutes_per_week: catchUp,
+    projected_date: projected,
+  };
+}

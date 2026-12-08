@@ -65,7 +65,9 @@ describe('learning goals', () => {
       expect(team.summary.monthlyHoursGoal).toBe(20);
 
       const goal = (await learnerA.get('/api/learner/goal').expect(200)).body;
-      expect(goal.organization_goal).toEqual({ yearly: 240, monthly: 20, year: new Date().getFullYear() });
+      expect(goal.organization_goal).toEqual({
+        yearly: 240, monthly: 20, year: new Date().getFullYear(), is_set: true, weekly_pace_minutes: 275,
+      });
     });
 
     it('does not leak to another organisation', async () => {
@@ -124,6 +126,51 @@ describe('learning goals', () => {
     it('is learner-portal only', async () => {
       await adminA.get('/api/learner/goal').expect(403);
       await adminA.put('/api/learner/goal').send({ minutes: 60 }).expect(403);
+    });
+  });
+
+  describe('organisation pace and this year (owner, 2026-12-08)', () => {
+    afterAll(async () => {
+      await dbQuery('UPDATE organizations SET yearly_hours_goal = NULL WHERE id = $1', [fx.A.id]);
+      await dbQuery('UPDATE users SET weekly_goal_minutes = NULL WHERE id = $1', [fx.A.learner.id]);
+    });
+
+    it('offers the weekly pace that matches 30 h a year (35 min) and recommends it', async () => {
+      await adminA.patch('/api/admin/organization').send({ yearly_hours_goal: 30 }).expect(200);
+      const { weekly_goal, organization_goal } = (await learnerA.get('/api/learner/goal').expect(200)).body;
+      expect(weekly_goal.org_pace_minutes).toBe(35);
+      expect(weekly_goal.org_yearly_hours).toBe(30);
+      expect(weekly_goal.recommended).toBe(35);
+      expect(organization_goal).toMatchObject({ is_set: true, weekly_pace_minutes: 35 });
+      const set = (await learnerA.put('/api/learner/goal').send({ minutes: 35 }).expect(200)).body.weekly_goal;
+      expect(set.goal_minutes).toBe(35);
+    });
+
+    it('sends this year against the goal, on the goal route and on Home', async () => {
+      const { year_goal } = (await learnerA.get('/api/learner/goal').expect(200)).body;
+      expect(year_goal).toMatchObject({ year: new Date().getFullYear(), goal_hours: 30 });
+      expect(year_goal.hours).toBeGreaterThanOrEqual(0);
+      expect(['reached', 'ahead', 'on_track', 'behind']).toContain(year_goal.status);
+      expect(year_goal.expected_pct).toBeGreaterThan(0);
+      const dash = (await learnerA.get('/api/learner/dashboard').expect(200)).body;
+      expect(dash.year_goal).toEqual(year_goal);
+    });
+
+    it('another organisation without a goal gets no pace and no year row, and may not save 35', async () => {
+      const b = (await learnerB.get('/api/learner/goal').expect(200)).body;
+      expect(b.weekly_goal.org_pace_minutes).toBeNull();
+      expect(b.weekly_goal.recommended).toBe(120);
+      expect(b.year_goal).toBeNull();
+      expect(b.organization_goal.is_set).toBe(false);
+      await learnerB.put('/api/learner/goal').send({ minutes: 35 }).expect(400);
+    });
+
+    it('clearing the organisation goal hides the year row again', async () => {
+      await adminA.patch('/api/admin/organization').send({ yearly_hours_goal: null }).expect(200);
+      const a = (await learnerA.get('/api/learner/goal').expect(200)).body;
+      expect(a.year_goal).toBeNull();
+      expect(a.weekly_goal.org_pace_minutes).toBeNull();
+      await learnerA.put('/api/learner/goal').send({ minutes: 35 }).expect(400);
     });
   });
 
