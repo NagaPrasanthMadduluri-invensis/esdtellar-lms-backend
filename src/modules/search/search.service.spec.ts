@@ -21,7 +21,11 @@ describe('search helpers', () => {
     expect(nextLessonOf(undefined)).toBeNull();
     expect(
       nextLessonOf({ lesson_id: 4, lesson_public_id: 'u-1', title: 'Intro', content_type: 'video', duration_minutes: 12 }),
-    ).toEqual({ id: 'u-1', title: 'Intro', content_type: 'video', duration_minutes: 12 });
+    ).toEqual({ id: 'u-1', title: 'Intro', content_type: 'video', duration_minutes: 12, resume_seconds: null, started: false });
+    // A video watched to 15:12 is resumable from there, and counts as started.
+    expect(
+      nextLessonOf({ lesson_id: 4, lesson_public_id: 'u-1', title: 'Intro', content_type: 'video', duration_minutes: 12, resume_seconds: 912, started: false }),
+    ).toMatchObject({ resume_seconds: 912, started: true });
     expect(
       nextLessonOf({ lesson_id: 4, lesson_public_id: null, title: null, content_type: null, duration_minutes: null })?.id,
     ).toBe(4);

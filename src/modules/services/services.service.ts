@@ -1,3 +1,4 @@
+import { localDay } from '@/tz';
 import {
   BadRequestException,
   ConflictException,
@@ -473,8 +474,8 @@ export class ServicesService {
       throw new BadRequestException('end_date needs a start_date');
     }
 
-    const thisMonth = today.toISOString().slice(0, 7);
-    const thisDay = today.toISOString().slice(0, 10);
+    const thisDay = localDay(today);
+    const thisMonth = thisDay.slice(0, 7);
     if (hasMonth && dto.preferred_start_month! < thisMonth) {
       throw new UnprocessableEntityException(
         'preferred_start_month must not be in the past',

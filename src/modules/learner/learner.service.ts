@@ -1,3 +1,4 @@
+import { localDay } from '@/tz';
 import { learnedToday, streakFromDays } from '@/common/achievements';
 import { courseStage } from '@/common/course-stages';
 import { extensionSummary } from '@/common/due-date-extensions';
@@ -317,7 +318,7 @@ import {
   weeks as monthWeeks,
 } from './learner.constants';
 import { LearnerRepository } from './learner.repository';
-import { courseStatus, courseSummary, remainingMinutes } from './course-status';
+import { cardPoints, cardState, courseStatus, courseSummary, remainingMinutes } from './course-status';
 import { OverdueLockService } from '@/modules/due-date-extensions/overdue-lock.service';
 
 /**
@@ -671,6 +672,21 @@ export class LearnerService {
         locked: Boolean(row.overdue_locked),
         storedDueDate: row.due_date ? String(row.due_date).slice(0, 10) : null,
         extension,
+        // The ONE card state (completed > locked > overdue > assessment_pending
+        // > in_progress > not_started), points split into base + bonus, and
+        // how the learner came to have the course (owner brief, 2026-12-08).
+        state: cardState({ status, locked: Boolean(row.overdue_locked), dueDate, today: todayKey, pct }),
+        points: cardPoints(reward, {
+          complete: status === 'completed',
+          locked: Boolean(row.overdue_locked),
+          bonusBy: addDays(row.assigned_at, DUE_DAYS),
+          today: todayKey,
+        }),
+        source: isMandatory({ isMandatory: Number(row.is_mandatory ?? 0), category: row.category ?? null })
+          ? 'required'
+          : row.self_enrolled
+            ? 'self'
+            : 'assigned',
         // The one stage tag Home's Do now shows (common/course-stages.ts,
         // owner 2026-12-08): label fixed, message from this course's data.
         stage: courseStage({
@@ -2636,7 +2652,7 @@ export class LearnerService {
 
     return {
       buffer,
-      filename: `Team_Report_${new Date().toISOString().slice(0, 10)}.xlsx`,
+      filename: `Team_Report_${localDay()}.xlsx`,
     };
   }
 

@@ -1,3 +1,4 @@
+import { APP_TIME_ZONE } from '@/tz';
 import { Pool, types } from 'pg';
 import {
   Injectable,
@@ -71,7 +72,8 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       ssl: this.config.get<boolean>('database.ssl')
         ? { rejectUnauthorized: this.config.get<boolean>('database.sslRejectUnauthorized') }
         : undefined,
-      options: '-c TimeZone=UTC',
+      // India time, like the process (src/tz.ts): CURRENT_DATE and ::date are India days.
+      options: `-c TimeZone=${APP_TIME_ZONE}`,
     });
     this.db = withSqliteCompat(drizzle(this.pool, { schema }));
   }

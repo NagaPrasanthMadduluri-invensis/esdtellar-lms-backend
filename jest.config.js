@@ -5,7 +5,8 @@ module.exports = {
   moduleFileExtensions: ['js', 'json', 'ts'],
   rootDir: 'src',
   testRegex: '.*\\.spec\\.ts$',
-  setupFiles: ['reflect-metadata'],
+  // India time for every unit test, as in production (src/tz.ts).
+  setupFiles: ['<rootDir>/tz.ts', 'reflect-metadata'],
   // Mirror the tsconfig `@/*` -> `src/*` path alias for imports pulled in by
   // the unit under test (rootDir is already `src`).
   moduleNameMapper: { '^@/(.*)$': '<rootDir>/$1' },

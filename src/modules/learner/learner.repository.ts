@@ -410,6 +410,7 @@ export class LearnerRepository {
   async assignedCourses(scope: OrgScope, userId: number) {
     return this.db.all<{
       enrollment_id: number;
+      self_enrolled: boolean | null;
       assigned_at: string;
       /** The due date L&D set when assigning (YYYY-MM-DD), or null. */
       due_date: string | null;
@@ -460,6 +461,8 @@ export class LearnerRepository {
       ext_pending_at: string | null;
     }>(sql`
       SELECT uca.id AS enrollment_id, uca.assigned_at, uca.due_date,
+        -- Self-enrolled: the learner is recorded as their own assigner (Catalogue).
+        (uca.assigned_by IS NOT NULL AND uca.assigned_by = uca.user_id) AS self_enrolled,
         ${overdueLockedSql('uca', 'c')} AS overdue_locked,
         ${extensionSummarySql('uca')},
         c.id AS course_id, c.public_id AS course_public_id,

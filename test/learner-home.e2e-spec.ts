@@ -106,6 +106,44 @@ describe('learner home', () => {
       expect(soon.message).toMatch(/^Due (today|tomorrow|in 2 days) · 40 min to go$/);
     });
 
+    it('one card state, first match wins; points split; how the course came to them (owner brief 2026-12-08)', async () => {
+      const person = await newPerson(adminA, fx.A);
+      const agent = await signIn(app, person);
+      const c = await makeCourse(adminA, { assign: [person.id], lessons: 1, minutes: 40 });
+      const rowOf = async () =>
+        (await agent.get('/api/learner/courses').expect(200)).body.courses.find(
+          (r: { course: { id: number } }) => r.course.id === c.id,
+        );
+      let row = await rowOf();
+      expect(row.state).toBe('not_started');
+      expect(row.source).toBe('assigned');
+      expect(row.points).toMatchObject({ basePoints: expect.any(Number), bonusEligible: expect.any(Boolean) });
+      expect(row.points.basePoints).toBeGreaterThan(0);
+
+      // Self-enrolled: the learner is their own assigner.
+      await dbQuery('UPDATE user_course_assignments SET assigned_by = user_id WHERE user_id = $1 AND course_id = $2', [person.id, c.id]);
+      expect((await rowOf()).source).toBe('self');
+
+      // No Admin-set date, assigned 50 days ago: overdue by the shown date, never locked, no bonus.
+      await dbQuery(
+        `UPDATE user_course_assignments SET due_date = NULL, assigned_at = NOW() - INTERVAL '50 days' WHERE user_id = $1 AND course_id = $2`,
+        [person.id, c.id],
+      );
+      row = await rowOf();
+      expect(row).toMatchObject({ state: 'overdue', locked: false });
+      expect(row.points.bonusEligible).toBe(false);
+
+      // An Admin-set date that has passed: locked wins over overdue, and no bonus text.
+      await dbQuery(
+        `UPDATE user_course_assignments SET due_date = to_char(CURRENT_DATE - 3, 'YYYY-MM-DD') WHERE user_id = $1 AND course_id = $2`,
+        [person.id, c.id],
+      );
+      row = await rowOf();
+      expect(row).toMatchObject({ state: 'locked', locked: true });
+      expect(row.points).toMatchObject({ bonusEligible: false, bonusPoints: 0 });
+      expect(row.stage).toMatchObject({ key: 'locked', label: 'Locked' });
+    });
+
     it('another organisation\'s learner never sees the course', async () => {
       const rows = (await learnerB.get('/api/learner/courses').expect(200)).body.courses;
       expect(rows.some((r: { course: { id: number } }) => r.course.id === course.id)).toBe(false);

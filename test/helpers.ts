@@ -80,7 +80,8 @@ export function sentEmails(): { file: string; text: string }[] {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function dbQuery<T = any>(text: string, params: unknown[] = []): Promise<T[]> {
   const { Client } = await import('pg');
-  const c = new Client({ connectionString: process.env.DATABASE_URL });
+  // Same session time zone as the app (src/tz.ts), so ::text and CURRENT_DATE read in India time.
+  const c = new Client({ connectionString: process.env.DATABASE_URL, options: '-c TimeZone=Asia/Kolkata' });
   await c.connect();
   try {
     return (await c.query(text, params)).rows as T[];

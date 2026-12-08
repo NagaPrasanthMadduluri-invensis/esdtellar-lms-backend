@@ -1,3 +1,4 @@
+import { localDay } from '@/tz';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
@@ -232,7 +233,7 @@ export class MyDataService {
 
   /** A download filename unique to the person and the moment. */
   exportFilename(profile: { email?: unknown }, userId: number): string {
-    const date = new Date().toISOString().slice(0, 10);
+    const date = localDay();
     const who =
       typeof profile.email === 'string'
         ? profile.email.split('@')[0].replace(/[^a-z0-9]+/gi, '-')

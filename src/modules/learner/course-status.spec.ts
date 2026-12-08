@@ -1,4 +1,4 @@
-import { courseStatus, courseSummary, remainingMinutes } from './course-status';
+import { cardPoints, cardState, courseStatus, courseSummary, remainingMinutes } from './course-status';
 
 describe('courseStatus (audit X1/X2)', () => {
   it('is failed, never completed, when lessons are done but the assessment is not passed', () => {
@@ -53,5 +53,47 @@ describe('remainingMinutes', () => {
   it('never goes below 0 and reads strings from the driver', () => {
     expect(remainingMinutes({ total_minutes: '30', completed_minutes: '25', scorm_partial_minutes: '9' })).toBe(0);
     expect(remainingMinutes({ total_minutes: null })).toBe(0);
+  });
+});
+
+describe('cardState: one state per card, first match wins (owner brief 2026-12-08)', () => {
+  const today = '2026-12-08';
+  const base = { status: 'in-progress' as const, locked: false, dueDate: '2026-12-20', today, pct: 38 };
+  it('completed beats everything, even a past due date or a lock', () => {
+    expect(cardState({ ...base, status: 'completed', pct: 100, dueDate: '2026-11-01', locked: true })).toBe('completed');
+  });
+  it('locked beats overdue, assessment and progress', () => {
+    expect(cardState({ ...base, locked: true, dueDate: '2026-12-01', pct: 100, status: 'failed' })).toBe('locked');
+  });
+  it('overdue beats assessment_pending: overdue with every lesson done is still overdue', () => {
+    expect(cardState({ ...base, dueDate: '2026-12-07', pct: 100 })).toBe('overdue');
+  });
+  it('due today is not overdue (India day)', () => {
+    expect(cardState({ ...base, dueDate: today })).toBe('in_progress');
+  });
+  it('assessment_pending for lessons done, untried or failed; then in_progress; then not_started', () => {
+    expect(cardState({ ...base, pct: 100 })).toBe('assessment_pending');
+    expect(cardState({ ...base, pct: 100, status: 'failed' })).toBe('assessment_pending');
+    expect(cardState({ ...base })).toBe('in_progress');
+    expect(cardState({ ...base, status: 'assigned', pct: 0 })).toBe('not_started');
+    expect(cardState({ ...base, status: 'assigned', pct: 0, dueDate: null })).toBe('not_started');
+  });
+});
+
+describe('cardPoints: base + bonus while it can still be won', () => {
+  const reward = { totalPoints: 175, earlyPoints: 75, earnedPoints: 0 };
+  it('splits base and bonus, with the bonus date', () => {
+    expect(cardPoints(reward, { complete: false, locked: false, bonusBy: '2027-01-21', today: '2026-12-08' }))
+      .toEqual({ basePoints: 100, bonusPoints: 75, bonusEligible: true, bonusBy: '2027-01-21', earnedPoints: 0 });
+  });
+  it('no bonus when locked, past the bonus date, complete, or worth nothing', () => {
+    for (const o of [
+      { complete: false, locked: true, bonusBy: '2027-01-21' },
+      { complete: false, locked: false, bonusBy: '2026-12-07' },
+      { complete: true, locked: false, bonusBy: '2027-01-21' },
+    ]) {
+      expect(cardPoints(reward, { ...o, today: '2026-12-08' })).toMatchObject({ bonusEligible: false, bonusPoints: 0, bonusBy: null });
+    }
+    expect(cardPoints({ totalPoints: 100, earlyPoints: 0, earnedPoints: 0 }, { complete: false, locked: false, bonusBy: '2027-01-21', today: '2026-12-08' }).bonusEligible).toBe(false);
   });
 });

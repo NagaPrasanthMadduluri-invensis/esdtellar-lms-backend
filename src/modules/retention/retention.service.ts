@@ -1,3 +1,4 @@
+import { localDay } from '@/tz';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 
 import { AlertsService } from '@/modules/alerts/alerts.service';
@@ -184,7 +185,7 @@ export class RetentionService {
 
     const purgedTotal = Object.values(result.purged).reduce((a, b) => a + b, 0);
     this.alerts?.send({
-      key: `retention-${new Date().toISOString().slice(0, 10)}-${dryRun ? 'dry' : 'run'}`,
+      key: `retention-${localDay()}-${dryRun ? 'dry' : 'run'}`,
       level: 'info',
       title: `Retention job ${dryRun ? 'count-only run' : 'ran'}`,
       lines: [

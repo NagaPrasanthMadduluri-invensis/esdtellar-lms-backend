@@ -1,3 +1,4 @@
+import { APP_TIME_ZONE } from '@/tz';
 /**
  * The Learner Home achievement celebration (owner request 2026-12-03).
  *
@@ -40,7 +41,7 @@ export function milestonesReached(kind: MilestoneKind, value: number | null): nu
  * constant: the SQL that buckets activity into days and the "today" below
  * both read it, so Home, milestones and the admin board always agree.
  */
-export const LEARNING_DAY_TIME_ZONE = 'Asia/Kolkata';
+export const LEARNING_DAY_TIME_ZONE = APP_TIME_ZONE;
 
 /** `YYYY-MM-DD` of an instant, in the learning-day time zone. */
 export function learningDay(at: Date = new Date()): string {

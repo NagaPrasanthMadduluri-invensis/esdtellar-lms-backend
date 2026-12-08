@@ -91,3 +91,56 @@ export function remainingMinutes(row: {
   const done = Number(row.completed_minutes ?? 0) + Number(row.scorm_partial_minutes ?? 0);
   return Math.max(0, Math.ceil(total - done - 1e-9));
 }
+
+/**
+ * The ONE state a My courses card shows (owner brief, 2026-12-08). First
+ * match wins, so a card can never say two conflicting things:
+ *
+ *   completed > locked > overdue > assessment_pending > in_progress > not_started
+ *
+ * - locked: past an Admin-set due date and not complete (overdue-lock.sql.ts).
+ * - overdue: past the DISPLAYED due date, not locked (no Admin-set date).
+ * - assessment_pending: every lesson done, the assessment untried OR failed.
+ * Days are India days (src/tz.ts).
+ */
+export type CardState = 'completed' | 'locked' | 'overdue' | 'assessment_pending' | 'in_progress' | 'not_started';
+
+export function cardState({
+  status,
+  locked,
+  dueDate,
+  today,
+  pct,
+}: {
+  status: CourseStatus;
+  locked: boolean;
+  dueDate: string | null;
+  today: string;
+  pct: number;
+}): CardState {
+  if (status === 'completed') return 'completed';
+  if (locked) return 'locked';
+  if (dueDate && dueDate.slice(0, 10) < today) return 'overdue';
+  if (pct >= 100) return 'assessment_pending';
+  if (pct > 0) return 'in_progress';
+  return 'not_started';
+}
+
+/**
+ * Points for a card: the base the course pays, and the early bonus while it
+ * can still be won (finished by `bonusBy`, the assigned date + 44 days, the
+ * rule the leaderboard pays on). No bonus text on a locked card.
+ */
+export function cardPoints(
+  reward: { totalPoints: number; earlyPoints: number; earnedPoints: number },
+  { complete, locked, bonusBy, today }: { complete: boolean; locked: boolean; bonusBy: string; today: string },
+): { basePoints: number; bonusPoints: number; bonusEligible: boolean; bonusBy: string | null; earnedPoints: number } {
+  const bonusEligible = !complete && !locked && reward.earlyPoints > 0 && bonusBy >= today;
+  return {
+    basePoints: Math.max(0, reward.totalPoints - reward.earlyPoints),
+    bonusPoints: bonusEligible ? reward.earlyPoints : 0,
+    bonusEligible,
+    bonusBy: bonusEligible ? bonusBy : null,
+    earnedPoints: reward.earnedPoints,
+  };
+}

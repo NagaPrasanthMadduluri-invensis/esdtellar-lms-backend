@@ -1,3 +1,4 @@
+import { localDay } from '@/tz';
 /**
  * Fixed reference period.
  *
@@ -137,7 +138,7 @@ export function formatDate(iso: string | null): string {
 export function addDays(iso: string, days: number): string {
   const d = parseTimestamp(iso);
   d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
+  return localDay(d);
 }
 
 export function round1(value: number): number {

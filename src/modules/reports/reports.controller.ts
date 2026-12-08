@@ -1,3 +1,4 @@
+import { localDay } from '@/tz';
 import { Body, Controller, Get, HttpCode, HttpStatus, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 
@@ -273,7 +274,7 @@ export class ReportsController {
       'Edstellar',
       heading.replace(/\s+/g, '-'),
       subject?.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, ''),
-      new Date().toISOString().slice(0, 10),
+      localDay(),
     ].filter(Boolean);
 
     this.spreadsheets.send(response, buffer, `${parts.join('_')}.xlsx`);
@@ -311,7 +312,7 @@ export class ReportsController {
   ): Promise<void> {
     const rows = await this.analytics.exportRows(scope);
     const buffer = this.spreadsheets.buildReportWorkbook(rows);
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localDay();
     this.spreadsheets.send(response, buffer, `Edstellar_LMS_Report_${today}.xlsx`);
   }
 }

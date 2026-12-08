@@ -1,3 +1,4 @@
+import { localDay } from '@/tz';
 import { Injectable } from '@nestjs/common';
 
 import type { OrgScope } from '@/database/org-scope';
@@ -37,7 +38,7 @@ const engagementFloor = (trackedHours: number, learningHours: number) =>
   Math.max(trackedHours, learningHours);
 
 function toIso(value: unknown): string {
-  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  if (value instanceof Date) return localDay(value);
   return String(value).slice(0, 10);
 }
 
