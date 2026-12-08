@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 
+import { LEARNING_DAY_TIME_ZONE } from '@/common/achievements';
+
 import { DatabaseService } from '@/database/database.service';
 import { orgScope, type OrgScope } from '@/database/org-scope';
 import { DUE_DAYS } from '@/modules/learner/learner.constants';
@@ -166,11 +168,11 @@ export class BadgesRepository {
   async activityDays(scope: OrgScope, userId: number, sinceDays: number): Promise<string[]> {
     const rows = await this.db.all<{ day: string }>(sql`
       SELECT DISTINCT day::text AS day FROM (
-        SELECT (c.completed_at)::date AS day FROM user_lesson_completions c
+        SELECT (c.completed_at AT TIME ZONE ${sql.raw(`'${LEARNING_DAY_TIME_ZONE}'`)})::date AS day FROM user_lesson_completions c
         WHERE c.user_id = ${userId} AND ${orgScope('c', scope)}
           AND c.completed_at >= now() - (${sinceDays} || ' days')::interval
         UNION
-        SELECT (a.submitted_at)::date AS day FROM user_assessment_attempts a
+        SELECT (a.submitted_at AT TIME ZONE ${sql.raw(`'${LEARNING_DAY_TIME_ZONE}'`)})::date AS day FROM user_assessment_attempts a
         WHERE a.user_id = ${userId} AND ${orgScope('a', scope)}
           AND a.submitted_at >= now() - (${sinceDays} || ' days')::interval
       ) d

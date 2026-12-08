@@ -1,3 +1,4 @@
+import { learnedToday, streakFromDays } from '@/common/achievements';
 import { extensionSummary } from '@/common/due-date-extensions';
 import {
   BadRequestException,
@@ -902,19 +903,15 @@ export class LearnerService {
       avatar_url: p.avatar_url ?? null,
     }));
 
-    // Learning streak — consecutive LOCAL days with a completion or an attempt,
-    // ending today or yesterday (a streak is not broken until a full day is
-    // missed, so it survives a day you have not studied YET). Real activity
-    // dates, not a fabricated counter.
-    const activeDays = new Set(activityDays.map((d) => String(d.day).slice(0, 10)));
-    const dayStr = (date: Date) => date.toISOString().slice(0, 10);
-    const cursor = new Date();
-    if (!activeDays.has(dayStr(cursor))) cursor.setUTCDate(cursor.getUTCDate() - 1);
-    let streak = 0;
-    while (activeDays.has(dayStr(cursor))) {
-      streak += 1;
-      cursor.setUTCDate(cursor.getUTCDate() - 1);
-    }
+    // Learning streak: consecutive learning days (India time, owner 2026-12-08)
+    // with a completion or an attempt, ending today or yesterday (a streak is
+    // not broken until a full day is missed, so it survives a day you have not
+    // studied YET). `learnedToday` tells Home which of those it is: "Done for
+    // today" or "Learn today to make it N + 1 days". The shared rule in
+    // common/achievements.ts, so milestones and the admin board agree.
+    const activeDays = activityDays.map((d) => String(d.day).slice(0, 10));
+    const streak = streakFromDays(activeDays);
+    const studiedToday = learnedToday(activeDays);
 
     // Certificates the learner holds (non-revoked), newest first — the Home tile.
     const earnedCerts = (Array.isArray(certList) ? certList : [])
@@ -1077,6 +1074,8 @@ export class LearnerService {
       cohort_leaderboard: cohortLeaderboard,
       learning_with_you: learningWithYou,
       streak,
+      // Whether today (India time) already has a completed lesson or an attempt.
+      learned_today: studiedToday,
       certificates: certificatesSummary,
       points_this_month: pointsThisMonth,
       skill_tags: skillTags(enrolled.map((c) => c.course.name)).slice(0, 5),

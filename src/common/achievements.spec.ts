@@ -1,4 +1,4 @@
-import { milestonesReached, milestoneText, streakFromDays } from './achievements';
+import { learnedToday, learningDay, milestonesReached, milestoneText, streakFromDays } from './achievements';
 
 describe('achievement milestones (2026-12-03)', () => {
   it('points: every rung reached, none below the first', () => {
@@ -27,6 +27,23 @@ describe('achievement milestones (2026-12-03)', () => {
     expect(streakFromDays(['2026-12-02', '2026-12-01'], today)).toBe(2);
     expect(streakFromDays(['2026-12-03', '2026-12-01'], today)).toBe(1);
     expect(streakFromDays([], today)).toBe(0);
+  });
+
+  it('counts learning days in India time (owner, 2026-12-08)', () => {
+    // 20:00 UTC on 2 Dec is 01:30 IST on 3 Dec: already "today" = 3 Dec.
+    const lateUtc = new Date('2026-12-02T20:00:00Z');
+    expect(learningDay(lateUtc)).toBe('2026-12-03');
+    expect(learningDay(new Date('2026-12-02T18:29:00Z'))).toBe('2026-12-02');
+    expect(streakFromDays(['2026-12-03', '2026-12-02'], lateUtc)).toBe(2);
+    // Across a month end.
+    expect(streakFromDays(['2026-12-01', '2026-11-30', '2026-11-29'], new Date('2026-12-01T05:00:00Z'))).toBe(3);
+  });
+
+  it('knows whether today already has activity', () => {
+    const today = new Date('2026-12-03T10:00:00Z');
+    expect(learnedToday(['2026-12-03', '2026-12-02'], today)).toBe(true);
+    expect(learnedToday(['2026-12-02'], today)).toBe(false);
+    expect(learnedToday([], today)).toBe(false);
   });
 
   it('says each milestone in words', () => {

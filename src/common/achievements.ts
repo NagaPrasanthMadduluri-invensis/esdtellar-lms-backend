@@ -34,21 +34,50 @@ export function milestonesReached(kind: MilestoneKind, value: number | null): nu
 }
 
 /**
+ * The time zone a learning day is counted in (owner, 2026-12-08). Every
+ * customer is in India today, and the streak used to cut the day at midnight
+ * UTC (5:30 am IST), so a lesson at 1 am counted for the day before. One
+ * constant: the SQL that buckets activity into days and the "today" below
+ * both read it, so Home, milestones and the admin board always agree.
+ */
+export const LEARNING_DAY_TIME_ZONE = 'Asia/Kolkata';
+
+/** `YYYY-MM-DD` of an instant, in the learning-day time zone. */
+export function learningDay(at: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: LEARNING_DAY_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(at);
+}
+
+/** The day before a `YYYY-MM-DD` day. */
+function dayBefore(day: string): string {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
+}
+
+/**
  * Consecutive days with activity, ending today or yesterday (a streak is not
  * broken until a whole day is missed). The same rule as Home's streak tile
- * (`LearnerService.dashboard`), over `YYYY-MM-DD` day strings.
+ * (`LearnerService.dashboard`), over `YYYY-MM-DD` day strings already
+ * bucketed in `LEARNING_DAY_TIME_ZONE`.
  */
 export function streakFromDays(days: Iterable<string>, today: Date = new Date()): number {
   const active = new Set([...days].map((d) => String(d).slice(0, 10)));
-  const dayStr = (d: Date) => d.toISOString().slice(0, 10);
-  const cursor = new Date(today);
-  if (!active.has(dayStr(cursor))) cursor.setUTCDate(cursor.getUTCDate() - 1);
+  let cursor = learningDay(today);
+  if (!active.has(cursor)) cursor = dayBefore(cursor);
   let streak = 0;
-  while (active.has(dayStr(cursor))) {
+  while (active.has(cursor)) {
     streak += 1;
-    cursor.setUTCDate(cursor.getUTCDate() - 1);
+    cursor = dayBefore(cursor);
   }
   return streak;
+}
+
+/** Whether there is activity on today's learning day (Home: "Done for today"). */
+export function learnedToday(days: Iterable<string>, today: Date = new Date()): boolean {
+  const t = learningDay(today);
+  for (const d of days) if (String(d).slice(0, 10) === t) return true;
+  return false;
 }
 
 /** The words for a milestone notification. */

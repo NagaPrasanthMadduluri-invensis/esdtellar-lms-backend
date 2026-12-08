@@ -2,6 +2,8 @@ import { extensionSummarySql, overdueLockedSql } from '@/modules/due-date-extens
 import { Injectable } from '@nestjs/common';
 import { and, eq, sql } from 'drizzle-orm';
 
+import { LEARNING_DAY_TIME_ZONE } from '@/common/achievements';
+
 import { DatabaseService } from '@/database/database.service';
 import { contentScope, orgScope, type OrgScope } from '@/database/org-scope';
 import { organizations, userCourseAssignments, userLessonCompletions, users } from '@/database/schema';
@@ -240,13 +242,13 @@ export class LearnerRepository {
    */
   async activityDates(scope: OrgScope, userId: number, sinceDays: number) {
     return this.db.all<{ day: string }>(sql`
-      SELECT DISTINCT day FROM (
-        SELECT (c.completed_at)::date AS day
+      SELECT DISTINCT day::text AS day FROM (
+        SELECT (c.completed_at AT TIME ZONE ${sql.raw(`'${LEARNING_DAY_TIME_ZONE}'`)})::date AS day
         FROM user_lesson_completions c
         WHERE c.user_id = ${userId} AND ${orgScope('c', scope)}
           AND c.completed_at >= now() - (${sinceDays} || ' days')::interval
         UNION
-        SELECT (a.submitted_at)::date AS day
+        SELECT (a.submitted_at AT TIME ZONE ${sql.raw(`'${LEARNING_DAY_TIME_ZONE}'`)})::date AS day
         FROM user_assessment_attempts a
         WHERE a.user_id = ${userId} AND ${orgScope('a', scope)}
           AND a.submitted_at >= now() - (${sinceDays} || ' days')::interval

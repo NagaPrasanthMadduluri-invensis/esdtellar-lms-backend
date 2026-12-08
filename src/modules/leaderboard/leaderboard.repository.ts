@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { sql, type SQL } from 'drizzle-orm';
 
+import { LEARNING_DAY_TIME_ZONE } from '@/common/achievements';
+
 import { DatabaseService } from '@/database/database.service';
 import { orgScope, type OrgScope } from '@/database/org-scope';
 import { pointEventsSql } from '@/modules/leaderboard/point-events.sql';
@@ -237,12 +239,12 @@ export class LeaderboardRepository {
   async activityDays(scope: OrgScope, sinceDays: number): Promise<ActivityDayRow[]> {
     return this.db.all<ActivityDayRow>(sql`
       SELECT DISTINCT d.user_id, d.day::text AS day FROM (
-        SELECT c.user_id, (c.completed_at)::date AS day
+        SELECT c.user_id, (c.completed_at AT TIME ZONE ${sql.raw(`'${LEARNING_DAY_TIME_ZONE}'`)})::date AS day
         FROM user_lesson_completions c
         WHERE ${orgScope('c', scope)}
           AND c.completed_at >= now() - (${sinceDays} || ' days')::interval
         UNION
-        SELECT a.user_id, (a.submitted_at)::date AS day
+        SELECT a.user_id, (a.submitted_at AT TIME ZONE ${sql.raw(`'${LEARNING_DAY_TIME_ZONE}'`)})::date AS day
         FROM user_assessment_attempts a
         WHERE ${orgScope('a', scope)}
           AND a.submitted_at >= now() - (${sinceDays} || ' days')::interval

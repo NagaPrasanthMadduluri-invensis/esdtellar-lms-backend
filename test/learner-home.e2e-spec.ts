@@ -60,6 +60,42 @@ describe('learner home', () => {
     });
   });
 
+  describe('streak and learned today (India time, owner 2026-12-08)', () => {
+    it('starts at 0 / not today, then counts a lesson done today', async () => {
+      const person = await newPerson(adminA, fx.A);
+      const agent = await signIn(app, person);
+      let dash = (await agent.get('/api/learner/dashboard').expect(200)).body;
+      expect(dash.streak).toBe(0);
+      expect(dash.learned_today).toBe(false);
+
+      const c = await makeCourse(adminA, { assign: [person.id], lessons: 1 });
+      await agent.post(`/api/learner/lessons/${c.lessons[0].publicId}/complete`).expect((r) => {
+        if (r.status >= 300) throw new Error(`complete: ${r.status}`);
+      });
+      dash = (await agent.get('/api/learner/dashboard').expect(200)).body;
+      expect(dash.streak).toBe(1);
+      expect(dash.learned_today).toBe(true);
+
+      // 23:00 IST yesterday: still a 1-day streak, but not today.
+      await dbQuery(
+        `UPDATE user_lesson_completions
+            SET completed_at = (date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') - interval '1 hour') AT TIME ZONE 'Asia/Kolkata'
+          WHERE user_id = $1`, [person.id]);
+      dash = (await agent.get('/api/learner/dashboard').expect(200)).body;
+      expect(dash.streak).toBe(1);
+      expect(dash.learned_today).toBe(false);
+
+      // 00:20 IST today is the previous day in UTC: it counts as today.
+      await dbQuery(
+        `UPDATE user_lesson_completions
+            SET completed_at = (date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') + interval '20 minutes') AT TIME ZONE 'Asia/Kolkata'
+          WHERE user_id = $1`, [person.id]);
+      dash = (await agent.get('/api/learner/dashboard').expect(200)).body;
+      expect(dash.learned_today).toBe(true);
+      expect(dash.streak).toBe(1);
+    });
+  });
+
   describe('search', () => {
     it('finds the assigned course and never another organisation\'s', async () => {
       const res = (await learnerA.get('/api/learner/search').query({ q: word }).expect(200)).body;
