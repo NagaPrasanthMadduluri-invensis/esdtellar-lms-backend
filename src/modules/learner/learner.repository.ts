@@ -255,6 +255,42 @@ export class LearnerRepository {
     `);
   }
 
+  /**
+   * The first lesson the learner has NOT completed in each assigned course, in
+   * the course's own order (module, then lesson), so Home's play button opens
+   * that lesson instead of the course page. One query for every course
+   * (DISTINCT ON), never one per course. The assignment row carries the
+   * tenancy check; a completed course has no row here.
+   */
+  async nextLessons(scope: OrgScope, userId: number) {
+    return this.db.all<{
+      course_id: number;
+      lesson_id: number;
+      lesson_public_id: string | null;
+      title: string | null;
+      content_type: string | null;
+      duration_minutes: number | null;
+    }>(sql`
+      SELECT DISTINCT ON (cm.course_id)
+             cm.course_id, l.id AS lesson_id, l.public_id AS lesson_public_id,
+             l.title, l.content_type, l.duration_minutes
+        FROM user_course_assignments a
+        JOIN course_modules cm ON cm.course_id = a.course_id AND cm.is_active = 1
+        JOIN lessons l ON l.module_id = cm.id AND l.is_active = 1
+       WHERE a.user_id = ${userId} AND ${orgScope('a', scope)}
+         AND NOT EXISTS (
+               SELECT 1 FROM user_lesson_completions ulc
+                WHERE ulc.lesson_id = l.id AND ulc.user_id = ${userId})
+         -- A SCORM lesson its package reports finished is done, as on the
+         -- course page (lessonsWithStatus), so it is never offered as next.
+         AND NOT (l.content_type = 'scorm' AND l.scorm_package_id IS NOT NULL AND EXISTS (
+               SELECT 1 FROM scorm_tracking st
+                WHERE st.package_id = l.scorm_package_id AND st.user_id = ${userId}
+                  AND (st.completion_status = 'completed' OR st.lesson_status IN ('passed', 'completed'))))
+       ORDER BY cm.course_id, cm.sort_order, cm.created_at, l.sort_order, l.created_at
+    `);
+  }
+
   async coEnrolledPeers(scope: OrgScope, userId: number, limit: number) {
     return this.db.all<{
       id: number;

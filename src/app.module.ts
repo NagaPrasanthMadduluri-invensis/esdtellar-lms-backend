@@ -48,6 +48,7 @@ import { LearnerModule } from './modules/learner/learner.module';
 import { LeaderboardModule } from './modules/leaderboard/leaderboard.module';
 import { LearningHoursModule } from './modules/learning-hours/learning-hours.module';
 import { JourneysModule } from './modules/journeys/journeys.module';
+import { SearchModule } from './modules/search/search.module';
 import { MediaModule } from './modules/media/media.module';
 import { OrganizationsModule } from './modules/organizations/organizations.module';
 import { ReportsModule } from './modules/reports/reports.module';
@@ -87,6 +88,7 @@ import { AuditMiddleware } from '@/modules/audit/audit.middleware';
     LearningHoursModule,
     LeaderboardModule,
     JourneysModule,
+    SearchModule,
     BadgesModule,
     ActivityModule,
     FeedbackModule,

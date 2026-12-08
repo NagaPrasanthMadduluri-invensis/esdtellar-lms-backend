@@ -1,0 +1,110 @@
+/**
+ * Learner Home (CONTEXT.md §15 Home, Home search):
+ * - GET /api/learner/dashboard gives each course its NEXT lesson, so Home's
+ *   play button opens the lesson itself, and none once every lesson is done;
+ * - GET /api/learner/search finds courses, paths, sessions, posts, people and
+ *   certificates the learner can already open, never another organisation's,
+ *   and treats % and _ literally.
+ */
+import type { NestExpressApplication } from '@nestjs/platform-express';
+
+import { createTestApp } from './app';
+import { anon, dbQuery, fixtures, newPerson, signIn, uniq, type Agent } from './helpers';
+import { makeCourse, type CourseFx } from './support/4';
+
+describe('learner home', () => {
+  let app: NestExpressApplication;
+  const fx = fixtures();
+  let adminA: Agent;
+  let adminB: Agent;
+  let learnerA: Agent;
+  let learnerB: Agent;
+  let course: CourseFx;
+  let otherOrgCourse: CourseFx;
+  const word = uniq('Quokka');
+
+  beforeAll(async () => {
+    app = await createTestApp();
+    adminA = await signIn(app, fx.A.admin);
+    adminB = await signIn(app, fx.B.admin);
+    learnerA = await signIn(app, fx.A.learner);
+    learnerB = await signIn(app, fx.B.learner);
+    course = await makeCourse(adminA, { assign: [fx.A.learner.id], lessons: 2, minutes: 15 });
+    await dbQuery('UPDATE courses SET name = $1 WHERE id = $2', [`${word} basics`, course.id]);
+    otherOrgCourse = await makeCourse(adminB, { assign: [fx.B.learner.id], lessons: 1 });
+    await dbQuery('UPDATE courses SET name = $1 WHERE id = $2', [`${word} for org B`, otherOrgCourse.id]);
+  });
+  afterAll(async () => {
+    await app.close();
+  });
+
+  describe('dashboard next lesson', () => {
+    it('names the first lesson not yet done, by its public id', async () => {
+      const dash = (await learnerA.get('/api/learner/dashboard').expect(200)).body;
+      const row = dash.enrolled_courses.find((c: { course: { id: number } }) => c.course.id === course.id);
+      expect(row.next_lesson).toMatchObject({ id: course.lessons[0].publicId, title: 'Lesson 1', duration_minutes: 15 });
+    });
+
+    it('moves on after a lesson is completed, and is null once the course is done', async () => {
+      await learnerA.post(`/api/learner/lessons/${course.lessons[0].publicId}/complete`).expect((r) => {
+        if (r.status >= 300) throw new Error(`complete: ${r.status}`);
+      });
+      let dash = (await learnerA.get('/api/learner/dashboard').expect(200)).body;
+      let row = dash.enrolled_courses.find((c: { course: { id: number } }) => c.course.id === course.id);
+      expect(row.next_lesson.id).toBe(course.lessons[1].publicId);
+
+      await learnerA.post(`/api/learner/lessons/${course.lessons[1].publicId}/complete`);
+      dash = (await learnerA.get('/api/learner/dashboard').expect(200)).body;
+      row = dash.enrolled_courses.find((c: { course: { id: number } }) => c.course.id === course.id);
+      expect(row.next_lesson).toBeNull();
+    });
+  });
+
+  describe('search', () => {
+    it('finds the assigned course and never another organisation\'s', async () => {
+      const res = (await learnerA.get('/api/learner/search').query({ q: word }).expect(200)).body;
+      const names = res.courses.map((c: { name: string }) => c.name);
+      expect(names).toContain(`${word} basics`);
+      expect(names).not.toContain(`${word} for org B`);
+      const hit = res.courses.find((c: { name: string }) => c.name === `${word} basics`);
+      expect(hit).toMatchObject({ id: course.publicId, assigned: true });
+
+      const resB = (await learnerB.get('/api/learner/search').query({ q: word }).expect(200)).body;
+      expect(resB.courses.map((c: { name: string }) => c.name)).toEqual([`${word} for org B`]);
+    });
+
+    it('finds a colleague in the same organisation only', async () => {
+      const first = uniq('Zebedee');
+      const p = await newPerson(adminA, fx.A, 'learner', { first_name: first });
+      const res = (await learnerA.get('/api/learner/search').query({ q: first }).expect(200)).body;
+      expect(res.people.map((x: { id: number }) => x.id)).toContain(p.id);
+      const resB = (await learnerB.get('/api/learner/search').query({ q: first }).expect(200)).body;
+      expect(resB.people).toEqual([]);
+    });
+
+    it('finds a community post on the main feed, by its words', async () => {
+      const phrase = uniq('Marmalade');
+      const post = await learnerA.post('/api/learner/community').send({ type: 'question', title: `${phrase} question`, body: 'How do we do this?', hashtags: ['help'] });
+      if (post.status >= 300) throw new Error(`post: ${post.status} ${JSON.stringify(post.body)}`);
+      const res = (await learnerA.get('/api/learner/search').query({ q: phrase }).expect(200)).body;
+      expect(res.community_enabled).toBe(true);
+      expect(res.posts[0].text).toContain(phrase);
+      const resB = (await learnerB.get('/api/learner/search').query({ q: phrase }).expect(200)).body;
+      expect(resB.posts).toEqual([]);
+    });
+
+    it('treats % and _ as plain characters', async () => {
+      const res = (await learnerA.get('/api/learner/search').query({ q: '%_' }).expect(200)).body;
+      expect(res.courses).toEqual([]);
+      expect(res.people).toEqual([]);
+    });
+
+    it('refuses a query under two characters, and an admin or a signed-out caller', async () => {
+      await learnerA.get('/api/learner/search').query({ q: 'a' }).expect(400);
+      await learnerA.get('/api/learner/search').expect(400);
+      await adminA.get('/api/learner/search').query({ q: word }).expect(403);
+      await anon(app).get('/api/learner/search').query({ q: word }).expect(401);
+    });
+  });
+});
+
