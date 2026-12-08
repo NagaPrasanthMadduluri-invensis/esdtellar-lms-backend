@@ -73,3 +73,21 @@ export function courseSummary(
     completionRate: courses.length ? Math.round((completed / courses.length) * 100) : null,
   };
 }
+
+/**
+ * Minutes of declared content still to do on a course card (owner,
+ * 2026-12-08): unfinished lessons count at full length EXCEPT the share of a
+ * started SCORM lesson already done (its progress_measure x its minutes), the
+ * same partial credit the progress percentage gives. So a 40-minute course at
+ * 38% reads "25 min left", not "40 min left". Rounded up to a whole minute;
+ * never below 0.
+ */
+export function remainingMinutes(row: {
+  total_minutes: number | string | null;
+  completed_minutes?: number | string | null;
+  scorm_partial_minutes?: number | string | null;
+}): number {
+  const total = Number(row.total_minutes ?? 0);
+  const done = Number(row.completed_minutes ?? 0) + Number(row.scorm_partial_minutes ?? 0);
+  return Math.max(0, Math.ceil(total - done - 1e-9));
+}

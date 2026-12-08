@@ -1,7 +1,7 @@
 import { displayStatus, learnerTiming } from './session-status.util';
 
 describe('displayStatus', () => {
-  const now = new Date('2026-06-15T12:00:00');
+  const now = new Date('2026-06-15T12:00:00+05:30');
 
   it('a human decision outranks the clock', () => {
     expect(displayStatus({ status: 'completed', date: '2030-01-01', start_time: '09:00' }, now)).toBe('completed');
@@ -30,7 +30,8 @@ describe('displayStatus', () => {
 });
 
 describe('learnerTiming (learner audit 2026-12-02)', () => {
-  const at = (iso: string) => new Date(iso);
+  // Session times are India time, so every clock here is too (+05:30).
+  const at = (iso: string) => new Date(/[Z+]/.test(iso.slice(10)) ? iso : `${iso}+05:30`);
   const one = { status: 'upcoming', date: '2026-06-15', start_time: '10:00', end_time: '12:00' };
 
   it('is upcoming before the start, and Join opens 10 minutes early', () => {
@@ -63,5 +64,15 @@ describe('learnerTiming (learner audit 2026-12-02)', () => {
   it('with no date it says upcoming and offers no join time', () => {
     expect(learnerTiming({ status: 'upcoming', date: null, start_time: null, end_time: null }, at('2026-06-15T11:00:00')))
       .toEqual({ timing: 'upcoming', join_opens_at: null, joinable: false });
+  });
+});
+
+describe('session times are India time whatever the server zone', () => {
+  it('a 09:45-10:07 sitting is ended at 16:33 IST (11:03 UTC) and Join opened at 09:35 IST', () => {
+    const s = { status: 'upcoming', date: '2026-12-08', start_time: '09:45', end_time: '10:07' };
+    expect(learnerTiming(s, new Date('2026-12-08T11:03:00Z')).timing).toBe('ended');
+    const before = learnerTiming(s, new Date('2026-12-08T03:00:00Z')); // 08:30 IST
+    expect(before.join_opens_at).toBe('2026-12-08T04:05:00.000Z'); // 09:35 IST
+    expect(learnerTiming(s, new Date('2026-12-08T04:20:00Z')).timing).toBe('live'); // 09:50 IST
   });
 });

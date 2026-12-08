@@ -272,10 +272,26 @@ export class LearnerRepository {
       title: string | null;
       content_type: string | null;
       duration_minutes: number | null;
+      resume_seconds: number | null;
+      started: boolean;
     }>(sql`
       SELECT DISTINCT ON (cm.course_id)
              cm.course_id, l.id AS lesson_id, l.public_id AS lesson_public_id,
-             l.title, l.content_type, l.duration_minutes
+             l.title, l.content_type, l.duration_minutes,
+             -- Where a video lesson was left (Home: "Resume from 15:12"), and
+             -- whether this lesson was opened at all (video or SCORM), so the
+             -- card says Resume vs Start from data, not from the course %.
+             (SELECT lvp.last_position_seconds FROM lesson_video_progress lvp
+               WHERE lvp.lesson_id = l.id AND lvp.user_id = ${userId}
+                 AND lvp.organization_id = ${scope.organizationId}) AS resume_seconds,
+             (EXISTS (SELECT 1 FROM lesson_video_progress lvp
+                       WHERE lvp.lesson_id = l.id AND lvp.user_id = ${userId}
+                         AND lvp.organization_id = ${scope.organizationId}
+                         AND (lvp.watched_seconds > 0 OR lvp.last_position_seconds > 0))
+              OR (l.scorm_package_id IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM scorm_tracking st
+                     WHERE st.package_id = l.scorm_package_id AND st.user_id = ${userId}
+                       AND st.organization_id = ${scope.organizationId}))) AS started
         FROM user_course_assignments a
         JOIN course_modules cm ON cm.course_id = a.course_id AND cm.is_active = 1
         JOIN lessons l ON l.module_id = cm.id AND l.is_active = 1
@@ -409,6 +425,8 @@ export class LearnerRepository {
       completed_lessons: number;
       /** Sum of partial progress (0..1 each) for IN-PROGRESS SCORM lessons. */
       scorm_partial: number;
+      /** The same partial progress in minutes (progress_measure x lesson minutes). */
+      scorm_partial_minutes: number;
       completed_minutes: number;
       total_minutes: number;
       last_activity: string | null;
@@ -488,6 +506,21 @@ export class LearnerRepository {
               SELECT 1 FROM user_lesson_completions ulc
                WHERE ulc.lesson_id = l.id AND ulc.user_id = ${userId}
             )) AS scorm_partial,
+        -- The same partial credit in MINUTES (progress_measure x the lesson's
+        -- declared minutes), so "min left" moves with the percentage.
+        (SELECT COALESCE(SUM(st.progress_measure * COALESCE(l.duration_minutes, 0)), 0)
+           FROM lessons l
+           JOIN course_modules cm ON cm.id = l.module_id
+           JOIN scorm_tracking st ON st.package_id = l.scorm_package_id
+             AND st.user_id = ${userId}
+             AND st.organization_id = ${scope.organizationId}
+          WHERE cm.course_id = c.id AND l.is_active = 1 AND cm.is_active = 1
+            AND l.content_type = 'scorm'
+            AND st.progress_measure IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM user_lesson_completions ulc
+               WHERE ulc.lesson_id = l.id AND ulc.user_id = ${userId}
+            )) AS scorm_partial_minutes,
         (SELECT COALESCE(SUM(l.duration_minutes), 0) FROM user_lesson_completions ulc
          JOIN lessons l ON l.id = ulc.lesson_id
          JOIN course_modules cm ON cm.id = l.module_id

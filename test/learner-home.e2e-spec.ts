@@ -60,6 +60,38 @@ describe('learner home', () => {
     });
   });
 
+  describe('My courses rows carry what Home\'s Do now card shows (owner 2026-12-08)', () => {
+    it('lesson counts, the next lesson, and the video resume point once one was watched', async () => {
+      const person = await newPerson(adminA, fx.A);
+      const agent = await signIn(app, person);
+      const c = await makeCourse(adminA, { assign: [person.id], lessons: 1, minutes: 40 });
+      const rowOf = async () =>
+        (await agent.get('/api/learner/courses').expect(200)).body.courses.find(
+          (r: { course: { id: number } }) => r.course.id === c.id,
+        );
+      let row = await rowOf();
+      expect(row).toMatchObject({ lessonsCount: 1, completedLessons: 0, totalMinutes: 40, remainingMinutes: 40 });
+      expect(row.nextLesson).toMatchObject({ id: c.lessons[0].publicId, title: 'Lesson 1', resume_seconds: null, started: false });
+
+      const [{ organization_id: org }] = await dbQuery<{ organization_id: number }>(
+        'SELECT organization_id FROM users WHERE id = $1',
+        [person.id],
+      );
+      await dbQuery(
+        `INSERT INTO lesson_video_progress (organization_id, user_id, lesson_id, watched_seconds, last_position_seconds)
+         VALUES ($1, $2, $3, 912, 912)`,
+        [org, person.id, c.lessons[0].id],
+      );
+      row = await rowOf();
+      expect(row.nextLesson).toMatchObject({ resume_seconds: 912, started: true });
+    });
+
+    it('another organisation\'s learner never sees the course', async () => {
+      const rows = (await learnerB.get('/api/learner/courses').expect(200)).body.courses;
+      expect(rows.some((r: { course: { id: number } }) => r.course.id === course.id)).toBe(false);
+    });
+  });
+
   describe('streak and learned today (India time, owner 2026-12-08)', () => {
     it('starts at 0 / not today, then counts a lesson done today', async () => {
       const person = await newPerson(adminA, fx.A);

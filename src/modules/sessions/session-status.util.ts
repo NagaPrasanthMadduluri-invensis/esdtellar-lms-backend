@@ -27,9 +27,16 @@ export interface SchedulableSession {
 }
 
 /**
- * `date` is `YYYY-MM-DD` and `start_time` is `HH:MM` (or `HH:MM:SS`), both in
- * the deployment's local time — the same values the calendar renders — so they
- * are read as local rather than UTC.
+ * Session clock times are India time (UTC+05:30, no daylight saving), the
+ * zone admins type them in and the .ics invite already uses (session-ics.ts).
+ * Owner, 2026-12-08: reading them in the SERVER's zone made production (UTC)
+ * open Join 5h30 late and keep a finished session "upcoming" on Home.
+ */
+export const SESSION_UTC_OFFSET_MINUTES = 330;
+
+/**
+ * `date` is `YYYY-MM-DD` and `start_time` is `HH:MM` (or `HH:MM:SS`), both
+ * India time, so the instant is the same whatever zone the process runs in.
  */
 function startsAt(date: string, startTime: string): Date | null {
   const [year, month, day] = date.split('-').map(Number);
@@ -37,7 +44,9 @@ function startsAt(date: string, startTime: string): Date | null {
   if (!year || !month || !day || Number.isNaN(hour) || Number.isNaN(minute)) {
     return null;
   }
-  const at = new Date(year, month - 1, day, hour, minute, 0, 0);
+  const at = new Date(
+    Date.UTC(year, month - 1, day, hour, minute, 0, 0) - SESSION_UTC_OFFSET_MINUTES * 60_000,
+  );
   return Number.isNaN(at.getTime()) ? null : at;
 }
 

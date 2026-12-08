@@ -316,7 +316,7 @@ import {
   weeks as monthWeeks,
 } from './learner.constants';
 import { LearnerRepository } from './learner.repository';
-import { courseStatus, courseSummary } from './course-status';
+import { courseStatus, courseSummary, remainingMinutes } from './course-status';
 import { OverdueLockService } from '@/modules/due-date-extensions/overdue-lock.service';
 
 /**
@@ -583,11 +583,13 @@ export class LearnerService {
   }
 
   async courses(scope: OrgScope, userId: number) {
-    const [allRows, contentRows, rewardCtx] = await Promise.all([
+    const [allRows, contentRows, rewardCtx, nextRows] = await Promise.all([
       this.repository.assignedCourses(scope, userId),
       this.repository.courseContentTypes(scope, userId),
       this.rewardContext(scope, userId),
+      this.repository.nextLessons(scope, userId),
     ]);
+    const nextByCourse = new Map(nextRows.map((n) => [Number(n.course_id), n]));
 
     /*
      * SESSIONS ARE EXCLUDED FROM MY COURSES — they have their own module.
@@ -681,13 +683,16 @@ export class LearnerService {
         category: meta.category,
         isMandatory: meta.isMandatory,
         modulesCount: Number(row.modules_count ?? 0),
+        // Lesson counts and the next lesson, so Home's Do now card can say
+        // "1 module · 1 lesson" and "Resume: <lesson> · from 15:12" from data.
+        lessonsCount: total,
+        completedLessons: done,
+        assessmentCount: Number(row.assessment_count ?? 0),
+        nextLesson: nextLessonOf(nextByCourse.get(Number(row.course_id))),
         totalMinutes: Number(row.total_minutes),
         // Declared minutes of the lessons not yet done, so a card can say
         // "25 min left" rather than only a percentage.
-        remainingMinutes: Math.max(
-          0,
-          Number(row.total_minutes) - Number(row.completed_minutes ?? 0),
-        ),
+        remainingMinutes: remainingMinutes(row),
         // Last day that still pays the "finished early" bonus. It is the
         // assignment date + DUE_DAYS, independent of the due date above,
         // because that is the rule the points ledger pays out on.
@@ -828,10 +833,7 @@ export class LearnerService {
         progress_percentage: pct,
         due_date: this.dueDateFor(row),
         // Minutes of declared content still to do, for Home's "Do now" total.
-        remaining_minutes: Math.max(
-          0,
-          Number(row.total_minutes) - Number(row.completed_minutes ?? 0),
-        ),
+        remaining_minutes: remainingMinutes(row),
         session: this.sessionOf(row),
         reward: rewardOf(row),
         // Category + mandatory so the dashboard's spotlight cards can pick a
@@ -1244,13 +1246,7 @@ export class LearnerService {
         // Same due date, minutes left and early-bonus day the My Courses card
         // shows, from the same row, so the card and this page cannot differ.
         due_date: thisRow ? this.dueDateFor(thisRow) : null,
-        remaining_minutes: thisRow
-          ? Math.max(
-              0,
-              Number(thisRow.total_minutes) -
-                Number(thisRow.completed_minutes ?? 0),
-            )
-          : null,
+        remaining_minutes: thisRow ? remainingMinutes(thisRow) : null,
         early_by: addDays(assignment.assignedAt, DUE_DAYS),
         certificate_public_id: thisRow?.certificate_public_id ?? null,
       },
@@ -2645,15 +2641,21 @@ export function nextLessonOf(
         title: string | null;
         content_type: string | null;
         duration_minutes: number | null;
+        resume_seconds?: number | null;
+        started?: boolean | null;
       }
     | undefined,
 ) {
   if (!row) return null;
+  const resume = Number(row.resume_seconds ?? 0);
   return {
     id: row.lesson_public_id ?? Number(row.lesson_id),
     title: row.title ?? null,
     content_type: row.content_type ?? null,
     duration_minutes: row.duration_minutes != null ? Number(row.duration_minutes) : null,
+    // Video resume point in whole seconds; null when there is none to show.
+    resume_seconds: resume > 0 ? Math.floor(resume) : null,
+    started: Boolean(row.started) || resume > 0,
   };
 }
 
