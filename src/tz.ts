@@ -25,7 +25,9 @@ process.env.TZ = APP_TIME_ZONE;
  * India time it is still yesterday.
  */
 export function localDay(d: Date = new Date()): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  // Named zone, not the process clock: a test runner (or a host) that never
+  // picked up TZ would otherwise give the UTC day between 00:00 and 05:30.
+  return INDIA_DAY.format(d);
 }
 
 const INDIA_DAY = new Intl.DateTimeFormat('en-CA', {
