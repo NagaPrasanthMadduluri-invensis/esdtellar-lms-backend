@@ -14,15 +14,12 @@ export { thisMonth, lastMonth, today, weeks } from '@/modules/learning-hours/per
 // MONTHLY_GOAL_HOURS moved: the monthly goal is the organisation yearly goal / 12 (common/hours-goal.ts, 0099).
 /**
  * Owner, 2026-12-08: every due date comes from L&D and is STORED on the
- * assignment; nothing computes one for display. 44 days survives in two
- * places only:
- *  - SELF_ENROL_DUE_DAYS: the date a Self-enrolment stores (the learner's own
- *    pick still gets a deadline, owner correction);
+ * assignment; nothing computes one for display. A Self-enrolment stores no
+ * due date (owner, 2026-12-09). 44 days survives in one place only:
  *  - DUE_DAYS: the OLD early-bonus window, kept for completions before
  *    EARLY_BONUS_STORED_FROM so points already earned never move.
  */
 export const DUE_DAYS = 44;
-export const SELF_ENROL_DUE_DAYS = 44;
 /** From this India day on, "finished early" means on or before the stored due date. */
 export const EARLY_BONUS_STORED_FROM = '2026-12-09';
 
