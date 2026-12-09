@@ -35,6 +35,9 @@ export interface PostRow {
   my_reaction: string | null;
   // {kind: count} for the kinds used on the post; `{}` when none.
   reaction_counts: Record<string, number> | null;
+  // The newest reaction on the post by someone other than the caller, or
+  // null (2026-12-09). Both name forms: the service picks one per portal.
+  recent_reactor: RecentReactor | null;
   hashtags: { tag: string; label: string }[] | null;
   // Set only for a kudos post (type='kudos') — the person recognised, shown as
   // first name + last initial like every other community surface.
@@ -65,7 +68,34 @@ export interface ReplyRow {
   avatar_url: string | null;
   author_portal: string | null;
   liked_by_me: boolean;
+  // The caller's one reaction on the reply, or null (2026-12-09).
+  my_reaction: string | null;
+  // {kind: count} for the kinds used on the reply; `{}` when none.
+  reaction_counts: Record<string, number> | null;
 }
+
+export interface RecentReactor {
+  first_name: string | null;
+  last_initial: string | null;
+  full_name: string | null;
+}
+
+/** One person who reacted to a post or a reply (the who-reacted lists). */
+export interface ReactorRow {
+  author_id: number;
+  first_name: string;
+  last_initial: string | null;
+  author_name: string;
+  author_email: string | null;
+  avatar_url: string | null;
+  author_portal: string | null;
+  department: string | null;
+  kind: string;
+  created_at: string;
+}
+
+/** What a reaction is on: a post or a reply (exactly one, §10.11). */
+export type ReactionTarget = { postId: number } | { replyId: number };
 
 interface CertDisplayRow {
   certificate_code: string;
@@ -113,6 +143,45 @@ export class CommunityRepository {
                   FROM community_reactions r
                  WHERE r.post_id = ${p}.id
                  GROUP BY r.kind) x
+      ), '{}'::json) AS reaction_counts,
+      ${this.recentReactorColumn(postAlias, userId)}`;
+  }
+
+  // The newest reaction on the post by someone other than the caller, as
+  // {first_name, last_initial, full_name}, or NULL (2026-12-09). One correlated
+  // read on (post_id, created_at DESC) (0102); same org as the post.
+  private recentReactorColumn(postAlias: string, userId: number) {
+    const p = sql.identifier(postAlias);
+    return sql`(
+        SELECT json_build_object(
+                 'first_name', ru2.first_name,
+                 'last_initial', NULLIF(UPPER(LEFT(TRIM(ru2.last_name), 1)), ''),
+                 'full_name', TRIM(COALESCE(ru2.first_name, '') || ' ' || COALESCE(ru2.last_name, '')))
+          FROM community_reactions r
+          JOIN users ru2 ON ru2.id = r.user_id
+         WHERE r.post_id = ${p}.id
+           AND r.organization_id = ${p}.organization_id
+           AND r.user_id <> ${userId}
+         ORDER BY r.created_at DESC, r.id DESC
+         LIMIT 1
+      ) AS recent_reactor`;
+  }
+
+  // The caller's reaction and the per-kind breakdown for a reply, as for a
+  // post. Both ride the (reply_id, user_id) unique index.
+  private replyReactionColumns(replyAlias: string, userId: number) {
+    const r = sql.identifier(replyAlias);
+    return sql`
+      EXISTS (SELECT 1 FROM community_reactions rr
+               WHERE rr.reply_id = ${r}.id AND rr.user_id = ${userId}) AS liked_by_me,
+      (SELECT rr.kind FROM community_reactions rr
+        WHERE rr.reply_id = ${r}.id AND rr.user_id = ${userId} LIMIT 1) AS my_reaction,
+      COALESCE((
+        SELECT json_object_agg(x.kind, x.n)
+          FROM (SELECT rr.kind, COUNT(*)::int AS n
+                  FROM community_reactions rr
+                 WHERE rr.reply_id = ${r}.id
+                 GROUP BY rr.kind) x
       ), '{}'::json) AS reaction_counts`;
   }
 
@@ -289,8 +358,7 @@ export class CommunityRepository {
     return this.db.all<ReplyRow>(sql`
       SELECT r.id, r.parent_reply_id, r.body, r.like_count, r.created_at, r.edited_at,
              ${this.authorColumns('u')},
-             EXISTS (SELECT 1 FROM community_reactions rr
-                      WHERE rr.reply_id = r.id AND rr.user_id = ${userId}) AS liked_by_me
+             ${this.replyReactionColumns('r', userId)}
         FROM community_replies r
         JOIN users u ON u.id = r.user_id
        WHERE r.post_id = ${postId} AND ${orgScope('r', scope)} AND r.deleted_at IS NULL
@@ -799,31 +867,114 @@ export class CommunityRepository {
   }
 
   /**
-   * Who reacted to a post, and with what: newest first, org-scoped on the
-   * reaction so it never crosses a tenant. Carries the author columns plus
-   * department, so the learner surface shows first name + last initial
-   * (§10.24) and the admin surface the full participant record.
+   * Set the caller's one reaction on a reply (2026-12-09), exactly as for a
+   * post: the partial unique (reply_id, user_id) index makes a second call
+   * change the kind, and the reply's like_count is recounted in the same
+   * transaction. No points, no notification.
    */
-  async postReactors(scope: OrgScope, postId: number, limit: number) {
-    return this.db.all<{
-      author_id: number;
-      first_name: string;
-      last_initial: string | null;
-      author_name: string;
-      author_email: string | null;
-      avatar_url: string | null;
-      author_portal: string | null;
-      department: string | null;
-      kind: string;
-      created_at: string;
-    }>(sql`
+  async setReplyReaction(
+    scope: OrgScope,
+    replyId: number,
+    userId: number,
+    kind: string,
+  ): Promise<{ total: number; counts: Record<string, number> }> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`
+        INSERT INTO community_reactions (organization_id, user_id, reply_id, kind)
+        VALUES (${scope.organizationId}, ${userId}, ${replyId}, ${kind})
+        ON CONFLICT (reply_id, user_id) WHERE reply_id IS NOT NULL
+          DO UPDATE SET kind = EXCLUDED.kind
+      `);
+      return this.recountReply(tx, replyId);
+    });
+  }
+
+  /** Remove the caller's reaction on a reply, whatever its kind. Idempotent. */
+  async removeReplyReaction(
+    scope: OrgScope,
+    replyId: number,
+    userId: number,
+  ): Promise<{ total: number; counts: Record<string, number> }> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`
+        DELETE FROM community_reactions cr
+         WHERE cr.reply_id = ${replyId} AND cr.user_id = ${userId}
+           AND ${orgScope('cr', scope)}
+      `);
+      return this.recountReply(tx, replyId);
+    });
+  }
+
+  // The reply twin of recountPost: one statement recounts like_count from the
+  // rows and returns the breakdown, so the counter cannot drift.
+  private async recountReply(
+    tx: Parameters<Parameters<DatabaseService['db']['transaction']>[0]>[0],
+    replyId: number,
+  ): Promise<{ total: number; counts: Record<string, number> }> {
+    const res = await tx.execute(sql`
+      WITH counts AS (
+        SELECT kind, COUNT(*)::int AS n FROM community_reactions
+         WHERE reply_id = ${replyId} GROUP BY kind
+      ), upd AS (
+        UPDATE community_replies
+           SET like_count = (SELECT COALESCE(SUM(n), 0)::int FROM counts)
+         WHERE id = ${replyId}
+     RETURNING like_count
+      )
+      SELECT (SELECT like_count FROM upd) AS total,
+             COALESCE((SELECT json_object_agg(kind, n) FROM counts), '{}'::json) AS counts
+    `);
+    const row = (res as unknown as { rows: { total: number; counts: Record<string, number> }[] })
+      .rows[0];
+    return { total: row?.total ?? 0, counts: row?.counts ?? {} };
+  }
+
+  /**
+   * Who reacted to a post or a reply, and with what: newest first, capped at
+   * `limit`, org-scoped on the reaction so it never crosses a tenant. Carries
+   * the author columns plus department, so the learner surface shows first
+   * name + last initial (§10.24) and the admin surface the full record.
+   */
+  async reactors(scope: OrgScope, target: ReactionTarget, limit: number): Promise<ReactorRow[]> {
+    return this.db.all<ReactorRow>(sql`
       SELECT ${this.authorColumns('u')}, u.department, cr.kind, cr.created_at
       FROM community_reactions cr
       JOIN users u ON u.id = cr.user_id
-      WHERE cr.post_id = ${postId} AND ${orgScope('cr', scope)}
+      WHERE ${this.targetFilter('cr', target)} AND ${orgScope('cr', scope)}
       ORDER BY cr.created_at DESC, cr.id DESC
       LIMIT ${limit}
     `);
+  }
+
+  /** Who reacted to a post (kept for the admin read's callers). */
+  async postReactors(scope: OrgScope, postId: number, limit: number): Promise<ReactorRow[]> {
+    return this.reactors(scope, { postId }, limit);
+  }
+
+  /**
+   * The exact per-kind counts and the number of people over ALL reactions on
+   * a post or a reply, not just the rows a capped list returns (2026-12-09).
+   */
+  async reactionSummary(
+    scope: OrgScope,
+    target: ReactionTarget,
+  ): Promise<{ total: number; counts: Record<string, number> }> {
+    const rows = await this.db.all<{ total: number; counts: Record<string, number> | null }>(sql`
+      SELECT COALESCE(SUM(x.n), 0)::int AS total,
+             COALESCE(json_object_agg(x.kind, x.n) FILTER (WHERE x.kind IS NOT NULL), '{}'::json) AS counts
+        FROM (SELECT cr.kind, COUNT(*)::int AS n
+                FROM community_reactions cr
+               WHERE ${this.targetFilter('cr', target)} AND ${orgScope('cr', scope)}
+               GROUP BY cr.kind) x
+    `);
+    return { total: Number(rows[0]?.total ?? 0), counts: rows[0]?.counts ?? {} };
+  }
+
+  private targetFilter(alias: string, target: ReactionTarget) {
+    const a = sql.identifier(alias);
+    return 'postId' in target
+      ? sql`${a}.post_id = ${target.postId}`
+      : sql`${a}.reply_id = ${target.replyId}`;
   }
 
   /** Author + type of a post, org-scoped — for ownership and notifications. */
@@ -881,6 +1032,25 @@ export class CommunityRepository {
           parentReplyId: rows[0].parent_reply_id,
         }
       : null;
+  }
+
+  /**
+   * A reply someone may react to: live, in the caller's org, on a live post
+   * of the same org: the same visibility as replying to that post. One read.
+   */
+  async findVisibleReply(
+    scope: OrgScope,
+    replyId: number,
+  ): Promise<{ id: number; postId: number } | null> {
+    const rows = await this.db.all<{ id: number; post_id: number }>(sql`
+      SELECT r.id, r.post_id
+        FROM community_replies r
+        JOIN community_posts p ON p.id = r.post_id
+       WHERE r.id = ${replyId} AND ${orgScope('r', scope)} AND r.deleted_at IS NULL
+         AND ${orgScope('p', scope)} AND p.deleted_at IS NULL
+       LIMIT 1
+    `);
+    return rows[0] ? { id: rows[0].id, postId: rows[0].post_id } : null;
   }
 
   async softDeletePost(

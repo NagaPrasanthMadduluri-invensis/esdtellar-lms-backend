@@ -188,4 +188,26 @@ export class AdminCommunityController {
   ) {
     return this.community.adminDeleteReply(scope, user, replyId);
   }
+
+  /** Take part: set or change the admin's own reaction on a reply (2026-12-09). */
+  @Put('replies/:replyId/reaction')
+  @CrossPortal('moderate_community')
+  async reactToReply(
+    @CurrentScope() scope: OrgScope,
+    @CurrentUser() admin: AuthenticatedUser,
+    @Param('replyId', ParseIntPipe) replyId: number,
+    @Body() dto: SetReactionDto,
+  ) {
+    return this.community.reactToReply(scope, admin, replyId, dto.kind);
+  }
+
+  @Delete('replies/:replyId/reaction')
+  @CrossPortal('moderate_community')
+  async unreactToReply(
+    @CurrentScope() scope: OrgScope,
+    @CurrentUser() admin: AuthenticatedUser,
+    @Param('replyId', ParseIntPipe) replyId: number,
+  ) {
+    return this.community.unreactToReply(scope, admin, replyId);
+  }
 }

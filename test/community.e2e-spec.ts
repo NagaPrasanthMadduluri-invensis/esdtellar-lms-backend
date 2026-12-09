@@ -336,6 +336,143 @@ describe('community', () => {
     });
   });
 
+  describe('reply reactions, the recent reactor, exact who-reacted (2026-12-09)', () => {
+    type ReplyOut = { id: number; myReaction: string | null; likeCount: number; likedByMe: boolean; reactions: Record<string, number> };
+    async function answered() {
+      const post = await question(learner);
+      const r = await learner2.post(`/api/learner/community/${post.id}/replies`).send({ body: uniq('Answer') }).expect(201);
+      return { post, replyId: r.body.reply.id as number };
+    }
+    const replyIn = (body: { replies: ReplyOut[] }, id: number) => body.replies.find((x) => x.id === id) as ReplyOut;
+
+    it('one reaction per person per reply: a new kind moves the one count, like_count is recounted, and both portals take part', async () => {
+      const { post, replyId } = await answered();
+
+      const a = await learner.put(`/api/learner/community/replies/${replyId}/reaction`).send({ kind: 'helpful' }).expect(200);
+      expect(a.body).toEqual({
+        myReaction: 'helpful', liked: true, likeCount: 1,
+        reactions: { like: 0, helpful: 1, insightful: 0, thanks: 0, great_explanation: 0, agree: 0 },
+      });
+      const b = await learner.put(`/api/learner/community/replies/${replyId}/reaction`).send({ kind: 'agree' }).expect(200);
+      expect(b.body).toMatchObject({ myReaction: 'agree', likeCount: 1 });
+      expect(b.body.reactions).toMatchObject({ helpful: 0, agree: 1 });
+      const rows = await dbQuery('SELECT kind FROM community_reactions WHERE reply_id = $1 AND user_id = $2', [replyId, fx.A.learner.id]);
+      expect(rows).toEqual([{ kind: 'agree' }]);
+
+      await learner2.put(`/api/learner/community/replies/${replyId}/reaction`).send({ kind: 'thanks' }).expect(200);
+      // An admin without moderate_community takes part too.
+      const adm = await noModerator.put(`/api/admin/community/replies/${replyId}/reaction`).send({ kind: 'insightful' }).expect(200);
+      expect(adm.body).toMatchObject({ myReaction: 'insightful', liked: true, likeCount: 3 });
+      expect(adm.body.reactions).toMatchObject({ agree: 1, thanks: 1, insightful: 1 });
+
+      // The learner detail and the admin detail carry the reply's state.
+      const detail = await learner.get(`/api/learner/community/${post.id}`).expect(200);
+      expect(replyIn(detail.body, replyId)).toMatchObject({ likeCount: 3, likedByMe: true, myReaction: 'agree' });
+      expect(replyIn(detail.body, replyId).reactions).toEqual({ like: 0, helpful: 0, insightful: 1, thanks: 1, great_explanation: 0, agree: 1 });
+      const adminDetail = await noModerator.get(`/api/admin/community/${post.id}`).expect(200);
+      expect(replyIn(adminDetail.body, replyId)).toMatchObject({ likeCount: 3, myReaction: 'insightful' });
+
+      // Who reacted to the reply: the post route's item shape, first name + last initial.
+      const who = await learner.get(`/api/learner/community/replies/${replyId}/likes`).expect(200);
+      expect(who.body.total).toBe(3);
+      expect(who.body.counts).toMatchObject({ agree: 1, thanks: 1, insightful: 1, like: 0 });
+      expect(who.body.likers.map((x: { name: string }) => x.name)).toEqual(expect.arrayContaining(['Learner T.', 'Learnertwo T.']));
+      expect(who.body.likers.find((x: { is_me: boolean }) => x.is_me)).toMatchObject({ user_id: fx.A.learner.id, kind: 'agree' });
+      expect(who.body.likers.find((x: { is_staff: boolean }) => x.is_staff)).toMatchObject({ kind: 'insightful' });
+      expect(JSON.stringify(who.body)).not.toMatch(/Tester/);
+
+      const admOff = await noModerator.delete(`/api/admin/community/replies/${replyId}/reaction`).expect(200);
+      expect(admOff.body).toMatchObject({ myReaction: null, liked: false, likeCount: 2 });
+      const off = await learner.delete(`/api/learner/community/replies/${replyId}/reaction`).expect(200);
+      expect(off.body).toMatchObject({ myReaction: null, liked: false, likeCount: 1 });
+      // Removing twice is idempotent.
+      await learner.delete(`/api/learner/community/replies/${replyId}/reaction`).expect(200);
+      const [reply] = await dbQuery('SELECT like_count FROM community_replies WHERE id = $1', [replyId]);
+      expect(reply.like_count).toBe(1);
+      // The post's own count is untouched by reply reactions.
+      const [p] = await dbQuery('SELECT like_count FROM community_posts WHERE public_id = $1', [post.id]);
+      expect(p.like_count).toBe(0);
+    });
+
+    it('a reply in another org, deleted, on a deleted post or missing is 404; a bad kind is 400; the switch and the portal hold', async () => {
+      const { post, replyId } = await answered();
+      await learner.put(`/api/learner/community/replies/${replyId}/reaction`).send({ kind: 'love' }).expect(400);
+      await learner.put(`/api/learner/community/replies/${replyId}/reaction`).send({}).expect(400);
+
+      await learnerB.put(`/api/learner/community/replies/${replyId}/reaction`).send({ kind: 'like' }).expect(404);
+      await learnerB.delete(`/api/learner/community/replies/${replyId}/reaction`).expect(404);
+      await learnerB.get(`/api/learner/community/replies/${replyId}/likes`).expect(404);
+      await adminB.put(`/api/admin/community/replies/${replyId}/reaction`).send({ kind: 'like' }).expect(404);
+      await adminB.delete(`/api/admin/community/replies/${replyId}/reaction`).expect(404);
+      await learner.put(`/api/admin/community/replies/${replyId}/reaction`).send({ kind: 'like' }).expect(403);
+      await learner.put('/api/learner/community/replies/999999999/reaction').send({ kind: 'like' }).expect(404);
+      const missing = await learner.get('/api/learner/community/replies/999999999/likes').expect(404);
+      expect(missing.body.message).toBe('Reply not found');
+
+      await adminA.patch('/api/admin/organization').send({ community_enabled: false }).expect(200);
+      try {
+        await learner.put(`/api/learner/community/replies/${replyId}/reaction`).send({ kind: 'like' }).expect(403);
+        await adminA.put(`/api/admin/community/replies/${replyId}/reaction`).send({ kind: 'like' }).expect(403);
+      } finally {
+        await adminA.patch('/api/admin/organization').send({ community_enabled: true }).expect(200);
+      }
+
+      // A deleted reply, and a live reply on a deleted post, are not found.
+      const other = await learner2.post(`/api/learner/community/${post.id}/replies`).send({ body: 'Second' }).expect(201);
+      await learner2.delete(`/api/learner/community/replies/${other.body.reply.id}`).expect(200);
+      await learner.put(`/api/learner/community/replies/${other.body.reply.id}/reaction`).send({ kind: 'like' }).expect(404);
+      await learner.delete(`/api/learner/community/${post.id}`).expect(200);
+      await learner2.put(`/api/learner/community/replies/${replyId}/reaction`).send({ kind: 'like' }).expect(404);
+      await adminA.put(`/api/admin/community/replies/${replyId}/reaction`).send({ kind: 'like' }).expect(404);
+    });
+
+    it('every post names its newest reactor other than the viewer: short name for learners, full name for admins', async () => {
+      const post = await question(learner);
+      const t = post.hashtags[0].tag;
+      const feedOf = async (agent: Agent) =>
+        (await agent.get('/api/learner/community').query({ hashtag: t }).expect(200)).body.posts[0];
+
+      expect((await feedOf(learner)).recentReactor).toBeNull();
+
+      await learner2.put(`/api/learner/community/${post.id}/reaction`).send({ kind: 'helpful' }).expect(200);
+      expect((await feedOf(learner)).recentReactor).toEqual({ name: 'Learnertwo T.' });
+      // Only the viewer reacted: nobody else to name.
+      expect((await feedOf(learner2)).recentReactor).toBeNull();
+
+      // Make the order unambiguous, then the post author reacts last.
+      await dbQuery("UPDATE community_reactions SET created_at = now() - interval '1 minute' WHERE post_id = $1", [await pk(post.id)]);
+      await learner.put(`/api/learner/community/${post.id}/reaction`).send({ kind: 'thanks' }).expect(200);
+      // The newest is the viewer's own, so the learner still sees learner2.
+      expect((await feedOf(learner)).recentReactor).toEqual({ name: 'Learnertwo T.' });
+      expect((await feedOf(learner2)).recentReactor).toEqual({ name: 'Learner T.' });
+      const detail = await learner2.get(`/api/learner/community/${post.id}`).expect(200);
+      expect(detail.body.post.recentReactor).toEqual({ name: 'Learner T.' });
+
+      // Admin feed and detail: the full name.
+      const adminDetail = await adminA.get(`/api/admin/community/${post.id}`).expect(200);
+      expect(adminDetail.body.post.recentReactor).toEqual({ name: 'Learner Tester' });
+      const adminFeed = await adminA.get('/api/admin/community').query({ search: detail.body.post.title as string }).expect(200);
+      expect(adminFeed.body.posts.find((x: { id: string }) => x.id === post.id).recentReactor).toEqual({ name: 'Learner Tester' });
+
+      // Who reacted to the post: exact counts and a total.
+      const who = await learner.get(`/api/learner/community/${post.id}/likes`).expect(200);
+      expect(who.body.total).toBe(2);
+      expect(who.body.counts).toMatchObject({ helpful: 1, thanks: 1, like: 0 });
+      expect(who.body.likers).toHaveLength(2);
+    });
+
+    it('a group feed carries the recent reactor too', async () => {
+      const g = await adminA.post('/api/admin/community/groups').send({ name: uniq('Group') }).expect(201);
+      const list = await learner.get('/api/learner/community/groups').expect(200);
+      const groupPublicId = list.body.groups.find((x: { name: string }) => x.name === g.body.group.name).id as string;
+      await learner.post(`/api/learner/community/groups/${groupPublicId}/join`).expect(200);
+      const post = await question(learner, [tag()], { groupId: groupPublicId });
+      await learner2.put(`/api/learner/community/${post.id}/reaction`).send({ kind: 'agree' }).expect(200);
+      const feed = await learner.get('/api/learner/community').query({ group: groupPublicId }).expect(200);
+      expect(feed.body.posts.find((x: { id: string }) => x.id === post.id).recentReactor).toEqual({ name: 'Learnertwo T.' });
+    });
+  });
+
   describe('moderation', () => {
     it('admin reads the full feed with full names; a learner cannot reach it', async () => {
       const post = await question(learner);

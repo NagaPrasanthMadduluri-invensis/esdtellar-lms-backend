@@ -20,6 +20,8 @@ import { SharedFileService } from '@/modules/files/shared-file.service';
 import {
   CommunityRepository,
   type PostRow,
+  type ReactorRow,
+  type RecentReactor,
   type ReplyRow,
 } from './community.repository';
 import {
@@ -685,16 +687,47 @@ export class CommunityService {
     await this.assertEnabled(scope);
     const post = await this.repository.findPost(scope, postId);
     if (!post) throw new NotFoundException('Post not found');
-    const rows = await this.repository.postReactors(scope, postId, 200);
-    const likers = rows.map((r) => ({
-      user_id: r.author_id,
-      name: r.last_initial ? `${r.first_name} ${r.last_initial}.` : r.first_name,
-      avatar: r.avatar_url,
-      is_me: r.author_id === user.userId,
-      is_staff: r.author_portal === 'admin',
-      kind: r.kind,
-    }));
-    return { likers, counts: countKinds(rows) };
+    return this.likersOf(scope, user, { postId });
+  }
+
+  /**
+   * Set the caller's one reaction on a reply (2026-12-09): the same six kinds
+   * as a post, one per person per reply, a new kind replaces the old. Shared
+   * by both portals. No notification, no points.
+   */
+  async reactToReply(
+    scope: OrgScope,
+    user: AuthenticatedUser,
+    replyId: number,
+    kind: CommunityReaction,
+  ) {
+    await this.assertEnabled(scope);
+    await this.visibleReplyOrThrow(scope, replyId);
+    const { total, counts } = await this.repository.setReplyReaction(
+      scope,
+      replyId,
+      user.userId,
+      kind,
+    );
+    return this.reactionState(kind, total, counts);
+  }
+
+  async unreactToReply(scope: OrgScope, user: AuthenticatedUser, replyId: number) {
+    await this.assertEnabled(scope);
+    await this.visibleReplyOrThrow(scope, replyId);
+    const { total, counts } = await this.repository.removeReplyReaction(
+      scope,
+      replyId,
+      user.userId,
+    );
+    return this.reactionState(null, total, counts);
+  }
+
+  /** Who reacted to a reply, learner view: the same list as for a post. */
+  async replyLikers(scope: OrgScope, user: AuthenticatedUser, replyId: number) {
+    await this.assertEnabled(scope);
+    await this.visibleReplyOrThrow(scope, replyId);
+    return this.likersOf(scope, user, { replyId });
   }
 
   /**
@@ -705,10 +738,14 @@ export class CommunityService {
   async adminPostReactors(scope: OrgScope, postId: number) {
     const post = await this.repository.findPost(scope, postId);
     if (!post) throw new NotFoundException('Post not found');
-    const rows = await this.repository.postReactors(scope, postId, 500);
+    const [rows, summary] = await Promise.all([
+      this.repository.postReactors(scope, postId, REACTORS_CAP),
+      this.repository.reactionSummary(scope, { postId }),
+    ]);
     return {
-      total: rows.length,
-      counts: countKinds(rows),
+      // Exact over every reaction, not the capped list (2026-12-09).
+      total: summary.total,
+      counts: normalizeReactionCounts(summary.counts),
       reactors: rows.map((r) => ({
         userId: r.author_id,
         name: r.author_name || r.first_name,
@@ -858,6 +895,39 @@ export class CommunityService {
     };
   }
 
+  // Newest first, capped; counts and total from a SQL aggregate over ALL the
+  // target's reactions, so they stay exact past the cap (2026-12-09).
+  private async likersOf(
+    scope: OrgScope,
+    user: AuthenticatedUser,
+    target: { postId: number } | { replyId: number },
+  ) {
+    const [rows, summary] = await Promise.all([
+      this.repository.reactors(scope, target, REACTORS_CAP),
+      this.repository.reactionSummary(scope, target),
+    ]);
+    return {
+      likers: rows.map((r: ReactorRow) => ({
+        user_id: r.author_id,
+        name: shortName(r.first_name, r.last_initial),
+        avatar: r.avatar_url,
+        is_me: r.author_id === user.userId,
+        is_staff: r.author_portal === 'admin',
+        kind: r.kind,
+      })),
+      counts: normalizeReactionCounts(summary.counts),
+      total: summary.total,
+    };
+  }
+
+  // A reply is reactable when replying to its post would be allowed: the
+  // reply and its post are live and in the caller's org. Otherwise 404.
+  private async visibleReplyOrThrow(scope: OrgScope, replyId: number) {
+    const reply = await this.repository.findVisibleReply(scope, replyId);
+    if (!reply) throw new NotFoundException('Reply not found');
+    return reply;
+  }
+
   private async assertEnabled(scope: OrgScope) {
     const on = await this.repository.communityEnabled(scope);
     if (!on) {
@@ -898,6 +968,9 @@ export class CommunityService {
       likedByMe: row.liked_by_me,
       myReaction: row.my_reaction ?? null,
       reactions: normalizeReactionCounts(row.reaction_counts),
+      // The newest reactor other than the viewer: "Meera K. and 339 others"
+      // (learner: first name + last initial; admin: full name).
+      recentReactor: recentReactorOf(row.recent_reactor, admin),
       isMine: row.author_id === meId,
       author: {
         name,
@@ -961,6 +1034,8 @@ export class CommunityService {
       createdAt: row.created_at,
       editedAt: row.edited_at,
       likedByMe: row.liked_by_me,
+      myReaction: row.my_reaction ?? null,
+      reactions: normalizeReactionCounts(row.reaction_counts),
       isMine: row.author_id === meId,
       // The post's own author answering on it: the asker, on a question.
       isPostAuthor: row.author_id === postAuthorId,
@@ -980,10 +1055,24 @@ function clampLimit(limit?: number): number {
   return Math.min(Math.max(Math.trunc(limit), 1), MAX_LIMIT);
 }
 
-function countKinds(rows: { kind: string }[]): Record<CommunityReaction, number> {
-  const raw: Record<string, number> = {};
-  for (const r of rows) raw[r.kind] = (raw[r.kind] ?? 0) + 1;
-  return normalizeReactionCounts(raw);
+// The who-reacted lists show the newest 500 (the client says "Showing the
+// latest 500" when `total` is larger).
+const REACTORS_CAP = 500;
+
+function shortName(first: string | null, lastInitial: string | null): string {
+  const f = first ?? '';
+  return lastInitial ? `${f} ${lastInitial}.` : f;
+}
+
+function recentReactorOf(
+  raw: RecentReactor | null | undefined,
+  admin: boolean,
+): { name: string } | null {
+  if (!raw) return null;
+  const name = admin
+    ? raw.full_name || raw.first_name || ''
+    : shortName(raw.first_name, raw.last_initial);
+  return name.trim() ? { name: name.trim() } : null;
 }
 
 function truncate(s: string, n: number): string {

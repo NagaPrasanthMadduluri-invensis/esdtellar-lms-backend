@@ -206,6 +206,14 @@ export const communityReactions = pgTable(
     index('idx_community_reactions_post_kind')
       .on(table.postId, table.kind)
       .where(sql`${table.postId} IS NOT NULL`),
+    // Newest reaction on a post / reply: a post's `recentReactor` and the
+    // newest-first who-reacted lists (0102).
+    index('idx_community_reactions_post_recent')
+      .on(table.postId, table.createdAt.desc())
+      .where(sql`${table.postId} IS NOT NULL`),
+    index('idx_community_reactions_reply_recent')
+      .on(table.replyId, table.createdAt.desc())
+      .where(sql`${table.replyId} IS NOT NULL`),
   ],
 );
 

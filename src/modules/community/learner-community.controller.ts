@@ -303,4 +303,34 @@ export class LearnerCommunityController {
   ) {
     return this.community.deleteOwnReply(scope, user, replyId);
   }
+
+  /** Set or change the caller's one reaction on a reply (2026-12-09). */
+  @Put('replies/:replyId/reaction')
+  async reactToReply(
+    @CurrentScope() scope: OrgScope,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('replyId', ParseIntPipe) replyId: number,
+    @Body() dto: SetReactionDto,
+  ) {
+    return this.community.reactToReply(scope, user, replyId, dto.kind);
+  }
+
+  @Delete('replies/:replyId/reaction')
+  async unreactToReply(
+    @CurrentScope() scope: OrgScope,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('replyId', ParseIntPipe) replyId: number,
+  ) {
+    return this.community.unreactToReply(scope, user, replyId);
+  }
+
+  /** Who reacted to a reply: the same list as a post's. */
+  @Get('replies/:replyId/likes')
+  async replyLikes(
+    @CurrentScope() scope: OrgScope,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('replyId', ParseIntPipe) replyId: number,
+  ) {
+    return this.community.replyLikers(scope, user, replyId);
+  }
 }
