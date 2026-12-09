@@ -76,12 +76,19 @@ export function sentEmails(): { file: string; text: string }[] {
   }
 }
 
+/** Today's India day in test SQL (the session itself runs on UTC). */
+export const INDIA_TODAY_SQL = "((now() AT TIME ZONE 'Asia/Kolkata')::date)";
+
+/** The India day of a timestamptz column or expression, in test SQL. */
+export const indiaDayOfSql = (col: string) => `((${col}) AT TIME ZONE 'Asia/Kolkata')::date`;
+
 /** Direct read access to the e2e database, for asserting ground truth. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function dbQuery<T = any>(text: string, params: unknown[] = []): Promise<T[]> {
   const { Client } = await import('pg');
-  // Same session time zone as the app (src/tz.ts), so ::text and CURRENT_DATE read in India time.
-  const c = new Client({ connectionString: process.env.DATABASE_URL, options: '-c TimeZone=Asia/Kolkata' });
+  // The database's default session zone (UTC), like the app's pool. Test SQL
+  // that needs an India day says so: INDIA_TODAY_SQL / indiaDayOfSql below.
+  const c = new Client({ connectionString: process.env.DATABASE_URL });
   await c.connect();
   try {
     return (await c.query(text, params)).rows as T[];

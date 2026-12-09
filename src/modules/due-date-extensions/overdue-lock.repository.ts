@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
+import { indiaTodaySql } from '@/database/india-time';
 import { orgScope, type OrgScope } from '@/database/org-scope';
 
 import { overdueLockedSql } from './overdue-lock.sql';
@@ -45,7 +46,7 @@ export class OverdueLockRepository {
       SELECT uca.id AS assignment_id,
              uca.due_date AS stored_due_date,
              ${overdueLockedSql('uca', 'c')} AS locked,
-             CURRENT_DATE::text AS today
+             ${indiaTodaySql()}::text AS today
         FROM user_course_assignments uca
         JOIN courses c ON c.id = uca.course_id
        WHERE uca.user_id = ${userId}

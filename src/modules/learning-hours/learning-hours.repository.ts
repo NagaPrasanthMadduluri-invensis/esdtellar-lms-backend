@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
+import { indiaDayEndSql, indiaDaySql, indiaDayStartSql, indiaDaysWindowSql, indiaMonthSql, indiaTruncSql } from '@/database/india-time';
 import { orgScope, type OrgScope } from '@/database/org-scope';
 
 /** Minutes per learner, split into the periods every hours view needs. */
@@ -100,6 +101,46 @@ export interface CourseScormTimeRow {
   credited_by_lesson: boolean;
 }
 
+/** Lesson-side minutes for one learner, per India day, course and kind. */
+export interface DayCourseMinutesRow {
+  day: string;
+  course_id: number | null;
+  learning_type: string;
+  minutes: number;
+}
+
+/** SCORM time for one learner, per package and course, still unparsed. */
+export interface CourseTypeScormTimeRow {
+  course_id: number | null;
+  learning_type: string;
+  total_time: string | null;
+  declared_minutes: number | null;
+  credited_by_lesson: boolean;
+  /** The India day of the last update, where the residual is counted. */
+  updated_day: string;
+}
+
+/**
+ * Optional narrowing of `lessonSource` (0101): one learner, and/or a window of
+ * India days (inclusive ISO dates). Empty means the whole organization, all
+ * time, which is what every caller before 0101 asks for.
+ */
+interface SourceFilter {
+  userId?: number;
+  window?: { from: string; to: string };
+}
+
+/** One learner's minutes, all time (lesson half only). */
+export interface LearnerTotalRow {
+  minutes: number;
+}
+
+/** Minutes per learner inside a window (lesson half only). */
+export interface UserWindowMinutesRow {
+  user_id: number;
+  minutes: number;
+}
+
 export interface Week {
   start: string;
   end: string;
@@ -149,7 +190,24 @@ export class LearningHoursRepository {
    * consumers name their columns explicitly, so the extra two cost them
    * nothing.
    */
-  private lessonSource(scope: OrgScope) {
+  private lessonSource(scope: OrgScope, only: SourceFilter = {}) {
+    // Optional narrowing, pushed INTO each branch so the planner reads only
+    // the rows it needs through `(organization_id, user_id)` or the 0101
+    // `(organization_id, completed_at | updated_at)` indexes. The rows that
+    // survive are exactly the rows an outer `user_id = …` / India-day
+    // window would keep: `indiaDaysWindowSql` is a half-open range from the
+    // India midnight starting `from` to the one after `to`, written on the
+    // raw column so an index can serve it.
+    const completionsOnly = sql`
+      ${only.userId !== undefined ? sql`AND c.user_id = ${only.userId}` : sql``}
+      ${only.window
+        ? sql`AND ${indiaDaysWindowSql(sql`c.completed_at`, only.window.from, only.window.to)}`
+        : sql``}`;
+    const progressOnly = sql`
+      ${only.userId !== undefined ? sql`AND vp.user_id = ${only.userId}` : sql``}
+      ${only.window
+        ? sql`AND ${indiaDaysWindowSql(sql`vp.updated_at`, only.window.from, only.window.to)}`
+        : sql``}`;
     return sql`
       SELECT c.user_id,
              cm.course_id,
@@ -161,6 +219,7 @@ export class LearningHoursRepository {
       JOIN lessons l ON l.id = c.lesson_id
       JOIN course_modules cm ON cm.id = l.module_id
       WHERE ${orgScope('c', scope)}
+        ${completionsOnly}
 
       UNION ALL
 
@@ -177,6 +236,7 @@ export class LearningHoursRepository {
       JOIN lessons l ON l.id = vp.lesson_id
       JOIN course_modules cm ON cm.id = l.module_id
       WHERE ${orgScope('vp', scope)}
+        ${progressOnly}
         AND NOT EXISTS (
           SELECT 1 FROM user_lesson_completions c
           WHERE c.user_id = vp.user_id AND c.lesson_id = vp.lesson_id
@@ -230,23 +290,23 @@ export class LearningHoursRepository {
       WITH source AS (${this.lessonSource(scope)})
       SELECT u.id AS user_id,
         COALESCE(SUM(s.minutes), 0) AS all_time,
-        COALESCE(SUM(CASE WHEN to_char(s.at, 'YYYY-MM') = ${thisMonth}
+        COALESCE(SUM(CASE WHEN ${indiaMonthSql(sql`s.at`)} = ${thisMonth}
                      THEN s.minutes ELSE 0 END), 0) AS this_month,
-        COALESCE(SUM(CASE WHEN to_char(s.at, 'YYYY-MM') = ${lastMonth}
+        COALESCE(SUM(CASE WHEN ${indiaMonthSql(sql`s.at`)} = ${lastMonth}
                      THEN s.minutes ELSE 0 END), 0) AS last_month,
-        COALESCE(SUM(CASE WHEN s.at::date >= ${current.week}::date
+        COALESCE(SUM(CASE WHEN s.at >= ${indiaDayStartSql(current.week)}
                      THEN s.minutes ELSE 0 END), 0) AS this_week,
-        COALESCE(SUM(CASE WHEN s.at::date >= ${current.quarter}::date
+        COALESCE(SUM(CASE WHEN s.at >= ${indiaDayStartSql(current.quarter)}
                      THEN s.minutes ELSE 0 END), 0) AS this_quarter,
-        COALESCE(SUM(CASE WHEN s.at::date >= ${current.year}::date
+        COALESCE(SUM(CASE WHEN s.at >= ${indiaDayStartSql(current.year)}
                      THEN s.minutes ELSE 0 END), 0) AS this_year,
-        COALESCE(SUM(CASE WHEN s.at::date BETWEEN ${w1.start} AND ${w1.end}
+        COALESCE(SUM(CASE WHEN ${indiaDaysWindowSql(sql`s.at`, w1.start, w1.end)}
                      THEN s.minutes ELSE 0 END), 0) AS w1,
-        COALESCE(SUM(CASE WHEN s.at::date BETWEEN ${w2.start} AND ${w2.end}
+        COALESCE(SUM(CASE WHEN ${indiaDaysWindowSql(sql`s.at`, w2.start, w2.end)}
                      THEN s.minutes ELSE 0 END), 0) AS w2,
-        COALESCE(SUM(CASE WHEN s.at::date BETWEEN ${w3.start} AND ${w3.end}
+        COALESCE(SUM(CASE WHEN ${indiaDaysWindowSql(sql`s.at`, w3.start, w3.end)}
                      THEN s.minutes ELSE 0 END), 0) AS w3,
-        COALESCE(SUM(CASE WHEN s.at::date BETWEEN ${w4.start} AND ${w4.end}
+        COALESCE(SUM(CASE WHEN ${indiaDaysWindowSql(sql`s.at`, w4.start, w4.end)}
                      THEN s.minutes ELSE 0 END), 0) AS w4
       FROM users u
       LEFT JOIN source s ON s.user_id = u.id
@@ -312,7 +372,23 @@ export class LearningHoursRepository {
    *
    * Grouped by (user, package) so a package used in two lessons is one sitting.
    */
-  async scormTimes(scope: OrgScope): Promise<ScormTimeRow[]> {
+  async scormTimes(
+    scope: OrgScope,
+    only: SourceFilter = {},
+  ): Promise<ScormTimeRow[]> {
+    // Same optional narrowing as `lessonSource` (0101). The window is on the
+    // package's LAST update, the day its time is counted on, so it filters
+    // the group: rows before `from` cannot be that last update unless the
+    // whole group is out of the window anyway, which is why the WHERE half
+    // may drop them.
+    const userOnly =
+      only.userId !== undefined ? sql`AND st.user_id = ${only.userId}` : sql``;
+    const windowWhere = only.window
+      ? sql`AND st.updated_at >= ${indiaDayStartSql(only.window.from)}`
+      : sql``;
+    const windowHaving = only.window
+      ? sql`HAVING MAX(st.updated_at) < ${indiaDayEndSql(only.window.to)}`
+      : sql``;
     return this.db.all<ScormTimeRow>(sql`
       SELECT st.user_id,
              MAX(st.total_time) AS total_time,
@@ -327,7 +403,10 @@ export class LearningHoursRepository {
         ON ulc.lesson_id = l.id AND ulc.user_id = st.user_id
       WHERE st.total_time IS NOT NULL
         AND ${orgScope('st', scope)}
+        ${userOnly}
+        ${windowWhere}
       GROUP BY st.user_id, st.package_id
+      ${windowHaving}
     `);
   }
 
@@ -342,7 +421,7 @@ export class LearningHoursRepository {
    * two. The learner view, the admin analytics and this chart now all reduce
    * to the same fragment, so they cannot disagree.
    *
-   * `unit` is whitelisted rather than interpolated — it reaches `date_trunc`,
+   * `unit` is whitelisted rather than interpolated — it reaches `indiaTruncSql`,
    * and a caller-supplied string there is an injection point even though every
    * call site today passes a literal.
    */
@@ -353,7 +432,7 @@ export class LearningHoursRepository {
     const trunc = assertTruncUnit(unit);
     return this.db.all<PeriodMinutesRow>(sql`
       WITH source AS (${this.lessonSource(scope)})
-      SELECT date_trunc(${trunc}, s.at)::date AS period,
+      SELECT ${indiaTruncSql(trunc, sql`s.at`)} AS period,
              COALESCE(SUM(s.minutes), 0) AS minutes,
              COUNT(DISTINCT s.user_id) AS learners
       FROM source s
@@ -379,7 +458,7 @@ export class LearningHoursRepository {
     const trunc = assertTruncUnit(unit);
     return this.db.all<PeriodModeMinutesRow>(sql`
       WITH source AS (${this.lessonSource(scope)})
-      SELECT date_trunc(${trunc}, s.at)::date AS period,
+      SELECT ${indiaTruncSql(trunc, sql`s.at`)} AS period,
              CASE
                WHEN s.content_type = 'session' AND se.session_type = 'ILT' THEN 'ILT'
                WHEN s.content_type = 'session' THEN 'VILT'
@@ -414,13 +493,52 @@ export class LearningHoursRepository {
     return this.db.all<WindowMinutesRow>(sql`
       WITH source AS (${this.lessonSource(scope)})
       SELECT u.id AS user_id,
-             COALESCE(SUM(CASE WHEN s.at::date BETWEEN ${from}::date AND ${to}::date
+             COALESCE(SUM(CASE WHEN ${indiaDaysWindowSql(sql`s.at`, from, to)}
                           THEN s.minutes ELSE 0 END), 0) AS minutes,
              COALESCE(SUM(s.minutes), 0) AS all_time
       FROM users u
       LEFT JOIN source s ON s.user_id = u.id
       WHERE u.role = 'learner' AND ${orgScope('u', scope)}
       GROUP BY u.id
+    `);
+  }
+
+  /**
+   * ONE learner's lesson-side minutes, all time (0101, My progress by date
+   * range). The `user_id` filter is inside `lessonSource`, so this reads one
+   * learner's rows through `(organization_id, user_id)` rather than the whole
+   * organization's history. Same fragment, so it equals that learner's
+   * `all_time` in `minutesByUser`.
+   */
+  async learnerAllTimeMinutes(
+    scope: OrgScope,
+    userId: number,
+  ): Promise<LearnerTotalRow | null> {
+    const rows = await this.db.all<LearnerTotalRow>(sql`
+      WITH source AS (${this.lessonSource(scope, { userId })})
+      SELECT COALESCE(SUM(minutes), 0) AS minutes
+      FROM source
+    `);
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Every learner's lesson-side minutes inside ONE window (0101): the range
+   * page's department and organization comparison. The window is inside
+   * `lessonSource`, so only the window's rows are read and summed, never the
+   * organization's whole history. A learner with no minutes in the window has
+   * no row; the caller reads a missing learner as 0.
+   */
+  async minutesByUserInWindowOnly(
+    scope: OrgScope,
+    from: string,
+    to: string,
+  ): Promise<UserWindowMinutesRow[]> {
+    return this.db.all<UserWindowMinutesRow>(sql`
+      WITH source AS (${this.lessonSource(scope, { window: { from, to } })})
+      SELECT user_id, COALESCE(SUM(minutes), 0) AS minutes
+      FROM source
+      GROUP BY user_id
     `);
   }
 
@@ -473,7 +591,7 @@ export class LearningHoursRepository {
     const trunc = assertTruncUnit(unit);
     return this.db.all<PeriodTypeMinutesRow>(sql`
       WITH source AS (${this.lessonSource(scope)})
-      SELECT date_trunc(${trunc}, s.at)::date AS period,
+      SELECT ${indiaTruncSql(trunc, sql`s.at`)} AS period,
              ${this.learningTypeExpr()} AS learning_type,
              COALESCE(SUM(s.minutes), 0) AS minutes
       FROM source s
@@ -523,6 +641,72 @@ export class LearningHoursRepository {
         AND st.user_id = ${userId}
         AND ${orgScope('st', scope)}
       GROUP BY st.package_id, 1
+    `);
+  }
+
+  /**
+   * ONE learner's lesson-side minutes inside a window, per India day, course
+   * and kind (0100, My progress by date range).
+   *
+   * Fifth consumer of `lessonSource`, for the reason every other one exists
+   * (§10.4): the range page's minutes, days learned, chart and per-course
+   * minutes must be the Learning Hours page's minutes cut to the range, never
+   * a second definition of an hour. Each `at` is put on its India day with
+   * `indiaDaySql` (the session runs on the database's default zone).
+   */
+  async learnerMinutesByDay(
+    scope: OrgScope,
+    userId: number,
+    from: string,
+    to: string,
+  ): Promise<DayCourseMinutesRow[]> {
+    return this.db.all<DayCourseMinutesRow>(sql`
+      WITH source AS (${this.lessonSource(scope)})
+      SELECT ${indiaDaySql(sql`s.at`)}::text AS day,
+             s.course_id,
+             ${this.learningTypeExpr()} AS learning_type,
+             COALESCE(SUM(s.minutes), 0) AS minutes
+      FROM source s
+      LEFT JOIN courses co ON co.id = s.course_id
+      LEFT JOIN user_course_assignments uca
+        ON uca.course_id = s.course_id AND uca.user_id = s.user_id
+      WHERE s.user_id = ${userId}
+        AND ${indiaDaysWindowSql(sql`s.at`, from, to)}
+      GROUP BY 1, 2, 3
+      ORDER BY 1
+    `);
+  }
+
+  /**
+   * The SCORM residual for one learner, per package and course, with the
+   * India day it is counted on (its last update) — `learnerScormByType` with
+   * the course kept, so the range page can give each course its minutes.
+   */
+  async learnerScormByCourse(
+    scope: OrgScope,
+    userId: number,
+  ): Promise<CourseTypeScormTimeRow[]> {
+    return this.db.all<CourseTypeScormTimeRow>(sql`
+      SELECT cm.course_id,
+             ${this.learningTypeExpr()} AS learning_type,
+             MAX(st.total_time) AS total_time,
+             MAX(COALESCE(l.duration_minutes, sp.duration_minutes)) AS declared_minutes,
+             BOOL_OR(ulc.user_id IS NOT NULL) AS credited_by_lesson,
+             ${indiaDaySql(sql`MAX(st.updated_at)`)}::text AS updated_day
+      FROM scorm_tracking st
+      LEFT JOIN lessons l
+        ON l.scorm_package_id = st.package_id AND l.is_active = 1
+      LEFT JOIN course_modules cm ON cm.id = l.module_id
+      LEFT JOIN courses co ON co.id = cm.course_id
+      LEFT JOIN user_course_assignments uca
+        ON uca.course_id = cm.course_id AND uca.user_id = st.user_id
+      LEFT JOIN scorm_packages sp ON sp.id = st.package_id
+      LEFT JOIN user_lesson_completions ulc
+        ON ulc.lesson_id = l.id AND ulc.user_id = st.user_id
+      WHERE st.total_time IS NOT NULL
+        AND st.user_id = ${userId}
+        AND ${orgScope('st', scope)}
+      GROUP BY st.package_id, 1, 2
     `);
   }
 

@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 
 import { EXTENSION_REQUEST_LIMIT, type ExtensionStatus } from '@/common/due-date-extensions';
 import { DatabaseService } from '@/database/database.service';
+import { indiaTodaySql } from '@/database/india-time';
 import { orgScope, type OrgScope } from '@/database/org-scope';
 
 export interface AdminRow {
@@ -149,7 +150,7 @@ export class DueDateExtensionsRepository {
              c.name AS course_name, c.public_id AS course_public_id,
              u.first_name AS learner_first_name, u.last_name AS learner_last_name,
              uca.due_date AS current_due_date,
-             CURRENT_DATE::text AS today
+             ${indiaTodaySql()}::text AS today
         FROM due_date_extension_requests x
         JOIN courses c ON c.id = x.course_id
         JOIN users u ON u.id = x.user_id

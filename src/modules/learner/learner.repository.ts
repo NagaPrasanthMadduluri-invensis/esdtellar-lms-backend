@@ -2,9 +2,8 @@ import { extensionSummarySql, overdueLockedSql } from '@/modules/due-date-extens
 import { Injectable } from '@nestjs/common';
 import { and, eq, sql } from 'drizzle-orm';
 
-import { LEARNING_DAY_TIME_ZONE } from '@/common/achievements';
-
 import { DatabaseService } from '@/database/database.service';
+import { indiaDaySql, indiaDaysWindowSql, indiaMonthSql } from '@/database/india-time';
 import { contentScope, orgScope, type OrgScope } from '@/database/org-scope';
 import { organizations, userCourseAssignments, userLessonCompletions, users } from '@/database/schema';
 
@@ -176,17 +175,17 @@ export class LearnerRepository {
     return this.db.all<LessonMinutesRow>(sql`
       SELECT u.id AS user_id,
         COALESCE(SUM(l.duration_minutes), 0) AS all_time,
-        COALESCE(SUM(CASE WHEN to_char(c.completed_at, 'YYYY-MM') = ${thisMonth()}
+        COALESCE(SUM(CASE WHEN ${indiaMonthSql(sql`c.completed_at`)} = ${thisMonth()}
                      THEN l.duration_minutes ELSE 0 END), 0) AS this_month,
-        COALESCE(SUM(CASE WHEN to_char(c.completed_at, 'YYYY-MM') = ${lastMonth()}
+        COALESCE(SUM(CASE WHEN ${indiaMonthSql(sql`c.completed_at`)} = ${lastMonth()}
                      THEN l.duration_minutes ELSE 0 END), 0) AS last_month,
-        COALESCE(SUM(CASE WHEN c.completed_at::date BETWEEN ${w1.start} AND ${w1.end}
+        COALESCE(SUM(CASE WHEN ${indiaDaysWindowSql(sql`c.completed_at`, w1.start, w1.end)}
                      THEN l.duration_minutes ELSE 0 END), 0) AS w1,
-        COALESCE(SUM(CASE WHEN c.completed_at::date BETWEEN ${w2.start} AND ${w2.end}
+        COALESCE(SUM(CASE WHEN ${indiaDaysWindowSql(sql`c.completed_at`, w2.start, w2.end)}
                      THEN l.duration_minutes ELSE 0 END), 0) AS w2,
-        COALESCE(SUM(CASE WHEN c.completed_at::date BETWEEN ${w3.start} AND ${w3.end}
+        COALESCE(SUM(CASE WHEN ${indiaDaysWindowSql(sql`c.completed_at`, w3.start, w3.end)}
                      THEN l.duration_minutes ELSE 0 END), 0) AS w3,
-        COALESCE(SUM(CASE WHEN c.completed_at::date BETWEEN ${w4.start} AND ${w4.end}
+        COALESCE(SUM(CASE WHEN ${indiaDaysWindowSql(sql`c.completed_at`, w4.start, w4.end)}
                      THEN l.duration_minutes ELSE 0 END), 0) AS w4
       FROM users u
       LEFT JOIN user_lesson_completions c ON c.user_id = u.id
@@ -237,18 +236,18 @@ export class LearnerRepository {
   /**
    * The distinct LOCAL days this learner did something — a lesson completion or
    * an assessment attempt — within the window, newest first. The service folds
-   * them into a consecutive-day streak. ISTtimestamps are grouped in SQL by the
-   * server's date; the window keeps it to one small scan.
+   * them into a consecutive-day streak. Timestamps are grouped in SQL by their
+   * India day (`indiaDaySql`); the window keeps it to one small scan.
    */
   async activityDates(scope: OrgScope, userId: number, sinceDays: number) {
     return this.db.all<{ day: string }>(sql`
       SELECT DISTINCT day::text AS day FROM (
-        SELECT (c.completed_at AT TIME ZONE ${sql.raw(`'${LEARNING_DAY_TIME_ZONE}'`)})::date AS day
+        SELECT ${indiaDaySql(sql`c.completed_at`)} AS day
         FROM user_lesson_completions c
         WHERE c.user_id = ${userId} AND ${orgScope('c', scope)}
           AND c.completed_at >= now() - (${sinceDays} || ' days')::interval
         UNION
-        SELECT (a.submitted_at AT TIME ZONE ${sql.raw(`'${LEARNING_DAY_TIME_ZONE}'`)})::date AS day
+        SELECT ${indiaDaySql(sql`a.submitted_at`)} AS day
         FROM user_assessment_attempts a
         WHERE a.user_id = ${userId} AND ${orgScope('a', scope)}
           AND a.submitted_at >= now() - (${sinceDays} || ' days')::interval
@@ -1047,7 +1046,7 @@ export class LearnerRepository {
       JOIN lessons l ON l.id = ulc.lesson_id
       JOIN course_modules cm ON cm.id = l.module_id
       WHERE ulc.user_id = ${userId} AND ${orgScope('ulc', scope)}
-        AND to_char(ulc.completed_at, 'YYYY-MM') = ${month}
+        AND ${indiaMonthSql(sql`ulc.completed_at`)} = ${month}
       GROUP BY cm.course_id
     `);
   }

@@ -9,7 +9,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { createUnsubscribeToken } from '@/modules/email/unsubscribe-token';
 
 import { createTestApp } from './app';
-import { anon, dbQuery, fixtures, newPerson, signIn, type Agent } from './helpers';
+import { INDIA_TODAY_SQL, anon, dbQuery, fixtures, newPerson, signIn, type Agent } from './helpers';
 import { limitedAdmin, tag, waitNotifications } from './support/5';
 import { assign, buildCourse } from './support/2';
 import { RemindersService } from '@/modules/reminders/reminders.service';
@@ -236,7 +236,7 @@ describe('notifications and email', () => {
     const course = await buildCourse(admin, { lessons: 2 });
     await assign(admin, course.id, [person.id]);
     await dbQuery(
-      "UPDATE user_course_assignments SET due_date = to_char(CURRENT_DATE - 1, 'YYYY-MM-DD') WHERE user_id = $1 AND course_id = $2",
+      `UPDATE user_course_assignments SET due_date = to_char(${INDIA_TODAY_SQL} - 1, 'YYYY-MM-DD') WHERE user_id = $1 AND course_id = $2`,
       [person.id, course.id],
     );
     // The sweep runs in the WORKER, not the HTTP app: build it from the app's own services.

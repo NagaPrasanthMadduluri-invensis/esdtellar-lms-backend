@@ -90,6 +90,9 @@ server/
 │   ├── database/
 │   │   ├── database.module.ts   @Global — the only global feature module
 │   │   ├── database.service.ts  Owns the Postgres connection pool + Drizzle handle
+│   │   │                        (session on the DB's default zone; ISO timestamptz parser)
+│   │   ├── india-time.ts        India day/week/month/"today" SQL fragments (§6.5)
+│   │   ├── iso-timestamps.ts    timestamptz -> ISO `…Z` at the pool (§6.5)
 │   │   ├── migration.runner.ts  Applies additive .sql on boot (advisory-locked)
 │   │   ├── org-scope.ts         OrgScope, orgScope(), contentScope()
 │   │   ├── public-id.service.ts URL UUID -> integer id (§10.34)
@@ -371,6 +374,54 @@ successful login, not editing the constants.
 `modules/auth/token.service.ts` is similarly locked **for the duration of the
 migration**: the un-migrated Next.js routes verify these tokens with the legacy
 implementation, so the wire format must stay identical until §10 is complete.
+
+### 6.5 Time zones
+
+The product runs on India time (Asia/Kolkata); the database does not
+(owner, 2026-12-09, §10.80).
+
+- **The session uses the database's default zone (UTC).** The pool sets no
+  `TimeZone`; never `ALTER DATABASE` / `ALTER ROLE` it either. The server
+  process is India time (`src/tz.ts` sets `process.env.TZ`), so "today" in
+  TypeScript (`localDay()`, `today()`) is the India day.
+- **Every day, week, month, hour or "today" in SQL names India time** through
+  `src/database/india-time.ts`:
+
+  | Helper | SQL | Replaces |
+  | --- | --- | --- |
+  | `indiaDaySql(x)` | `((x) AT TIME ZONE 'Asia/Kolkata')::date` | `x::date` |
+  | `indiaTodaySql()` | the India day of `now()` | `CURRENT_DATE` |
+  | `indiaMonthSql(x)` | `to_char(…, 'YYYY-MM')` on India time | `to_char(x, 'YYYY-MM')` |
+  | `indiaTruncSql(unit, x)` | `date_trunc(unit, India local)::date`, unit whitelisted | `date_trunc(unit, x)` |
+  | `indiaDayOfMonthSql`, `indiaHourSql` | `EXTRACT(DAY/HOUR …)` on India time | `to_char(x,'DD')`, `EXTRACT(HOUR FROM x)` |
+  | `indiaDayStartSql(day)` / `indiaDayEndSql(day)` | the instant India midnight starts / ends `day` | `x >= 'day'::date` |
+  | `indiaDaysWindowSql(x, from, to)` | `x >= start(from) AND x < start(to + 1)` (index friendly) | `x::date BETWEEN from AND to` |
+  | `indiaWallClockSql(ts)` | an India date + time as an instant | `(date + time)::timestamptz` |
+  | `indiaMonthStartSql(n)`, `indiaMonthSeriesSql(n)` | India month starts / the last n months as instants | `date_trunc('month', now())` series |
+  | `calendarTruncSql(unit, day)` | `date_trunc` of a `date` column, zone-free | `date_trunc(unit, date_col)` |
+  | `textDaySql(col)` | a text `YYYY-MM-DD` column as a date (`''` = NULL) | `NULLIF(col,'')::date` |
+  | `isoInstantSql(x)` | ISO `…Z` text of an instant (for JSON built in SQL) | `x::text` |
+  | `utcDaySql(x)` | the UTC day; only for rules documented as UTC (community caps) | `(x AT TIME ZONE 'UTC')::date` |
+
+- **Never** `CURRENT_DATE`, `::date` / `date_trunc` / `to_char` / `EXTRACT` on
+  a timestamptz, `::text` of a timestamptz, or a timestamptz compared with a
+  `'YYYY-MM-DD'::date`. A `date` column, or a text `YYYY-MM-DD` column cast
+  with `::date`, is a calendar day and needs nothing.
+- **Instants leave as ISO `…Z`.** `IsoTimestampClient` (`iso-timestamps.ts`)
+  answers timestamptz (oid 1184) on every Drizzle query with
+  `pgTimestamptzToIso`, so builder columns and raw SQL alike send
+  `2026-12-09T04:30:00.123456Z` (microseconds kept for keyset cursors). Select
+  timestamps raw; do not cast them to text.
+- **Calendar days leave as `YYYY-MM-DD`.** `date()` columns are
+  `{ mode: 'string' }`; the global pg parser for 1082 returns the text for the
+  plain `pool.query` paths.
+- **TypeScript:** the India day of a timestamp read from the database is
+  `indiaDayOf(v)` / `indiaMonthOf(v)` (`src/tz.ts`), never `.slice(0, 10)` of
+  the text (that is the UTC day).
+- **Guard:** `src/database/india-time.guard.spec.ts` scans `src/**/*.ts` and
+  fails on the constructs above outside `india-time.ts`; a reviewed exception
+  goes in its `ALLOW` list with a reason. The e2e suite asserts its database is
+  on UTC and runs the 00:00-05:30 India window (`test/india-time.e2e-spec.ts`).
 
 ---
 
@@ -6319,3 +6370,94 @@ learner until an admin with `assign_learning` approves a new date.
 - Follow-ups: the reason and note are free text not yet in the My Data export or
   `anonymizeUser`; Action Required still offers Nudge on a locked course.
 
+
+### 10.79 Progress range and Shared progress (0100, 0101, 2026-12-09)
+
+My progress for a chosen date range, and sharing one range with the learner's
+manager for 30 days (run `.claude/runs/2026-12-09-progress-range-share`).
+
+- **One endpoint per range.** `GET learner/progress/range?from=&to=[&view=manager]`
+  (`modules/progress-range`) returns every section of both tabs, so the page,
+  the PDF and the manager's view read one answer. Range rules live in
+  `range.ts` (`resolveRange`): inclusive India days (§6.5), default the last 30,
+  refused with 422 `RANGE_INVALID | RANGE_FUTURE | RANGE_TOO_LONG` and
+  `errors: { from | to }`, never corrected.
+- **Rows reuse `LearnerService.courses()`** (the `GET learner/courses` row) plus
+  a `range` object from one `courseRangeFacts` query (correlated scalars, no
+  N+1). Tiles are counted from those rows, so they can't disagree.
+- **Minutes have one definition.** `LearningHoursRepository.lessonSource` and
+  `scormTimes` take an optional `{ userId, window }` pushed inside the union;
+  with no argument the SQL is unchanged. All-time is per learner
+  (`learnerAllTimeMinutes`); department and org comparisons use the window
+  only (`minutesByUserInRange`). 0101 adds `(organization_id, completed_at |
+  updated_at)` indexes for the window scans.
+- **Not available, never guessed:** SCORM progress part-way through a past
+  range, lock history, hand-edited due dates. Returned null and listed in
+  `notAvailable` with the reason. Overdue in a past range uses the current due
+  date plus approved extension history (0098), from the day after the due date.
+- **Shares (`progress_shares`, 0100):** integer `id` + `public_id` uuid (the wire
+  id, so `notifications`/`activity_log` integer subject ids still work); one
+  active per learner (partial unique index); create stops the earlier one in
+  one transaction (23505 retried once); an already-expired row is closed at its
+  own expiry so it keeps reading `expired`.
+- **View check order:** 404 (unknown, other org, inactive learner) → 403
+  `SHARE_NOT_YOUR_REPORT` (generic, no name) → 410 `SHARE_STOPPED | SHARE_EXPIRED`
+  with a minimal `share` → 200. Allowed: the learner's CURRENT `users.manager_id`
+  at view time, or an admin with `view_employees` (org-wide; `roles.scope` is not
+  enforced, as elsewhere). First route open to two portals:
+  `@Roles('learner','admin')`.
+- **The error envelope passes `errors` (as `string[]`) and, on 410 only, an
+  allow-listed `share`** (`learner.name`, `from`, `to`, `expiresAt`,
+  `stoppedAt`).
+- **Side effects:** `progress_shared` notification + email to the manager
+  (best effort), link `/team-learning/shared/:publicId` (a v2 page; the live
+  client has none yet). Activity `progress_share.created | viewed | stopped`
+  (viewed once per viewer per share per India day, §6.5). POST rate-limited 10/user/hour.
+- **Privacy:** `peers` (colleagues' names) only in the learner's own view; My
+  data export lists shares; anonymise deletes them, purge removes the org's.
+- Follow-ups: the live client page at the notification link; `viewedToday`
+  reads `activity_log` from this module rather than through ActivityService.
+
+### 10.80 The database on its default time zone (2026-12-09)
+
+Reverses the 2026-12-08 pool setting `-c TimeZone=Asia/Kolkata` (commit
+514015b): owner, "for the database the timezone should default"; run
+`.claude/runs/2026-12-09-db-default-timezone`. Behaviour is unchanged: days
+are still India days. Rules in §6.5.
+
+- **Pool:** no `options`; `Client: IsoTimestampClient`; `types.setTypeParser(1082)`
+  keeps `date` text. The worker and `retention-cli` share the pool. pg-boss
+  has its own pool and no day arithmetic; its crons stay UTC.
+- **Findings that shaped it:** Drizzle's node-postgres driver passes
+  timestamptz, timestamp, date and interval through as session-zone TEXT (its
+  per-query `types`), so ~130 `mode: 'string'` columns and all raw SQL would
+  have left as `…+00` — hence the client wrapper. Comparing a timestamptz
+  with a `date` (`col >= '2026-12-01'::date`, `>= CURRENT_DATE`,
+  `s.date::timestamptz`) casts at session midnight, so those became
+  `indiaDayStartSql`. Server TypeScript that sliced timestamp text for a day
+  (`progress-range.service` `dayOf`, learning-hours SCORM buckets, insights
+  exports, finished-early, session report, course stage, share email) now
+  uses `indiaDayOf`.
+- **SQL converted** (≈90 sites): reminders, billing, analytics, overdue lock
+  and its `today`, engagement (`day` = India today; period buckets via
+  `calendarTruncSql`), progress range and shares, learning hours, learner
+  and badges streaks (the `LEARNING_DAY_TIME_ZONE` interpolations), leaderboard
+  months/quarter/streaks, `finishedEarlySql`, insights periods and extent,
+  competencies month series, audit filters, session completion wall clock,
+  email `sentToday`. Timestamps once selected `::text` are selected raw.
+- **Deliberate changes:** email `sentToday` counts the India day (it was
+  documented as UTC; lead L1). Audit `to=YYYY-MM-DD` now includes that whole
+  India day (it stopped at its midnight); a bare date-time is read as India
+  wall clock. Community post/answer caps stay UTC days, now named via
+  `utcDaySql` (lead L2). Instants in JSON are ISO `…Z` (were `… +05:30` text);
+  `date` columns (invoices, contracts, engagement) are `YYYY-MM-DD` (invoice
+  and contract dates were `…T00:00:00.000Z`).
+- **Not changed:** rolling windows (`now() - n days`), `EXTRACT(EPOCH …)`,
+  text calendar columns (`due_date`, `sessions.date`), migrations, the one-off
+  `scripts/migrate-journey-certificates.mjs`.
+- **Tests:** helper unit specs (`india-time`, `iso-timestamps`, `tz`), the
+  guard, and `test/india-time.e2e-spec.ts` (pool zone, helpers under hostile
+  session zones, the 00:00-05:30 window for learned today, learning hours,
+  progress range, due-date lock, reminders, analytics month); the e2e world
+  fails if its database is not on UTC; `test/helpers.ts` `dbQuery` no longer
+  sets a zone (`INDIA_TODAY_SQL`, `indiaDayOfSql` for test SQL).

@@ -46,6 +46,9 @@ describe('reports and analytics', () => {
     const p = await newPerson(adminA, fx.A);
     learnerId = p.id;
     course = await makeCourse(adminA, [learnerId]);
+    // Action Required lists the 25 oldest rows; other specs add not-started
+    // assignments to org A, so date this one first to keep the test order-proof.
+    await dbQuery("UPDATE user_course_assignments SET assigned_at = '2000-01-01T00:00:00Z' WHERE user_id = $1 AND course_id = $2", [learnerId, course.id]);
   });
   afterAll(async () => { await app.close(); });
 

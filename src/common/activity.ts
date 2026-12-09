@@ -31,6 +31,12 @@ export const ACTIVITY_TYPES = {
     label: 'Edstellar support signed in',
     group: 'users',
   },
+  // My progress shared with a manager (0100): created, opened by the manager
+  // or an admin (one row per viewer per share per India day), and stopped
+  // (by the learner, or replaced by a new share).
+  'progress_share.created': { label: 'Progress shared with manager', group: 'users' },
+  'progress_share.viewed': { label: 'Shared progress viewed', group: 'users' },
+  'progress_share.stopped': { label: 'Progress sharing stopped', group: 'users' },
 
   course_created: { label: 'Course created', group: 'content' },
   course_updated: { label: 'Course updated', group: 'content' },

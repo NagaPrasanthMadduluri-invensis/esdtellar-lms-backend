@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 
 import type { SessionsService } from './sessions.service';
+import { indiaDayOf } from '@/tz';
 
 type Report = Awaited<ReturnType<SessionsService['sessionReport']>>;
 
@@ -80,7 +81,7 @@ export function buildSessionReportXlsx(r: Report): Buffer {
   const learners = [
     ['Name', 'Email', 'Department', 'Job role', 'Batch', 'Registered on', 'Attendance', 'Join time', 'Notes', 'Content', 'Trainer', 'Delivery', 'Average', 'Comment'],
     ...r.learners.map((l) => [
-      l.name, l.email, l.department ?? '', l.jobRole ?? '', l.batch, (l.enrolledAt ?? '').slice(0, 10),
+      l.name, l.email, l.department ?? '', l.jobRole ?? '', l.batch, indiaDayOf(l.enrolledAt) ?? '',
       l.attendance ? STATUS[l.attendance] ?? l.attendance : 'Not marked', l.joinTime ?? '', l.notes ?? '',
       l.feedback?.content ?? '', l.feedback?.trainer ?? '', l.feedback?.delivery ?? '', l.feedback?.average ?? '',
       l.feedback?.comment ?? '',
@@ -95,7 +96,7 @@ export function buildSessionReportXlsx(r: Report): Buffer {
     ['Name', 'Email', 'Batch', 'Content', 'Trainer', 'Delivery', 'Average', 'Comment', 'Submitted'],
     ...withFeedback.map((l) => [
       l.name, l.email, l.batch, l.feedback!.content, l.feedback!.trainer, l.feedback!.delivery,
-      l.feedback!.average, l.feedback!.comment ?? '', (l.feedback!.submittedAt ?? '').slice(0, 10),
+      l.feedback!.average, l.feedback!.comment ?? '', indiaDayOf(l.feedback!.submittedAt) ?? '',
     ]),
   ];
   const s4 = XLSX.utils.aoa_to_sheet(feedback);

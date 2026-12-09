@@ -120,6 +120,40 @@ describe('my data and consent', () => {
     expect(await dbQuery("SELECT 1 FROM notifications WHERE user_id = $1 AND type = 'data_request_received' AND title LIKE $2", [fx.B.admin.id, `%${p.firstName}%`])).toHaveLength(0);
   });
 
+  it('lists the caller\'s progress shares in the export (expired, stopped, active; no recipient email) and counts them in the summary', async () => {
+    const p = await newPerson(adminA, fx.A);
+    await dbQuery('UPDATE users SET manager_id = $2 WHERE id = $1', [p.id, fx.A.manager.id]);
+    const me = await signIn(app, p);
+    const empty = await me.get('/api/my-data/export').expect(200);
+    expect(JSON.parse(empty.text).learning.progress_shares).toEqual([]);
+    expect((await me.get('/api/my-data').expect(200)).body.counts.progress_shares).toBe(0);
+
+    const { today } = (await me.get('/api/learner/progress/range').expect(200)).body.range;
+    const day = (n: number) => { const d = new Date(`${today}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+    const share = async (from: string) => (await me.post('/api/learner/progress/shares').send({ from, to: today }).expect(201)).body.share;
+    const first = await share(day(-29));
+    await dbQuery("UPDATE progress_shares SET expires_at = now() - interval '3 days' WHERE public_id = $1", [first.id]);
+    await share(day(-9)); // closes the expired one at its expiry
+    await share(day(-5)); // stops the live one
+
+    const r = await me.get('/api/my-data/export').expect(200);
+    const list = JSON.parse(r.text).learning.progress_shares as Array<Record<string, unknown>>;
+    expect(list).toHaveLength(3);
+    for (const x of list) {
+      expect(Object.keys(x).sort()).toEqual(['created_at', 'expires_at', 'range_from', 'range_to', 'recipient_name', 'status', 'stopped_at']);
+      expect(x.range_to).toBe(today);
+      expect(x.recipient_name).toBe('Manager Tester');
+    }
+    const byFrom = Object.fromEntries(list.map((x) => [x.range_from, x]));
+    expect(byFrom[day(-29)]).toMatchObject({ status: 'expired', stopped_at: null });
+    expect(byFrom[day(-9)]).toMatchObject({ status: 'stopped', stopped_at: expect.anything() });
+    expect(byFrom[day(-5)]).toMatchObject({ status: 'active', stopped_at: null });
+    // The recipient's email and the share links' ids are not in the export.
+    expect(JSON.stringify(list)).not.toContain(fx.A.manager.email);
+    expect(JSON.stringify(list)).not.toContain(first.id);
+    expect((await me.get('/api/my-data').expect(200)).body.counts.progress_shares).toBe(3);
+  });
+
   describe('admin queue', () => {
     it('lists the org\'s requests with counts; another org and the wrong permission are refused', async () => {
       const p = await newPerson(adminA, fx.A);

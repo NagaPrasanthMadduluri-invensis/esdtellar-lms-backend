@@ -1,4 +1,3 @@
-import { APP_TIME_ZONE } from '@/tz';
 import { Pool, types } from 'pg';
 import {
   Injectable,
@@ -11,6 +10,7 @@ import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { SQL } from 'drizzle-orm';
 
 import * as schema from './schema';
+import { IsoTimestampClient } from './iso-timestamps';
 import { runMigrations } from './migration.runner';
 
 // pg returns bigint (COUNT(*)) and numeric (AVG, ROUND(...)) as strings by
@@ -21,6 +21,11 @@ import { runMigrations } from './migration.runner';
 // must run once before any query executes; module load time is early enough.
 types.setTypeParser(20, Number); // int8 / bigint
 types.setTypeParser(1700, Number); // numeric
+// A `date` column is a calendar day: keep it as `YYYY-MM-DD`. node-pg's
+// default turns it into LOCAL midnight, which prints as the day before in
+// any zone east of UTC. Drizzle already passes it through; this covers the
+// plain `pool.query` paths (migration runner, scripts, tests).
+types.setTypeParser(1082, (v: string) => v); // date
 
 /**
  * `NodePgDatabase` has no `.all()`/`.run()` — those are SQLite-only terminal
@@ -72,8 +77,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       ssl: this.config.get<boolean>('database.ssl')
         ? { rejectUnauthorized: this.config.get<boolean>('database.sslRejectUnauthorized') }
         : undefined,
-      // India time, like the process (src/tz.ts): CURRENT_DATE and ::date are India days.
-      options: `-c TimeZone=${APP_TIME_ZONE}`,
+      // No TimeZone option: the session uses the database's default zone
+      // (UTC). SQL names India time itself (database/india-time.ts), and
+      // every timestamptz leaves as ISO `…Z` (database/iso-timestamps.ts).
+      Client: IsoTimestampClient,
     });
     this.db = withSqliteCompat(drizzle(this.pool, { schema }));
   }

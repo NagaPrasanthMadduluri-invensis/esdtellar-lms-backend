@@ -210,3 +210,33 @@ describe('LearnerService.achievements next badge while points are paused', () =>
     expect(res.nextBadge?.hint_params?.metric).toBe('points');
   });
 });
+
+describe('LearnerService.streakNow (progress range, 0100)', () => {
+  const scope = { organizationId: 7, platformOrganizationId: 1 } as any;
+  const day = (offset: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() + offset);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const make = (days: string[]) => {
+    const repo = { activityDates: jest.fn().mockResolvedValue(days.map((day) => ({ day }))) } as any;
+    const noop = {} as any;
+    return { svc: new LearnerService(repo, noop, noop, noop, noop, noop, noop, noop, noop, noop), repo };
+  };
+
+  it('counts the run ending today, from the dashboard\'s 60-day window', async () => {
+    const { svc, repo } = make([day(0), day(-1), day(-2), day(-4)]);
+    await expect(svc.streakNow(scope, 9)).resolves.toEqual({ current: 3, learnedToday: true });
+    expect(repo.activityDates).toHaveBeenCalledWith(scope, 9, 60);
+  });
+
+  it('keeps a run that ended yesterday, with today not yet learned', async () => {
+    const { svc } = make([day(-1), day(-2)]);
+    await expect(svc.streakNow(scope, 9)).resolves.toEqual({ current: 2, learnedToday: false });
+  });
+
+  it('is zero with no activity', async () => {
+    const { svc } = make([]);
+    await expect(svc.streakNow(scope, 9)).resolves.toEqual({ current: 0, learnedToday: false });
+  });
+});

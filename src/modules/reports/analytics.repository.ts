@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
+import { indiaDayOfMonthSql, indiaMonthSql, indiaTodaySql } from '@/database/india-time';
 import { orgScope, type OrgScope } from '@/database/org-scope';
 
 /**
@@ -67,12 +68,12 @@ export class AnalyticsRepository {
               FROM user_lesson_completions c
               JOIN lessons l ON l.id = c.lesson_id
               WHERE c.user_id = u.id
-                AND to_char(c.completed_at, 'YYYY-MM') = ${thisMonth}) AS this_month_minutes,
+                AND ${indiaMonthSql(sql`c.completed_at`)} = ${thisMonth}) AS this_month_minutes,
              (SELECT COALESCE(SUM(l.duration_minutes), 0)
               FROM user_lesson_completions c
               JOIN lessons l ON l.id = c.lesson_id
               WHERE c.user_id = u.id
-                AND to_char(c.completed_at, 'YYYY-MM') = ${lastMonth}) AS last_month_minutes
+                AND ${indiaMonthSql(sql`c.completed_at`)} = ${lastMonth}) AS last_month_minutes
       FROM users u
       WHERE u.role = 'learner' AND ${orgScope('u', scope)}
       ORDER BY u.first_name, u.last_name
@@ -229,7 +230,7 @@ export class AnalyticsRepository {
     const rows = await this.db.all<{ n: number }>(sql`
       SELECT COUNT(*) AS n FROM user_course_assignments uca
       WHERE uca.due_date IS NOT NULL
-        AND uca.due_date::date <= CURRENT_DATE + 2
+        AND uca.due_date::date <= ${indiaTodaySql()} + 2
         AND ${orgScope('uca', scope)}
         AND (SELECT COUNT(*) FROM user_lesson_completions ulc
              JOIN lessons l ON l.id = ulc.lesson_id
@@ -245,12 +246,16 @@ export class AnalyticsRepository {
 
   /* ── Learning hours: weekly rollups (already set-based in the legacy code) ── */
 
-  private readonly weekCase = (column: string) => sql.raw(`CASE
-    WHEN CAST(to_char(${column}, 'DD') AS INTEGER) <= 7  THEN 'W1'
-    WHEN CAST(to_char(${column}, 'DD') AS INTEGER) <= 14 THEN 'W2'
-    WHEN CAST(to_char(${column}, 'DD') AS INTEGER) <= 21 THEN 'W3'
+  // The week of the India month (days 1-7 W1, 8-14 W2, 15-21 W3, rest W4).
+  private readonly weekCase = (column: string) => {
+    const dayOfMonth = indiaDayOfMonthSql(sql.raw(column));
+    return sql`CASE
+    WHEN ${dayOfMonth} <= 7  THEN 'W1'
+    WHEN ${dayOfMonth} <= 14 THEN 'W2'
+    WHEN ${dayOfMonth} <= 21 THEN 'W3'
     ELSE 'W4'
-  END`);
+  END`;
+  };
 
   async weeklyHoursByDepartment(scope: OrgScope, month: string) {
     return this.db.all<{ week: string; dept: string; hrs: number }>(sql`
@@ -261,7 +266,7 @@ export class AnalyticsRepository {
       JOIN users u ON u.id = ulc.user_id
       JOIN lessons l ON l.id = ulc.lesson_id
       WHERE u.role = 'learner'
-        AND to_char(ulc.completed_at, 'YYYY-MM') = ${month}
+        AND ${indiaMonthSql(sql`ulc.completed_at`)} = ${month}
         AND u.department IS NOT NULL
         AND ${orgScope('ulc', scope)}
       GROUP BY week, u.department
@@ -274,7 +279,7 @@ export class AnalyticsRepository {
       SELECT ${this.weekCase('uca.assigned_at')} AS week,
              COUNT(DISTINCT uca.user_id) AS cnt
       FROM user_course_assignments uca
-      WHERE to_char(uca.assigned_at, 'YYYY-MM') = ${month}
+      WHERE ${indiaMonthSql(sql`uca.assigned_at`)} = ${month}
         AND ${orgScope('uca', scope)}
       GROUP BY week
     `);
@@ -302,7 +307,7 @@ export class AnalyticsRepository {
             AND l2.is_active = 1 AND cm2.is_active = 1
         )
       ) sub
-      WHERE to_char(sub.last_completion, 'YYYY-MM') = ${month}
+      WHERE ${indiaMonthSql(sql`sub.last_completion`)} = ${month}
       GROUP BY week
     `);
   }

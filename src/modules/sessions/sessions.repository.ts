@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
+import { indiaWallClockSql, textDaySql } from '@/database/india-time';
 import { contentScope, orgScope, type OrgScope } from '@/database/org-scope';
 import { sessionBatches, sessionRoster, sessions } from '@/database/schema';
 
@@ -1042,7 +1043,8 @@ export class SessionsRepository {
    * Two statements rather than one so an attendance correction after the fact
    * is honoured in both directions: a learner switched to `present` gains the
    * training credit and its hours, and one switched to `absent` loses them.
-   * `completed_at` is the session's own end time, not now(), so the hours land
+   * `completed_at` is the session's own end time (its date + end time read as
+   * an India wall clock), not now(), so the hours land
    * in the month the training actually happened — capped at now() so marking a
    * future-dated session complete cannot post hours into the future.
    *
@@ -1053,7 +1055,7 @@ export class SessionsRepository {
     await this.db.run(sql`
       INSERT INTO user_lesson_completions (organization_id, user_id, lesson_id, completed_at)
       SELECT sa.organization_id, sa.user_id, l.id,
-             LEAST(now(), (COALESCE(s.end_date, s.date)::date + s.end_time::time)::timestamptz)
+             LEAST(now(), ${indiaWallClockSql(sql`${textDaySql(sql`COALESCE(NULLIF(s.end_date, ''), s.date)`)} + s.end_time::time`)})
       FROM session_attendance sa
       JOIN sessions s ON s.id = sa.session_id
       JOIN courses c ON c.session_id = s.id

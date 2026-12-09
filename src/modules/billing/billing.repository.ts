@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { and, eq, sql } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
+import { indiaTodaySql } from '@/database/india-time';
 import { invoicePayments, invoices } from '@/database/schema';
 
 export interface InvoiceRowWithPaid {
@@ -141,10 +142,10 @@ export class BillingRepository {
         COALESCE(SUM(GREATEST(amount - paid, 0))
                    FILTER (WHERE status = 'issued'
                              AND paid < amount
-                             AND due_date < CURRENT_DATE), 0)    AS overdue_amount,
+                             AND due_date < ${indiaTodaySql()}), 0)    AS overdue_amount,
         COUNT(*) FILTER (WHERE status = 'issued'
                            AND paid < amount
-                           AND due_date < CURRENT_DATE)::int     AS overdue_count,
+                           AND due_date < ${indiaTodaySql()})::int     AS overdue_count,
         COUNT(*) FILTER (WHERE status = 'draft')::int            AS draft_count
       FROM billed
     `);
@@ -167,7 +168,7 @@ export class BillingRepository {
                         FILTER (WHERE i.status = 'issued'), 0)             AS outstanding,
              COUNT(*) FILTER (WHERE i.status = 'issued'
                                 AND pay.paid < i.amount
-                                AND i.due_date < CURRENT_DATE)::int        AS overdue_count
+                                AND i.due_date < ${indiaTodaySql()})::int        AS overdue_count
         FROM invoices i
         JOIN LATERAL (
           SELECT COALESCE(SUM(p.amount), 0) AS paid

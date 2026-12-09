@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
+import { indiaDayStartSql, indiaTodaySql } from '@/database/india-time';
 
 export interface DueSoonRow {
   user_id: number;
@@ -64,15 +65,15 @@ export class RemindersRepository {
              a.course_id,
              c.name AS course_name,
              a.due_date,
-             (a.due_date::date - CURRENT_DATE) AS days_left
+             (a.due_date::date - ${indiaTodaySql()}) AS days_left
         FROM user_course_assignments a
         JOIN courses c ON c.id = a.course_id
         JOIN users   u ON u.id = a.user_id
         JOIN organizations o ON o.id = a.organization_id
        WHERE a.due_date IS NOT NULL
          AND a.due_date <> ''
-         AND a.due_date::date >= CURRENT_DATE
-         AND a.due_date::date <= CURRENT_DATE + (${windowDays} * INTERVAL '1 day')
+         AND a.due_date::date >= ${indiaTodaySql()}
+         AND a.due_date::date <= ${indiaTodaySql()} + ${windowDays}::int
          AND u.is_active = 1
          AND o.is_active = 1
          AND c.is_active = 1
@@ -131,7 +132,7 @@ export class RemindersRepository {
         JOIN organizations o ON o.id = a.organization_id
        WHERE a.due_date IS NOT NULL
          AND a.due_date <> ''
-         AND a.due_date::date = CURRENT_DATE
+         AND a.due_date::date = ${indiaTodaySql()}
          AND u.is_active = 1
          AND o.is_active = 1
          AND c.is_active = 1
@@ -167,14 +168,14 @@ export class RemindersRepository {
              a.course_id,
              c.name AS course_name,
              a.due_date,
-             (a.due_date::date - CURRENT_DATE) AS days_left
+             (a.due_date::date - ${indiaTodaySql()}) AS days_left
         FROM user_course_assignments a
         JOIN courses c ON c.id = a.course_id
         JOIN users   u ON u.id = a.user_id
         JOIN organizations o ON o.id = a.organization_id
        WHERE a.due_date IS NOT NULL
          AND a.due_date <> ''
-         AND a.due_date::date = CURRENT_DATE - 1
+         AND a.due_date::date = ${indiaTodaySql()} - 1
          AND u.is_active = 1
          AND o.is_active = 1
          AND c.is_active = 1
@@ -199,7 +200,7 @@ export class RemindersRepository {
            SELECT 1 FROM notifications n
             WHERE n.user_id = a.user_id AND n.type = 'course_overdue'
               AND n.subject_id = a.course_id
-              AND n.created_at >= a.due_date::date
+              AND n.created_at >= ${indiaDayStartSql(sql`a.due_date`)}
          )
        ORDER BY a.user_id
     `);

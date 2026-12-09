@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 
+import { indiaTodaySql } from '@/database/india-time';
 import { courseCompleteSql } from '@/modules/journeys/course-complete.sql';
 
 // Table aliases are always literals at the call site, never request input,
@@ -21,8 +22,8 @@ function alias(name: string) {
  *  - the assignment carries a STORED due date (an Admin chose it). The shown
  *    "assigned + 44 days" fallback never locks: locking on a date nobody
  *    picked would surprise learners;
- *  - that date is before today (`CURRENT_DATE`, the same day boundary the
- *    `course_overdue` sweep uses);
+ *  - that date is before today's India day (`indiaTodaySql()`, the same day
+ *    boundary the `course_overdue` sweep uses);
  *  - the course is not complete (every active lesson done, every active
  *    assessment passed);
  *  - it is not a session, external-certification or xAPI-completion companion
@@ -37,7 +38,7 @@ export function overdueLockedSql(ucaAlias: string, courseAlias: string) {
   return sql`(
     ${a}.due_date IS NOT NULL
     AND ${a}.due_date <> ''
-    AND ${a}.due_date::date < CURRENT_DATE
+    AND ${a}.due_date::date < ${indiaTodaySql()}
     AND ${c}.session_id IS NULL
     AND ${c}.external_certification_id IS NULL
     AND ${c}.xapi_completion_id IS NULL
@@ -60,6 +61,6 @@ export function extensionSummarySql(ucaAlias: string) {
     (SELECT x.status FROM due_date_extension_requests x
       WHERE x.assignment_id = ${a}.id
       ORDER BY x.created_at DESC, x.id DESC LIMIT 1) AS ext_latest_status,
-    (SELECT MAX(x.created_at)::text FROM due_date_extension_requests x
+    (SELECT MAX(x.created_at) FROM due_date_extension_requests x
       WHERE x.assignment_id = ${a}.id AND x.status = 'pending') AS ext_pending_at`;
 }

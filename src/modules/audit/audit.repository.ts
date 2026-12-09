@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
+import { indiaDayEndSql, indiaDayStartSql, indiaWallClockSql } from '@/database/india-time';
 
 /** One row to write. Everything the interceptor resolved. */
 export interface NewAuditEntry {
@@ -52,6 +53,26 @@ export interface AuditFilters {
  * different key sets depending on which method produced it, and every
  * occurrence of that has been silent. One casing, no exceptions.
  */
+const CALENDAR_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const HAS_OFFSET = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i;
+
+/**
+ * An audit filter bound as SQL (BACKEND_STRUCTURE.md §6.5): a bare
+ * `YYYY-MM-DD` is an India day (its first moment), a value with an offset or
+ * `Z` is that instant, and a date-time without one is an India wall clock.
+ */
+function auditBound(v: string): SQL {
+  if (CALENDAR_DAY.test(v)) return indiaDayStartSql(v);
+  if (HAS_OFFSET.test(v)) return sql`${v}`;
+  return indiaWallClockSql(sql`${v}`);
+}
+
+/** The upper bound: a bare day includes the whole India day. */
+function auditUpper(v: string): SQL {
+  if (CALENDAR_DAY.test(v)) return sql`a.created_at < ${indiaDayEndSql(v)}`;
+  return sql`a.created_at <= ${auditBound(v)}`;
+}
+
 @Injectable()
 export class AuditRepository {
   constructor(private readonly database: DatabaseService) {}
@@ -95,8 +116,8 @@ export class AuditRepository {
     if (f.action)       parts.push(sql`a.action = ${f.action}`);
     if (f.entity)       parts.push(sql`a.entity = ${f.entity}`);
     if (f.outcome)      parts.push(sql`a.outcome = ${f.outcome}`);
-    if (f.from)         parts.push(sql`a.created_at >= ${f.from}::timestamptz`);
-    if (f.to)           parts.push(sql`a.created_at <= ${f.to}::timestamptz`);
+    if (f.from)         parts.push(sql`a.created_at >= ${auditBound(f.from)}`);
+    if (f.to)           parts.push(auditUpper(f.to));
     if (f.q) {
       const like = `%${f.q}%`;
       parts.push(sql`(a.actor_name ILIKE ${like} OR a.path ILIKE ${like} OR a.entity ILIKE ${like})`);

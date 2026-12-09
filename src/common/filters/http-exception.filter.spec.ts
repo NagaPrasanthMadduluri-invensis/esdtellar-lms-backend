@@ -1,4 +1,10 @@
-import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  GoneException,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 
 import { HttpExceptionFilter } from './http-exception.filter';
 
@@ -42,5 +48,81 @@ describe('HttpExceptionFilter envelope', () => {
     expect(body.message).toBe('reason must be longer');
     expect(body.errors).toEqual({ reason: ['reason must be longer', 'reason is required'] });
     expect(body.code).toBeUndefined();
+  });
+
+  it('keeps a code with plain-object field errors, as string arrays', () => {
+    const { status, body } = run(
+      new UnprocessableEntityException({
+        message: 'The range cannot end after today.',
+        code: 'RANGE_FUTURE',
+        errors: { to: 'The end date cannot be after today.' },
+      }),
+    );
+    expect(status).toBe(422);
+    expect(body).toEqual({
+      message: 'The range cannot end after today.',
+      code: 'RANGE_FUTURE',
+      errors: { to: ['The end date cannot be after today.'] },
+    });
+  });
+
+  it('keeps a plain-object share on a 410', () => {
+    const share = { learner: { name: 'Asha Rao' }, from: '2026-11-10', to: '2026-12-09', expiresAt: 'x', stoppedAt: null };
+    const { status, body } = run(
+      new GoneException({ message: 'Stopped.', code: 'SHARE_STOPPED', share }),
+    );
+    expect(status).toBe(410);
+    expect(body).toEqual({ message: 'Stopped.', code: 'SHARE_STOPPED', share });
+  });
+
+  it('passes share only on a 410, never on another status (F4)', () => {
+    const share = { learner: { name: 'Asha Rao' }, from: '2026-11-10', to: '2026-12-09', expiresAt: 'x', stoppedAt: null };
+    for (const exception of [
+      new ForbiddenException({ message: 'No.', code: 'SHARE_NOT_YOUR_REPORT', share }),
+      new NotFoundException({ message: 'Gone.', share }),
+      new UnprocessableEntityException({ message: 'Bad.', share }),
+    ]) {
+      expect(run(exception).body.share).toBeUndefined();
+    }
+  });
+
+  it('keeps only learner.name, from, to, expiresAt and stoppedAt of a 410 share (F4)', () => {
+    const { body } = run(
+      new GoneException({
+        message: 'Expired.',
+        code: 'SHARE_EXPIRED',
+        share: {
+          learner: { name: 'Asha Rao', id: 77, email: 'a@x' },
+          from: '2026-11-10',
+          to: '2026-12-09',
+          expiresAt: 'x',
+          stoppedAt: null,
+          managerEmail: 'ravi@example.com',
+          progress: { tiles: {} },
+        },
+      }),
+    );
+    expect(body.share).toEqual({
+      learner: { name: 'Asha Rao' },
+      from: '2026-11-10',
+      to: '2026-12-09',
+      expiresAt: 'x',
+      stoppedAt: null,
+    });
+  });
+
+  it('drops a 410 share with no allow-listed key, and non-string values (F4)', () => {
+    expect(run(new GoneException({ message: 'Gone.', share: { secret: 'x' } })).body).toEqual({ message: 'Gone.' });
+    const { body } = run(
+      new GoneException({ message: 'Gone.', share: { from: 5, to: { a: 1 }, learner: 'Asha' , expiresAt: 'x' } }),
+    );
+    expect(body.share).toEqual({ expiresAt: 'x' });
+  });
+
+  it('drops unknown keys and non-object errors or share', () => {
+    const { body } = run(
+      new ForbiddenException({ message: 'No.', secret: 'x', errors: 'bad', share: ['x'] }),
+    );
+    expect(body).toEqual({ message: 'No.' });
   });
 });

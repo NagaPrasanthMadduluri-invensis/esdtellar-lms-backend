@@ -9,7 +9,7 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 
 import { createTestApp } from './app';
-import { anon, dbQuery, fixtures, newPerson, signIn, uniq, type Agent } from './helpers';
+import { INDIA_TODAY_SQL, anon, dbQuery, fixtures, newPerson, signIn, uniq, type Agent } from './helpers';
 import { makeCourse, type CourseFx } from './support/4';
 
 describe('learner home', () => {
@@ -98,7 +98,7 @@ describe('learner home', () => {
 
       // Due tomorrow (a day either side still reads Due soon): the status wins over the % stage.
       await dbQuery(
-        `UPDATE user_course_assignments SET due_date = (CURRENT_DATE + 1) WHERE user_id = $1 AND course_id = $2`,
+        `UPDATE user_course_assignments SET due_date = (${INDIA_TODAY_SQL} + 1) WHERE user_id = $1 AND course_id = $2`,
         [person.id, c.id],
       );
       const soon = (await rowOf()).stage;
@@ -139,7 +139,7 @@ describe('learner home', () => {
 
       // A stored date that has not passed is the bonus day too.
       await dbQuery(
-        `UPDATE user_course_assignments SET due_date = to_char(CURRENT_DATE + 10, 'YYYY-MM-DD') WHERE user_id = $1 AND course_id = $2`,
+        `UPDATE user_course_assignments SET due_date = to_char(${INDIA_TODAY_SQL} + 10, 'YYYY-MM-DD') WHERE user_id = $1 AND course_id = $2`,
         [person.id, c.id],
       );
       row = await rowOf();
@@ -147,7 +147,7 @@ describe('learner home', () => {
 
       // An Admin-set date that has passed: locked wins over overdue, and no bonus text.
       await dbQuery(
-        `UPDATE user_course_assignments SET due_date = to_char(CURRENT_DATE - 3, 'YYYY-MM-DD') WHERE user_id = $1 AND course_id = $2`,
+        `UPDATE user_course_assignments SET due_date = to_char(${INDIA_TODAY_SQL} - 3, 'YYYY-MM-DD') WHERE user_id = $1 AND course_id = $2`,
         [person.id, c.id],
       );
       row = await rowOf();

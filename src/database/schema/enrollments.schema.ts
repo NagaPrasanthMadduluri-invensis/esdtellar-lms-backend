@@ -70,6 +70,8 @@ export const userLessonCompletions = pgTable(
     ),
     index('idx_completions_lesson').on(table.lessonId),
     index('idx_ulc_org_user').on(table.organizationId, table.userId),
+    // 0101: the window narrowing in LearningHoursRepository.lessonSource.
+    index('idx_ulc_org_completed_at').on(table.organizationId, table.completedAt),
   ],
 );
 
@@ -106,6 +108,8 @@ export const lessonVideoProgress = pgTable(
   },
   (table) => [
     index('idx_video_progress_org_user').on(table.organizationId, table.userId),
+    // 0101: the window narrowing in LearningHoursRepository.lessonSource.
+    index('idx_video_progress_org_updated_at').on(table.organizationId, table.updatedAt),
     unique('lesson_video_progress_user_lesson_unique').on(
       table.userId,
       table.lessonId,

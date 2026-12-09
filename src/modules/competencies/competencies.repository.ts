@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { sql, type SQL } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
+import { indiaMonthSeriesSql, indiaMonthSql, indiaMonthStartSql, indiaWallClockSql } from '@/database/india-time';
 import { idList } from '@/database/id-list';
 import {
   contentScope,
@@ -404,45 +405,39 @@ export class CompetenciesRepository {
   }
 
   /**
-   * The last `months` calendar months, oldest first: skills earned in each,
+   * The last `months` India calendar months, oldest first: skills earned in each,
    * people who gained one, and people holding at least one by the month's end.
    * One round trip; each month is a correlated scalar read (§7.5).
    */
   async skillTrend(scope: OrgScope, months: number) {
     return this.db.all<{ month: string; earned: number; learners: number; holders: number }>(sql`
-      WITH m AS (
-        SELECT generate_series(
-          date_trunc('month', now()) - make_interval(months => ${months - 1}),
-          date_trunc('month', now()),
-          interval '1 month'
-        ) AS start
-      ),
+      WITH m AS (${indiaMonthSeriesSql(months)}),
       us AS (
         SELECT x.user_id, x.earned_at
         FROM user_skills x
         JOIN users u ON u.id = x.user_id AND u.is_active = 1
         WHERE ${orgScope('x', scope)}
       )
-      SELECT to_char(m.start, 'YYYY-MM') AS month,
-             (SELECT COUNT(*) FROM us WHERE us.earned_at >= m.start AND us.earned_at < m.start + interval '1 month')::int AS earned,
-             (SELECT COUNT(DISTINCT us.user_id) FROM us WHERE us.earned_at >= m.start AND us.earned_at < m.start + interval '1 month')::int AS learners,
-             (SELECT COUNT(DISTINCT us.user_id) FROM us WHERE us.earned_at < m.start + interval '1 month')::int AS holders
+      SELECT m.month,
+             (SELECT COUNT(*) FROM us WHERE us.earned_at >= m.start_at AND us.earned_at < m.end_at)::int AS earned,
+             (SELECT COUNT(DISTINCT us.user_id) FROM us WHERE us.earned_at >= m.start_at AND us.earned_at < m.end_at)::int AS learners,
+             (SELECT COUNT(DISTINCT us.user_id) FROM us WHERE us.earned_at < m.end_at)::int AS holders
       FROM m
-      ORDER BY m.start
+      ORDER BY m.start_at
     `);
   }
 
   /** Skills earned per month per skill area, for the multi-line chart. */
   async skillTrendByDomain(scope: OrgScope, months: number) {
     return this.db.all<{ month: string; domain: string; earned: number }>(sql`
-      SELECT to_char(date_trunc('month', us.earned_at), 'YYYY-MM') AS month,
+      SELECT ${indiaMonthSql(sql`us.earned_at`)} AS month,
              COALESCE(s.domain, 'General') AS domain,
              COUNT(*)::int AS earned
       FROM user_skills us
       JOIN users u ON u.id = us.user_id AND u.is_active = 1
       JOIN skills s ON s.id = us.skill_id
       WHERE ${orgScope('us', scope)}
-        AND us.earned_at >= date_trunc('month', now()) - make_interval(months => ${months - 1})
+        AND us.earned_at >= ${indiaWallClockSql(indiaMonthStartSql(months - 1))}
       GROUP BY 1, 2
     `);
   }

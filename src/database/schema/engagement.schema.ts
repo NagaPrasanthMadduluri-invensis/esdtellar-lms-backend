@@ -27,7 +27,7 @@ export const engagementDaily = pgTable(
     userId: integer('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    day: date('day').notNull(),
+    day: date('day', { mode: 'string' }).notNull(),
     activeSeconds: integer('active_seconds').notNull().default(0),
     updatedAt: timestamp('updated_at', { mode: 'string', withTimezone: true })
       .notNull()

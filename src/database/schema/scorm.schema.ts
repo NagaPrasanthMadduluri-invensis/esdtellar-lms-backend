@@ -157,6 +157,8 @@ export const scormTracking = pgTable(
   },
   (table) => [
     index('idx_scorm_tracking_org_user').on(table.organizationId, table.userId),
+    // 0101: the window narrowing in LearningHoursRepository.scormTimes.
+    index('idx_scorm_tracking_org_updated_at').on(table.organizationId, table.updatedAt),
     unique('scorm_tracking_user_package_unique').on(
       table.userId,
       table.packageId,

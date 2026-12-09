@@ -274,4 +274,47 @@ describe('retention sweep', () => {
       expect(await Promise.all(['point_adjustments', 'scoring_rule_sets', 'scoring_locks'].map((t) => n(t, Y.id)))).toEqual(yCounts);
     });
   });
+
+  it('progress shares (0100): anonymising deletes the learner\'s shares and unlinks them as a manager; the offboarding purge removes the organization\'s', async () => {
+    const day = new Date(Date.now() + 330 * 60_000 - 86_400_000).toISOString().slice(0, 10); // yesterday, India
+    const boss = await newPerson(adminA, fx.A, 'manager');
+    const report = await newPerson(adminA, fx.A);
+    const sharer = await newPerson(adminA, fx.A);
+    await dbQuery('UPDATE users SET manager_id = $2 WHERE id = $1', [report.id, boss.id]);
+    await dbQuery('UPDATE users SET manager_id = $2 WHERE id = $1', [sharer.id, fx.A.manager.id]);
+    const kept = (await (await signIn(app, report)).post('/api/learner/progress/shares').send({ from: day, to: day }).expect(201)).body.share.id;
+    const gone = (await (await signIn(app, sharer)).post('/api/learner/progress/shares').send({ from: day, to: day }).expect(201)).body.share.id;
+    expect(await dbQuery('SELECT manager_id FROM progress_shares WHERE public_id = $1', [kept])).toEqual([{ manager_id: boss.id }]);
+
+    for (const p of [boss, sharer]) {
+      await adminA.patch(`/api/admin/users/${p.id}`).send({ is_active: false }).expect((r) => expect(r.status).toBeLessThan(300));
+      await dbQuery("UPDATE users SET deactivated_at = now() - interval '400 days' WHERE id = $1", [p.id]);
+    }
+    await retention.sweep({ enabled: true, dryRun: false });
+    expect((await userRow(boss.id)).anonymized_at).not.toBeNull();
+    expect((await userRow(sharer.id)).anonymized_at).not.toBeNull();
+
+    // The leaver's own shares are gone; a share sent to the leaver stays, unlinked.
+    expect(await dbQuery('SELECT 1 FROM progress_shares WHERE learner_id = $1 OR public_id = $2', [sharer.id, gone])).toHaveLength(0);
+    expect(await dbQuery('SELECT learner_id, manager_id FROM progress_shares WHERE public_id = $1', [kept])).toEqual([{ learner_id: report.id, manager_id: null }]);
+    expect(await dbQuery('SELECT 1 FROM progress_shares WHERE manager_id = $1', [boss.id])).toHaveLength(0);
+
+    // Offboarding purge: the organization's shares go, another organization's stay.
+    const sa = await signIn(app, fx.platform.admin);
+    const Z = await provisionOrg(app, sa);
+    const zLearner = await newPerson(Z.adminAgent, Z);
+    await dbQuery(
+      "INSERT INTO progress_shares (organization_id, learner_id, range_from, range_to, expires_at) VALUES ($1, $2, $3, $3, now() + interval '30 days')",
+      [Z.id, zLearner.id, day],
+    );
+    const zCount = async () => (await dbQuery<{ n: number }>('SELECT COUNT(*)::int AS n FROM progress_shares WHERE organization_id = $1', [Z.id]))[0].n;
+    expect(await zCount()).toBe(1);
+    await sa.patch(`/api/platform/organizations/${Z.publicId}`).send({ isActive: false }).expect(200);
+    await sa.put(`/api/platform/organizations/${Z.publicId}/data-deletion`).send({ due_at: new Date(Date.now() + 3 * 86_400_000).toISOString() }).expect(200);
+    await dbQuery("UPDATE organizations SET data_deletion_due_at = now() - interval '1 hour' WHERE id = $1", [Z.id]);
+    await retention.sweep({ enabled: true, dryRun: false });
+    expect(await dbQuery('SELECT 1 FROM organizations WHERE id = $1 AND data_deleted_at IS NOT NULL', [Z.id])).toHaveLength(1);
+    expect(await zCount()).toBe(0);
+    expect(await dbQuery('SELECT 1 FROM progress_shares WHERE public_id = $1', [kept])).toHaveLength(1);
+  });
 });

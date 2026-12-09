@@ -11,6 +11,7 @@ import {
   POINT_RULES,
   TOP_SCORE_THRESHOLD,
 } from '@/modules/leaderboard/points';
+import { indiaDaySql, indiaDayStartSql, textDaySql, utcDaySql } from '@/database/india-time';
 
 /** The credit-earning attendance statuses — the same three §10.7 credits. */
 const ATTENDED = sql`('present', 'late', 'partial')`;
@@ -186,7 +187,7 @@ export function pointEventsSql(scope: OrgScope, userId?: number): SQL {
 
         UNION ALL
         SELECT sa.user_id, 'session_attended', NULL::int,
-               s.date::timestamptz, s.title, NULL::int, sa.session_id
+               ${indiaDayStartSql(sql`s.date`)}, s.title, NULL::int, sa.session_id
         FROM session_attendance sa
         JOIN sessions s ON s.id = sa.session_id AND s.status = 'completed'
         WHERE sa.status IN ${ATTENDED} AND ${orgScope('sa', scope)} ${forUser('sa')}
@@ -204,8 +205,10 @@ export function pointEventsSql(scope: OrgScope, userId?: number): SQL {
                COALESCE(q.title, 'Post'), NULL::int, NULL::int
         FROM (
           SELECT p.user_id, p.created_at, p.title,
+                 -- The daily cap counts UTC days, on purpose (CONTEXT.md:
+                 -- Community post cap), so it names UTC, not India time.
                  ROW_NUMBER() OVER (
-                   PARTITION BY p.user_id, (p.created_at AT TIME ZONE 'UTC')::date
+                   PARTITION BY p.user_id, ${utcDaySql(sql`p.created_at`)}
                    ORDER BY p.created_at, p.id) AS rn
           FROM community_posts p
           WHERE p.type <> 'kudos' AND p.deleted_at IS NULL
@@ -219,7 +222,7 @@ export function pointEventsSql(scope: OrgScope, userId?: number): SQL {
         FROM (
           SELECT r.user_id, r.created_at, p.title,
                  ROW_NUMBER() OVER (
-                   PARTITION BY r.user_id, (r.created_at AT TIME ZONE 'UTC')::date
+                   PARTITION BY r.user_id, ${utcDaySql(sql`r.created_at`)}
                    ORDER BY r.created_at, r.id) AS rn
           FROM community_replies r
           JOIN community_posts p ON p.id = r.post_id
@@ -289,11 +292,14 @@ export function pointEventsSql(scope: OrgScope, userId?: number): SQL {
  * `finishedEarly()` in learner.constants: completions before
  * EARLY_BONUS_STORED_FROM keep the old assigned + DUE_DAYS window, so points
  * already earned never move; from then on, on or before the stored due date.
- * Days are India days (the DB session runs in Asia/Kolkata).
+ * `done` and `assigned` are instants, read on their India day
+ * (`indiaDaySql`); `due` is the text `YYYY-MM-DD` calendar day.
  */
 export function finishedEarlySql(done: SQL, assigned: SQL, due: SQL): SQL {
-  return sql`(CASE WHEN ${done}::date < ${EARLY_BONUS_STORED_FROM}::date
-                   THEN ${done}::date <= (${assigned}::date + ${DUE_DAYS}::int)
-                   ELSE COALESCE(NULLIF(${due}, '') IS NOT NULL AND ${done}::date <= NULLIF(${due}, '')::date, false)
+  const doneDay = indiaDaySql(done);
+  const dueDay = textDaySql(due);
+  return sql`(CASE WHEN ${doneDay} < ${EARLY_BONUS_STORED_FROM}::date
+                   THEN ${doneDay} <= (${indiaDaySql(assigned)} + ${DUE_DAYS}::int)
+                   ELSE COALESCE(${dueDay} IS NOT NULL AND ${doneDay} <= ${dueDay}, false)
               END)`;
 }

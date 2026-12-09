@@ -1,9 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { sql, type SQL } from 'drizzle-orm';
 
-import { LEARNING_DAY_TIME_ZONE } from '@/common/achievements';
-
 import { DatabaseService } from '@/database/database.service';
+import { indiaDaySql, indiaDayStartSql, indiaMonthSql } from '@/database/india-time';
 import { orgScope, type OrgScope } from '@/database/org-scope';
 import { pointEventsSql } from '@/modules/leaderboard/point-events.sql';
 
@@ -183,7 +182,7 @@ export class LeaderboardRepository {
          JOIN lessons l ON l.id = c.lesson_id
          JOIN course_modules cm ON cm.id = l.module_id
          WHERE c.user_id = u.id
-           AND to_char(c.completed_at, 'YYYY-MM') = ${thisMonth}) AS courses_month,
+           AND ${indiaMonthSql(sql`c.completed_at`)} = ${thisMonth}) AS courses_month,
         (SELECT COUNT(*) FROM user_lesson_completions c
          WHERE c.user_id = u.id) AS completed_lessons,
         (SELECT COUNT(DISTINCT l.id)
@@ -198,7 +197,7 @@ export class LeaderboardRepository {
       LEFT JOIN (
         SELECT ev.user_id,
                SUM(ev.points) AS points,
-               SUM(CASE WHEN to_char(ev.earned_at, 'YYYY-MM') = ${thisMonth}
+               SUM(CASE WHEN ${indiaMonthSql(sql`ev.earned_at`)} = ${thisMonth}
                         THEN ev.points ELSE 0 END) AS month_points,
                -- When they last earned points: the podium breaks a points tie
                -- in favour of whoever got there FIRST (earlier wins).
@@ -215,17 +214,17 @@ export class LeaderboardRepository {
   async adminExtras(scope: OrgScope, thisMonth: string, quarterStart: string): Promise<AdminExtrasRow[]> {
     return this.db.all<AdminExtrasRow>(sql`
       SELECT ev.user_id,
-        COALESCE(SUM(ev.points) FILTER (WHERE ev.earned_at >= ${quarterStart}::date), 0) AS quarter_points,
+        COALESCE(SUM(ev.points) FILTER (WHERE ev.earned_at >= ${indiaDayStartSql(quarterStart)}), 0) AS quarter_points,
         COALESCE(SUM(ev.points) FILTER (WHERE ev.earned_at >= now() - interval '7 days'), 0) AS gain_all,
         COALESCE(SUM(ev.points) FILTER (WHERE ev.earned_at >= now() - interval '7 days'
-          AND to_char(ev.earned_at, 'YYYY-MM') = ${thisMonth}), 0) AS gain_month,
+          AND ${indiaMonthSql(sql`ev.earned_at`)} = ${thisMonth}), 0) AS gain_month,
         COALESCE(SUM(ev.points) FILTER (WHERE ev.earned_at >= now() - interval '7 days'
-          AND ev.earned_at >= ${quarterStart}::date), 0) AS gain_quarter,
+          AND ev.earned_at >= ${indiaDayStartSql(quarterStart)}), 0) AS gain_quarter,
         COUNT(*) FILTER (WHERE ev.rule = 'course_completed') AS courses_all,
         COUNT(*) FILTER (WHERE ev.rule = 'course_completed'
-          AND to_char(ev.earned_at, 'YYYY-MM') = ${thisMonth}) AS courses_month,
+          AND ${indiaMonthSql(sql`ev.earned_at`)} = ${thisMonth}) AS courses_month,
         COUNT(*) FILTER (WHERE ev.rule = 'course_completed'
-          AND ev.earned_at >= ${quarterStart}::date) AS courses_quarter
+          AND ev.earned_at >= ${indiaDayStartSql(quarterStart)}) AS courses_quarter
       FROM ${this.pointEvents(scope)} ev
       GROUP BY ev.user_id
     `);
@@ -239,12 +238,12 @@ export class LeaderboardRepository {
   async activityDays(scope: OrgScope, sinceDays: number): Promise<ActivityDayRow[]> {
     return this.db.all<ActivityDayRow>(sql`
       SELECT DISTINCT d.user_id, d.day::text AS day FROM (
-        SELECT c.user_id, (c.completed_at AT TIME ZONE ${sql.raw(`'${LEARNING_DAY_TIME_ZONE}'`)})::date AS day
+        SELECT c.user_id, ${indiaDaySql(sql`c.completed_at`)} AS day
         FROM user_lesson_completions c
         WHERE ${orgScope('c', scope)}
           AND c.completed_at >= now() - (${sinceDays} || ' days')::interval
         UNION
-        SELECT a.user_id, (a.submitted_at AT TIME ZONE ${sql.raw(`'${LEARNING_DAY_TIME_ZONE}'`)})::date AS day
+        SELECT a.user_id, ${indiaDaySql(sql`a.submitted_at`)} AS day
         FROM user_assessment_attempts a
         WHERE ${orgScope('a', scope)}
           AND a.submitted_at >= now() - (${sinceDays} || ' days')::interval

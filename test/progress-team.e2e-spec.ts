@@ -317,8 +317,10 @@ describe('learner progress and team learning', () => {
       expect(passed.card.status).toBe('completed');
       expect(passed.row.status).toBe('completed');
       // Completed on the day of the pass (later than the last lesson).
-      const [{ at }] = await dbQuery('SELECT MIN(submitted_at)::text AS at FROM user_assessment_attempts WHERE user_id = $1 AND is_passed = 1', [p.id]);
-      expect(passed.card.completedAt.slice(0, 19)).toBe(at.slice(0, 19));
+      const [{ at }] = await dbQuery<{ at: Date }>('SELECT MIN(submitted_at) AS at FROM user_assessment_attempts WHERE user_id = $1 AND is_passed = 1', [p.id]);
+      // Instants compared as instants: the API sends ISO `…Z`.
+      expect(passed.card.completedAt).toMatch(/Z$/);
+      expect(new Date(passed.card.completedAt).toISOString().slice(0, 19)).toBe(new Date(at).toISOString().slice(0, 19));
       expect(passed.card.bestScore).toBe(100);
       expect(passed.prog.summary.completed).toBe(1);
       expect(passed.card.progressPct).toBe(100);

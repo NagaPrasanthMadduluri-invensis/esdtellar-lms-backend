@@ -37,9 +37,10 @@ export function milestonesReached(kind: MilestoneKind, value: number | null): nu
 /**
  * The time zone a learning day is counted in (owner, 2026-12-08). Every
  * customer is in India today, and the streak used to cut the day at midnight
- * UTC (5:30 am IST), so a lesson at 1 am counted for the day before. One
- * constant: the SQL that buckets activity into days and the "today" below
- * both read it, so Home, milestones and the admin board always agree.
+ * UTC (5:30 am IST), so a lesson at 1 am counted for the day before. The
+ * TypeScript alias of APP_TIME_ZONE: the "today" below reads it, and SQL
+ * buckets activity into the same India days through `indiaDaySql`
+ * (database/india-time.ts), so Home, milestones and the admin board agree.
  */
 export const LEARNING_DAY_TIME_ZONE = APP_TIME_ZONE;
 

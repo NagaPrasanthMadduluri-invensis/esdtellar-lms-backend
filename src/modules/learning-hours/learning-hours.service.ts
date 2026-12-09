@@ -16,6 +16,7 @@ import {
   type TruncUnit,
   type Week,
 } from './learning-hours.repository';
+import { indiaDayOf, indiaMonthOf } from '@/tz';
 
 /** Minutes in one calendar bucket, split into the three kinds of learning. */
 export interface PeriodTypeMinutes {
@@ -57,6 +58,19 @@ export const LIMITS: Record<Granularity, number> = {
   quarterly: 8,
   yearly: 5,
 };
+
+/**
+ * One learner's minutes on one India day, for one course and kind (0100).
+ * `source` says which half of the definition paid them: a lesson (declared
+ * duration or measured video) or the SCORM residual no lesson has paid yet.
+ */
+export interface WindowMinutes {
+  day: string;
+  courseId: number | null;
+  type: LearningType;
+  source: 'lesson' | 'scorm';
+  minutes: number;
+}
 
 /** Minutes a learner accumulated, per period. */
 export interface LearnerMinutes {
@@ -108,7 +122,8 @@ function cappedScormMinutes(row: {
 }
 
 /**
- * The JS half of `date_trunc`, for the one source that arrives as a string.
+ * The JS half of `indiaTruncSql`, for the one source that arrives as a
+ * timestamp string: it is cut to its India day first (`indiaDayOf`).
  *
  * It has to agree with Postgres exactly or a single sitting splits across two
  * bars: `week` is therefore ISO — Monday-first — matching
@@ -116,7 +131,7 @@ function cappedScormMinutes(row: {
  * would give.
  */
 function truncateIso(stamp: string | null, unit: TruncUnit): string {
-  const day = String(stamp ?? '').slice(0, 10);
+  const day = indiaDayOf(stamp) ?? '';
   if (day.length !== 10) return '';
   const [y, m, d] = day.split('-').map(Number);
   if (!y || !m || !d) return '';
@@ -295,11 +310,11 @@ export class LearningHoursService {
       entry.all += minutes;
 
       const stamp = row.updated_at || '';
-      const stampMonth = stamp.slice(0, 7);
+      const stampMonth = indiaMonthOf(stamp) ?? '';
       if (stampMonth === month) entry.thisMonth += minutes;
       if (stampMonth === previousMonth) entry.lastMonth += minutes;
 
-      const day = stamp.slice(0, 10);
+      const day = indiaDayOf(stamp) ?? '';
       weekRanges.forEach((week, index) => {
         if (day >= week.start && day <= week.end) entry.weeks[index] += minutes;
       });
@@ -542,6 +557,115 @@ export class LearningHoursService {
       quarterly: axis(quarterly, 'quarter', LIMITS.quarterly, truncateIso(iso, 'quarter')),
       yearly: axis(yearly, 'year', LIMITS.yearly, truncateIso(iso, 'year')),
     };
+  }
+
+  /**
+   * ONE learner's minutes inside a window, per India day, course and kind —
+   * what My progress by date range (0100) builds its minutes, days learned,
+   * chart, per-course minutes and session minutes from.
+   *
+   * Composed like `learnerHoursByPeriod`: the lesson half from
+   * `lessonSource`, plus the SCORM residual no lesson completion has paid,
+   * capped, counted on the India day of its last update. So the window's sum
+   * equals what the Learning Hours page shows for the same days.
+   */
+  async learnerMinutesInWindow(
+    scope: OrgScope,
+    userId: number,
+    from: string,
+    to: string,
+  ): Promise<WindowMinutes[]> {
+    const [lessonRows, scormRows] = await Promise.all([
+      this.repository.learnerMinutesByDay(scope, userId, from, to),
+      this.repository.learnerScormByCourse(scope, userId),
+    ]);
+    const typeOf = (type: string): LearningType =>
+      (LEARNING_TYPES as readonly string[]).includes(type)
+        ? (type as LearningType)
+        : 'course';
+
+    const out: WindowMinutes[] = [];
+    for (const row of lessonRows) {
+      const minutes = Number(row.minutes);
+      if (!minutes) continue;
+      out.push({
+        day: String(row.day).slice(0, 10),
+        courseId: row.course_id === null ? null : Number(row.course_id),
+        type: typeOf(row.learning_type),
+        source: 'lesson',
+        minutes,
+      });
+    }
+    for (const row of scormRows) {
+      // Already paid by the lesson branch (§10.4), as everywhere else.
+      if (row.credited_by_lesson) continue;
+      const day = String(row.updated_day ?? '').slice(0, 10);
+      if (!day || day < from || day > to) continue;
+      const minutes = cappedScormMinutes(row);
+      if (!minutes) continue;
+      out.push({
+        day,
+        courseId: row.course_id === null ? null : Number(row.course_id),
+        type: typeOf(row.learning_type),
+        source: 'scorm',
+        minutes,
+      });
+    }
+    return out.sort((a, b) => a.day.localeCompare(b.day));
+  }
+
+  /**
+   * Every learner's minutes inside ONE window, INCLUDING the SCORM residual on
+   * the day of its last update (0100, narrowed to the window in 0101). The
+   * range page's department and organization comparisons need the same total
+   * the learner's own figure uses, or one learner would rank against another
+   * counted differently. `minutesByUserInWindow` is the lesson half only,
+   * which the Reports builder keeps.
+   *
+   * Both halves read only the window's rows: no all-time organization scan per
+   * request. A learner with nothing in the window is absent (read as 0).
+   */
+  async minutesByUserInRange(
+    scope: OrgScope,
+    from: string,
+    to: string,
+  ): Promise<Map<number, number>> {
+    const window = { from, to };
+    const [rows, scormRows] = await Promise.all([
+      this.repository.minutesByUserInWindowOnly(scope, from, to),
+      this.repository.scormTimes(scope, { window }),
+    ]);
+    const totals = new Map<number, number>(
+      rows.map((r) => [Number(r.user_id), Number(r.minutes)]),
+    );
+    for (const row of scormRows) {
+      if (row.credited_by_lesson) continue;
+      const day = indiaDayOf(row.updated_at) ?? '';
+      if (day < from || day > to) continue;
+      const minutes = cappedScormMinutes(row);
+      if (!minutes) continue;
+      const key = Number(row.user_id);
+      totals.set(key, (totals.get(key) ?? 0) + minutes);
+    }
+    return totals;
+  }
+
+  /**
+   * ONE learner's minutes, all time: the Learning Hours page's total for them
+   * (lesson minutes plus the SCORM time no lesson completion has paid, capped),
+   * read through that learner's rows only (0101).
+   */
+  async learnerAllTimeMinutes(scope: OrgScope, userId: number): Promise<number> {
+    const [lesson, scormRows] = await Promise.all([
+      this.repository.learnerAllTimeMinutes(scope, userId),
+      this.repository.scormTimes(scope, { userId }),
+    ]);
+    let total = Number(lesson?.minutes ?? 0);
+    for (const row of scormRows) {
+      if (row.credited_by_lesson) continue;
+      total += cappedScormMinutes(row);
+    }
+    return total;
   }
 
   /** The same minutes, per department. */

@@ -62,9 +62,9 @@ export const organizations = pgTable(
     contactName: text('contact_name'),
     contactEmail: text('contact_email'),
     contactPhone: text('contact_phone'),
-    contractStart: date('contract_start'),
+    contractStart: date('contract_start', { mode: 'string' }),
     /** What the renewal warning derives from. Never a stored status. */
-    contractEnd: date('contract_end'),
+    contractEnd: date('contract_end', { mode: 'string' }),
     /** numeric, not float — this is money. */
     contractValue: numeric('contract_value', { precision: 14, scale: 2 }),
     /** One of `PLANS` in `common/tenant-account.ts`. */

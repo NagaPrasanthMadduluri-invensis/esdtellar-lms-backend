@@ -23,6 +23,7 @@ import {
   type Granularity,
   type Period,
 } from './periods.util';
+import { indiaDayOf } from '@/tz';
 
 /** One rendered report: KPIs above, a chart beside them, a table below. */
 export interface BuiltReport {
@@ -456,7 +457,7 @@ export class InsightsService {
         s.domain ?? '—',
         s.level.charAt(0).toUpperCase() + s.level.slice(1),
         s.source_course ?? '—',
-        String(s.earned_at).slice(0, 10),
+        indiaDayOf(String(s.earned_at)) ?? '—',
       ]),
       totalRows: skills.length,
     };
@@ -484,7 +485,7 @@ export class InsightsService {
         `${percent(a.completed_lessons, a.total_lessons)}%`,
         statusOf(a),
         a.best_score === null ? '—' : `${Math.round(Number(a.best_score))}%`,
-        (a.last_completed_at ?? a.assigned_at).slice(0, 10),
+        indiaDayOf(a.last_completed_at ?? a.assigned_at) ?? '—',
       ]),
       totalRows: inWindow.length,
     };
@@ -622,7 +623,7 @@ export class InsightsService {
             a.location ?? '—',
             a.course_name,
             `${percent(a.completed_lessons, a.total_lessons)}%`,
-            isComplete(a) && a.last_completed_at ? a.last_completed_at.slice(0, 10) : '—',
+            isComplete(a) && a.last_completed_at ? (indiaDayOf(a.last_completed_at) ?? '—') : '—',
             a.best_score === null ? '—' : `${Math.round(Number(a.best_score))}%`,
           ]),
         chart: {
@@ -699,7 +700,7 @@ export class InsightsService {
             a.assessment_title,
             `${Math.round(Number(a.percentage))}%`,
             Number(a.is_passed) === 1 ? 'Pass' : 'Fail',
-            a.submitted_at.slice(0, 10),
+            indiaDayOf(a.submitted_at) ?? '—',
           ]),
         chart: {
           labels: ['Below 60', '60–69', '70–79', '80–89', '90–100'],
@@ -871,9 +872,8 @@ function statusOf(a: CompletionFilterRow): string {
 }
 
 function within(date: string | null, w: { from: string; to: string }): boolean {
-  if (!date) return false;
-  const d = date.slice(0, 10);
-  return d >= w.from && d <= w.to;
+  const d = indiaDayOf(date);
+  return d !== null && d >= w.from && d <= w.to;
 }
 
 /**

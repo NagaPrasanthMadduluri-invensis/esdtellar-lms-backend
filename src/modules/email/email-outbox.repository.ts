@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { sql, type SQL } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
+import { indiaDayStartSql, indiaTodaySql } from '@/database/india-time';
 import { idList } from '@/database/id-list';
 
 /**
@@ -318,7 +319,8 @@ export class EmailOutboxRepository {
   /**
    * How many have gone out today.
    *
-   * UTC day, while SES's own quota is a rolling 24 hours. They disagree at
+   * The India day (lead, 2026-12-09: one time zone everywhere), while SES's
+   * own quota is a rolling 24 hours. They disagree at
    * the boundary and that is fine at a conservative cap — noted so nobody
    * "fixes" it into something that drifts past the real limit.
    */
@@ -326,7 +328,7 @@ export class EmailOutboxRepository {
     const [row] = await this.db.all<{ n: string }>(sql`
       SELECT COUNT(*) AS n FROM email_outbox
        WHERE status = 'sent'
-         AND sent_at >= DATE_TRUNC('day', NOW() AT TIME ZONE 'UTC')
+         AND sent_at >= ${indiaDayStartSql(indiaTodaySql())}
     `);
     return Number(row?.n ?? 0);
   }

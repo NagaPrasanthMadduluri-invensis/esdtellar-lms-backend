@@ -269,6 +269,10 @@ export class RetentionRepository {
       await q(sql`UPDATE scorm_attempts SET cmi_data = ${scrubCmi(sql`cmi_data`)}
                    WHERE user_id = ${userId} AND cmi_data IS NOT NULL`);
 
+      /* progress shared with a manager (0100): their shares go; as a manager they are unlinked */
+      await q(sql`DELETE FROM progress_shares WHERE learner_id = ${userId}`);
+      await q(sql`UPDATE progress_shares SET manager_id = NULL WHERE manager_id = ${userId}`);
+
       /* privacy requests: keep the evidence, drop what they wrote */
       await q(sql`UPDATE data_requests SET details = NULL WHERE user_id = ${userId}`);
 
@@ -454,6 +458,7 @@ export class RetentionRepository {
       await q(sql`DELETE FROM audit_log WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM email_outbox WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM data_requests WHERE organization_id = ${organizationId}`);
+      await q(sql`DELETE FROM progress_shares WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM point_adjustments WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM scoring_rule_sets WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM scoring_locks WHERE organization_id = ${organizationId}`);

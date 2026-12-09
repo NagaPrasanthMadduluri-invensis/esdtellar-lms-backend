@@ -36,8 +36,8 @@ export const invoices = pgTable(
       .references(() => organizations.id, { onDelete: 'cascade' }),
     /** Unique PLATFORM-WIDE — these go out to customers and into a ledger. */
     invoiceNo: text('invoice_no').notNull(),
-    issueDate: date('issue_date').notNull(),
-    dueDate: date('due_date').notNull(),
+    issueDate: date('issue_date', { mode: 'string' }).notNull(),
+    dueDate: date('due_date', { mode: 'string' }).notNull(),
     amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
     currency: text('currency').notNull().default('INR'),
     /** One of `INVOICE_STATUSES`. Never paid/overdue. */
@@ -78,7 +78,7 @@ export const invoicePayments = pgTable(
       .notNull()
       .references(() => invoices.id, { onDelete: 'cascade' }),
     amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
-    paidOn: date('paid_on').notNull(),
+    paidOn: date('paid_on', { mode: 'string' }).notNull(),
     /** One of `PAYMENT_METHODS`. Text — payment rails change often. */
     method: text('method'),
     /** The bank/UTR reference somebody will search for. */

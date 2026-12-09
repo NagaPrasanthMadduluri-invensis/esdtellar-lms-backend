@@ -7,11 +7,11 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 
 import { createTestApp } from './app';
-import { dbQuery, fixtures, newPerson, signIn, type Agent, type Person } from './helpers';
+import { INDIA_TODAY_SQL, dbQuery, fixtures, newPerson, signIn, type Agent, type Person } from './helpers';
 import { limitedAdmin, makeCourse } from './support/4';
 
 const secondsToday = async (userId: number) =>
-  (await dbQuery<{ s: number }>('SELECT COALESCE(SUM(active_seconds),0)::int AS s FROM engagement_daily WHERE user_id = $1 AND day = CURRENT_DATE', [userId]))[0].s;
+  (await dbQuery<{ s: number }>(`SELECT COALESCE(SUM(active_seconds),0)::int AS s FROM engagement_daily WHERE user_id = $1 AND day = ${INDIA_TODAY_SQL}`, [userId]))[0].s;
 
 describe('engagement', () => {
   let app: NestExpressApplication;
@@ -34,7 +34,7 @@ describe('engagement', () => {
     expect(r.body).toEqual({ ok: true });
     await me.post('/api/engagement/ping').send({ seconds: 120 }).expect(200);
     expect(await secondsToday(p.id)).toBe(before + 720);
-    const rows = await dbQuery('SELECT organization_id FROM engagement_daily WHERE user_id = $1 AND day = CURRENT_DATE', [p.id]);
+    const rows = await dbQuery(`SELECT organization_id FROM engagement_daily WHERE user_id = $1 AND day = ${INDIA_TODAY_SQL}`, [p.id]);
     expect(rows).toHaveLength(1);
     expect(rows[0].organization_id).toBe(fx.A.id);
 
@@ -46,7 +46,7 @@ describe('engagement', () => {
   it('caps a day at 86400 seconds however many pings arrive', async () => {
     const q = await newPerson(adminA, fx.A);
     const qa = await signIn(app, q);
-    await dbQuery("INSERT INTO engagement_daily (organization_id, user_id, day, active_seconds) VALUES ($1,$2,CURRENT_DATE,86300)", [fx.A.id, q.id]);
+    await dbQuery(`INSERT INTO engagement_daily (organization_id, user_id, day, active_seconds) VALUES ($1,$2,${INDIA_TODAY_SQL},86300)`, [fx.A.id, q.id]);
     await qa.post('/api/engagement/ping').send({ seconds: 600 }).expect(200);
     expect(await secondsToday(q.id)).toBe(86400);
   });

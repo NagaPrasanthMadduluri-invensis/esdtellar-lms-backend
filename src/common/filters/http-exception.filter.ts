@@ -16,6 +16,11 @@ interface ErrorBody {
   /** A stable machine code, present only when the thrower chose one. */
   code?: string;
   errors?: Record<string, string[]>;
+  /**
+   * The minimal record a 410 for a stopped or expired progress share carries
+   * (learner name, dates), so the manager's page can say whose share ended.
+   */
+  share?: Record<string, unknown>;
 }
 
 /**
@@ -98,17 +103,76 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     if (typeof payload === 'string') return { message: payload };
 
-    const { message, code } = payload as { message?: string | string[]; code?: unknown };
+    const { message, code, errors, share } = payload as {
+      message?: string | string[];
+      code?: unknown;
+      errors?: unknown;
+      share?: unknown;
+    };
     // A service may throw `new XException({ message, code })` so the client can
-    // branch on something that is not prose. Nothing else is passed through.
+    // branch on something that is not prose. Besides those, only a plain-object
+    // `errors` (field -> messages, e.g. a refused date range) and, on a 410
+    // only, the allow-listed keys of `share` (the ended progress share) are
+    // passed through, so no future thrower can widen the body by accident.
     const withCode = typeof code === 'string' ? { code } : {};
+    const minimalShare =
+      exception.getStatus() === HttpStatus.GONE ? toMinimalShare(share) : null;
+    const withShare = minimalShare ? { share: minimalShare } : {};
 
     // class-validator returns one string per failed constraint.
     if (Array.isArray(message)) {
       return { message: message[0] ?? 'Validation failed', ...withCode, errors: group(message) };
     }
-    return { message: message ?? exception.message, ...withCode };
+    const fieldErrors = isPlainObject(errors) ? toFieldErrors(errors) : null;
+    return {
+      message: message ?? exception.message,
+      ...withCode,
+      ...(fieldErrors ? { errors: fieldErrors } : {}),
+      ...withShare,
+    };
   }
+}
+
+/** The only keys a 410 `share` may carry. Anything else is dropped. */
+const SHARE_KEYS = ['from', 'to', 'expiresAt', 'stoppedAt'] as const;
+
+/**
+ * The 410 `share`, reduced to `learner.name`, `from`, `to`, `expiresAt` and
+ * `stoppedAt` (each a string or null). Null when nothing usable is left.
+ */
+function toMinimalShare(share: unknown): Record<string, unknown> | null {
+  if (!isPlainObject(share)) return null;
+  const out: Record<string, unknown> = {};
+  const learner = share.learner;
+  if (isPlainObject(learner) && typeof learner.name === 'string') {
+    out.learner = { name: learner.name };
+  }
+  for (const key of SHARE_KEYS) {
+    const value = share[key];
+    if (typeof value === 'string' || value === null) out[key] = value;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getPrototypeOf(value) === Object.prototype
+  );
+}
+
+/** A thrower's `{ field: message | message[] }`, as the envelope's `string[]` per field. */
+function toFieldErrors(errors: Record<string, unknown>): Record<string, string[]> | null {
+  const out: Record<string, string[]> = {};
+  for (const [field, value] of Object.entries(errors)) {
+    const list = (Array.isArray(value) ? value : [value]).filter(
+      (m): m is string => typeof m === 'string',
+    );
+    if (list.length) out[field] = list;
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 /** Buckets "field must be ..." constraint strings under their field name. */

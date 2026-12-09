@@ -62,6 +62,12 @@ async function buildFixtures(app: INestApplication, superadmin: P) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const sql = async (text: string, params: unknown[] = []): Promise<any[]> => (await pool.query(text, params)).rows;
   try {
+    // The suite runs on a database whose default zone is UTC, as production
+    // does since 2026-12-09 (BACKEND_STRUCTURE.md §6.5). Fail loudly if not.
+    const [{ TimeZone: zone }] = await sql('SHOW TimeZone');
+    if (zone !== 'UTC' && zone !== 'Etc/UTC') {
+      throw new Error(`e2e database default time zone is ${zone}; the suite expects UTC`);
+    }
     const { hashPassword } = await import('@/common/crypto/password.util');
     return await buildWorld(app, superadmin, sql, await hashPassword(PASSWORD));
   } finally {

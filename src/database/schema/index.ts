@@ -86,3 +86,6 @@ export * from './edstellar-courses.schema';
 
 /** Learner requests for more time on an overdue course (0098). */
 export * from './due-date-extensions.schema';
+
+/** My progress shared with a manager, for a date range (0100). */
+export * from './progress-shares.schema';

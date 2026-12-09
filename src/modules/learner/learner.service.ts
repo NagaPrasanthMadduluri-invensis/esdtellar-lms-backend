@@ -1,4 +1,4 @@
-import { localDay } from '@/tz';
+import { indiaDayOf, localDay } from '@/tz';
 import { learnedToday, streakFromDays } from '@/common/achievements';
 import { courseStage } from '@/common/course-stages';
 import { extensionSummary } from '@/common/due-date-extensions';
@@ -423,7 +423,7 @@ export class LearnerService {
       (row) =>
         isComplete(row) &&
         row.last_activity !== null &&
-        finishedEarly(row.last_activity.slice(0, 10), row.assigned_at, row.due_date),
+        finishedEarly(indiaDayOf(row.last_activity) ?? '', row.assigned_at, row.due_date),
     );
 
     // The next course-count threshold still ahead. Any unfinished course is a
@@ -445,7 +445,7 @@ export class LearnerService {
       const earnedEarly =
         complete &&
         row.last_activity !== null &&
-        finishedEarly(row.last_activity.slice(0, 10), row.assigned_at, row.due_date);
+        finishedEarly(indiaDayOf(row.last_activity) ?? '', row.assigned_at, row.due_date);
 
       // What the learner's own events paid (forward-only), not a re-pricing at
       // today's values. Zero while points are paused, like every other total.
@@ -583,6 +583,17 @@ export class LearnerService {
     }
     await this.repository.setWeeklyGoalMinutes(scope, userId, minutes);
     return { weekly_goal: await this.weeklyGoal(scope, userId) };
+  }
+
+  /**
+   * Today's learning streak and whether today already counts, by the same
+   * rule and the same 60-day window as the dashboard, so My progress by date
+   * range (0100) shows the figure Home shows.
+   */
+  async streakNow(scope: OrgScope, userId: number): Promise<{ current: number; learnedToday: boolean }> {
+    const rows = await this.repository.activityDates(scope, userId, 60);
+    const days = rows.map((d) => String(d.day).slice(0, 10));
+    return { current: streakFromDays(days), learnedToday: learnedToday(days) };
   }
 
   async courses(scope: OrgScope, userId: number) {
@@ -2663,7 +2674,7 @@ export class LearnerService {
       m.score === null ? '—' : m.passed ? 'Yes' : 'No',
       m.hoursThisMonth,
       m.hoursAllTime,
-      m.lastActiveAt ? String(m.lastActiveAt).slice(0, 10) : '—',
+      m.lastActiveAt ? (indiaDayOf(String(m.lastActiveAt)) ?? '—') : '—',
     ]);
 
     const buffer = this.spreadsheets.buildTeamWorkbook({

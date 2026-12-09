@@ -140,6 +140,7 @@ export class MyDataService {
       journeyEnrollments,
       badges,
       externalCertifications,
+      progressShares,
       sessionRoster,
       sessionWaitlist,
       sessionAttendance,
@@ -166,6 +167,7 @@ export class MyDataService {
       this.repository.journeyEnrollments(userId),
       this.repository.badges(userId),
       this.repository.externalCertifications(userId),
+      this.repository.progressShares(userId),
       this.repository.sessionRoster(userId),
       this.repository.sessionWaitlist(userId),
       this.repository.sessionAttendance(userId),
@@ -204,6 +206,7 @@ export class MyDataService {
         journey_enrollments: journeyEnrollments,
         badges,
         external_certifications: externalCertifications,
+        progress_shares: progressShares,
       },
       sessions: {
         roster: sessionRoster,

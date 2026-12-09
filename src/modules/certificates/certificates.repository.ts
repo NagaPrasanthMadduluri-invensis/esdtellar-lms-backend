@@ -678,9 +678,9 @@ export class CertificatesRepository {
         u.id AS user_id, u.first_name, u.last_name, u.email,
         sa.status AS attendance,
         ce.id AS certificate_id, ce.public_id::text AS certificate_public_id,
-        ce.certificate_code, ce.issued_at::text AS issued_at, ce.is_revoked,
-        n.created_at::text AS notified_at,
-        eo.status AS email_status, eo.sent_at::text AS email_sent_at,
+        ce.certificate_code, ce.issued_at, ce.is_revoked,
+        n.created_at AS notified_at,
+        eo.status AS email_status, eo.sent_at AS email_sent_at,
         eo.last_error AS email_error
       FROM session_attendance sa
       JOIN users u ON u.id = sa.user_id AND ${orgScope('u', scope)}

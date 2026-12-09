@@ -446,6 +446,17 @@ export const NOTIFICATION_TYPES = {
     cta: 'Continue learning',
     aspiration: 'Picking it back up takes less time than starting over.',
   },
+  /* A learner shared My progress for a date range with their CURRENT
+     reporting-line manager (0100). Transactional: it is addressed to one
+     named person and links to a read-only view that expires in 30 days. */
+  progress_shared: {
+    label: 'Progress shared with you',
+    group: 'people',
+    icon: 'LineChart',
+    audience: ['learner'],
+    email: 'transactional',
+    cta: 'View their progress',
+  },
 
   /* ── The admin's org ── */
   learner_onboarded: {

@@ -38,6 +38,7 @@ import { HealthModule } from './modules/health/health.module';
 import { XapiModule } from './modules/xapi/xapi.module';
 import { HrisModule } from './modules/hris/hris.module';
 import { DueDateExtensionsModule } from './modules/due-date-extensions/due-date-extensions.module';
+import { ProgressRangeModule } from './modules/progress-range/progress-range.module';
 import { BadgesModule } from './modules/badges/badges.module';
 import { CertificatesModule } from './modules/certificates/certificates.module';
 import { CompetenciesModule } from './modules/competencies/competencies.module';
@@ -117,6 +118,8 @@ import { AuditMiddleware } from '@/modules/audit/audit.middleware';
     HrisModule,
     // 0098: due-date lock and "ask for more time".
     DueDateExtensionsModule,
+    // 0100: My progress by date range, and sharing it with a manager.
+    ProgressRangeModule,
   ],
   providers: [
     // Order matters, and all four are global so a new controller is covered

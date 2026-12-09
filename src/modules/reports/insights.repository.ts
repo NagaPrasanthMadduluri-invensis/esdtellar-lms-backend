@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { sql, type SQL } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
+import { indiaDaySql, indiaTruncSql } from '@/database/india-time';
 import { orgScope, type OrgScope } from '@/database/org-scope';
 
 /**
@@ -91,7 +92,7 @@ const TRUNC_UNITS = ['week', 'month', 'quarter', 'year'] as const;
 export type TruncUnit = (typeof TRUNC_UNITS)[number];
 
 /**
- * `date_trunc` takes its unit as a string, so a caller-supplied value there is
+ * `indiaTruncSql` writes its unit into the SQL, so a caller-supplied value there is
  * an injection point even when every call site passes a literal. Rejecting
  * loudly is the same posture `orgScope()` takes with a table alias.
  */
@@ -162,7 +163,7 @@ export class InsightsRepository {
   /** Earliest and latest activity, so the period axis matches the real data. */
   async activityExtent(scope: OrgScope): Promise<{ first: string | null; last: string | null }> {
     const rows = await this.db.all<{ first: string | null; last: string | null }>(sql`
-      SELECT MIN(at)::date::text AS first, MAX(at)::date::text AS last
+      SELECT ${indiaDaySql(sql`MIN(at)`)}::text AS first, ${indiaDaySql(sql`MAX(at)`)}::text AS last
       FROM (
         SELECT assigned_at AS at FROM user_course_assignments WHERE ${orgScope('user_course_assignments', scope)}
         UNION ALL
@@ -178,7 +179,7 @@ export class InsightsRepository {
   async enrollmentsByPeriod(scope: OrgScope, unit: TruncUnit): Promise<PeriodCountRow[]> {
     const u = truncUnit(unit);
     return this.db.all<PeriodCountRow>(sql`
-      SELECT date_trunc(${u}, assigned_at)::date::text AS period, COUNT(*)::int AS n
+      SELECT ${indiaTruncSql(u, sql`assigned_at`)}::text AS period, COUNT(*)::int AS n
       FROM user_course_assignments
       WHERE ${orgScope('user_course_assignments', scope)}
       GROUP BY 1 ORDER BY 1
@@ -210,7 +211,7 @@ export class InsightsRepository {
         WHERE ${orgScope('uca', scope)}
         GROUP BY uca.user_id, uca.course_id
       )
-      SELECT date_trunc(${u}, finished_at)::date::text AS period, COUNT(*)::int AS n
+      SELECT ${indiaTruncSql(u, sql`finished_at`)}::text AS period, COUNT(*)::int AS n
       FROM per_course
       WHERE total > 0 AND done >= total AND finished_at IS NOT NULL
       GROUP BY 1 ORDER BY 1
@@ -228,13 +229,13 @@ export class InsightsRepository {
     const u = truncUnit(unit);
     return this.db.all<LearnerFlowRow>(sql`
       WITH joined AS (
-        SELECT date_trunc(${u}, created_at)::date AS period, COUNT(*)::int AS n
+        SELECT ${indiaTruncSql(u, sql`created_at`)} AS period, COUNT(*)::int AS n
         FROM users
         WHERE role = 'learner' AND ${orgScope('users', scope)}
         GROUP BY 1
       ),
       active AS (
-        SELECT date_trunc(${u}, completed_at)::date AS period,
+        SELECT ${indiaTruncSql(u, sql`completed_at`)} AS period,
                COUNT(DISTINCT user_id)::int AS n
         FROM user_lesson_completions
         WHERE ${orgScope('user_lesson_completions', scope)}
@@ -253,7 +254,7 @@ export class InsightsRepository {
   async certificatesByPeriod(scope: OrgScope, unit: TruncUnit): Promise<PeriodCountRow[]> {
     const u = truncUnit(unit);
     return this.db.all<PeriodCountRow>(sql`
-      SELECT date_trunc(${u}, issued_at)::date::text AS period, COUNT(*)::int AS n
+      SELECT ${indiaTruncSql(u, sql`issued_at`)}::text AS period, COUNT(*)::int AS n
       FROM certificates
       WHERE is_revoked = 0 AND ${orgScope('certificates', scope)}
       GROUP BY 1 ORDER BY 1
@@ -297,7 +298,7 @@ export class InsightsRepository {
       SELECT u.id AS user_id, u.first_name, u.last_name,
              u.department, u.location, u.job_role, u.job_level,
              c.id AS course_id, c.name AS course_name,
-             uca.assigned_at::text AS assigned_at,
+             uca.assigned_at,
              (SELECT COUNT(*)::int FROM course_modules cm
                 JOIN lessons l ON l.module_id = cm.id
                WHERE cm.course_id = c.id) AS total_lessons,
@@ -306,7 +307,7 @@ export class InsightsRepository {
                 JOIN user_lesson_completions ulc
                   ON ulc.lesson_id = l.id AND ulc.user_id = u.id
                WHERE cm.course_id = c.id) AS completed_lessons,
-             (SELECT MAX(ulc.completed_at)::text FROM course_modules cm
+             (SELECT MAX(ulc.completed_at) FROM course_modules cm
                 JOIN lessons l ON l.module_id = cm.id
                 JOIN user_lesson_completions ulc
                   ON ulc.lesson_id = l.id AND ulc.user_id = u.id
@@ -335,7 +336,7 @@ export class InsightsRepository {
       SELECT u.id AS user_id, u.first_name, u.last_name,
              u.department, u.location, u.job_role, u.job_level,
              c.name AS course_name, a.title AS assessment_title,
-             t.percentage, t.is_passed, t.submitted_at::text AS submitted_at
+             t.percentage, t.is_passed, t.submitted_at
       FROM user_assessment_attempts t
       JOIN users u ON u.id = t.user_id
       JOIN assessments a ON a.id = t.assessment_id
@@ -433,7 +434,7 @@ export class InsightsRepository {
       WITH progress AS (
         SELECT u.id AS user_id, u.first_name, u.last_name, u.department,
                c.id AS course_id, c.name AS course_name,
-               uca.assigned_at::text AS assigned_at,
+               uca.assigned_at,
                (SELECT COUNT(*)::int FROM course_modules cm
                   JOIN lessons l ON l.module_id = cm.id
                  WHERE cm.course_id = c.id) AS total_lessons,
@@ -442,7 +443,7 @@ export class InsightsRepository {
                   JOIN user_lesson_completions ulc
                     ON ulc.lesson_id = l.id AND ulc.user_id = u.id
                  WHERE cm.course_id = c.id) AS completed_lessons,
-               (SELECT MAX(ulc.completed_at)::text FROM course_modules cm
+               (SELECT MAX(ulc.completed_at) FROM course_modules cm
                   JOIN lessons l ON l.module_id = cm.id
                   JOIN user_lesson_completions ulc
                     ON ulc.lesson_id = l.id AND ulc.user_id = u.id
@@ -463,7 +464,7 @@ export class InsightsRepository {
           completed_lessons = 0
           OR (completed_lessons < total_lessons
               AND last_activity IS NOT NULL
-              AND last_activity::timestamptz < now() - (${staleDays} || ' days')::interval)
+              AND last_activity < now() - (${staleDays} || ' days')::interval)
           OR (best_score IS NOT NULL AND best_score < COALESCE(passing_score, 60))
         )
       ORDER BY completed_lessons ASC, assigned_at ASC

@@ -302,7 +302,7 @@ export class UsersRepository {
                  WHERE ulc.user_id = u.id),
                (SELECT MAX(t.submitted_at) FROM user_assessment_attempts t
                  WHERE t.user_id = u.id)
-             )::text AS last_activity
+             ) AS last_activity
       FROM users u
       LEFT JOIN roles r
         ON r.id = u.role_id AND r.organization_id = u.organization_id

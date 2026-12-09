@@ -15,7 +15,7 @@ import { RemindersRepository } from '@/modules/reminders/reminders.repository';
 import { RemindersService } from '@/modules/reminders/reminders.service';
 
 import { createTestApp } from './app';
-import { dbQuery, fixtures, newPerson, signIn, type Agent, type Person } from './helpers';
+import { INDIA_TODAY_SQL, dbQuery, fixtures, newPerson, signIn, type Agent, type Person } from './helpers';
 import { assign, buildCourse, limitedAdmin, type BuiltCourse } from './support/2';
 import { waitFor } from './support/5';
 
@@ -34,7 +34,7 @@ describe('due-date lock and more-time requests', () => {
       `UPDATE user_course_assignments SET due_date = ${expr} WHERE user_id = $1 AND course_id = $2`,
       [userId, courseId],
     );
-  const yesterday = "to_char(CURRENT_DATE - 1, 'YYYY-MM-DD')";
+  const yesterday = `to_char(${INDIA_TODAY_SQL} - 1, 'YYYY-MM-DD')`;
   const isoIn = (days: number) => {
     const d = new Date();
     d.setUTCDate(d.getUTCDate() + days);

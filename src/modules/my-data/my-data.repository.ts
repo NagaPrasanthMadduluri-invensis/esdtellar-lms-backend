@@ -181,6 +181,38 @@ export class MyDataRepository {
     `);
   }
 
+  /**
+   * Who the subject shared their progress with, and for which dates (0100).
+   * `status` is worked out the way the share API reads it: a share past its
+   * expiry, or closed at its expiry when it was replaced, is `expired`, not
+   * `stopped`. The recipient is the person it was SENT to; null if that
+   * account is gone. Their email is not included.
+   */
+  async progressShares(userId: number) {
+    return this.db.all<Record<string, unknown>>(sql`
+      SELECT ps.range_from::text AS range_from,
+             ps.range_to::text AS range_to,
+             ps.created_at,
+             ps.expires_at,
+             CASE
+               WHEN (ps.status = 'active' AND ps.expires_at <= now())
+                 OR (ps.status = 'stopped' AND ps.stopped_at >= ps.expires_at)
+               THEN 'expired'
+               ELSE ps.status
+             END AS status,
+             CASE
+               WHEN ps.status = 'stopped' AND ps.stopped_at < ps.expires_at
+               THEN ps.stopped_at
+             END AS stopped_at,
+             NULLIF(TRIM(COALESCE(m.first_name, '') || ' ' || COALESCE(m.last_name, '')), '')
+               AS recipient_name
+        FROM progress_shares ps
+   LEFT JOIN users m ON m.id = ps.manager_id
+       WHERE ps.learner_id = ${userId}
+       ORDER BY ps.created_at DESC
+    `);
+  }
+
   async sessionRoster(userId: number) {
     return this.db.all<Record<string, unknown>>(sql`
       SELECT r.session_id, s.title AS session_title, s.date, s.start_time,
@@ -329,6 +361,7 @@ export class MyDataRepository {
         (SELECT COUNT(*) FROM journey_enrollments WHERE user_id = ${userId})::int AS journey_enrollments,
         (SELECT COUNT(*) FROM user_badges WHERE user_id = ${userId})::int AS badges,
         (SELECT COUNT(*) FROM external_certifications WHERE user_id = ${userId})::int AS external_certifications,
+        (SELECT COUNT(*) FROM progress_shares WHERE learner_id = ${userId})::int AS progress_shares,
         (SELECT COUNT(*) FROM session_roster WHERE user_id = ${userId})::int AS session_roster,
         (SELECT COUNT(*) FROM session_attendance WHERE user_id = ${userId})::int AS session_attendance,
         (SELECT COUNT(*) FROM session_feedback WHERE user_id = ${userId})::int AS session_feedback,

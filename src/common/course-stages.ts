@@ -19,6 +19,7 @@
  *
  * Never an encouraging stage beside "Overdue": the status comes first.
  */
+import { indiaDayOf } from '@/tz';
 
 export type CourseStageKey =
   | 'waiting'
@@ -127,7 +128,7 @@ export function courseStage(c: CourseStageInput): CourseStage {
 
   if (c.status !== 'completed' && c.locked) {
     if (c.extension.pending) {
-      const since = c.extension.pendingSince ? `Asked on ${dayLabel(c.extension.pendingSince.slice(0, 10))}, you` : 'You';
+      const since = c.extension.pendingSince ? `Asked on ${dayLabel(indiaDayOf(c.extension.pendingSince) ?? c.extension.pendingSince.slice(0, 10))}, you` : 'You';
       return at('waiting', `${since} can carry on once they reply`);
     }
     return c.extension.requestsLeft > 0
