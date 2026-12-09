@@ -9,6 +9,7 @@ import { createTestApp } from './app';
 import { dbQuery, fixtures, newPerson, signIn, type Agent } from './helpers';
 import { makeCourse, notificationsFor, waitFor, type CourseFx } from './support/4';
 import { makeSession } from './support/3';
+import { TEST_DUE } from './helpers';
 
 describe('learner progress and team learning', () => {
   let app: NestExpressApplication;
@@ -244,7 +245,7 @@ describe('learner progress and team learning', () => {
       const j = await adminA.post('/api/admin/journeys').send({ title: `Path ${Date.now()}`, badge_label: 'Pathfinder', points_bonus: 10 }).expect(201);
       const jid = Number(j.body.journey.id);
       await adminA.put(`/api/admin/journeys/${jid}/courses`).send({ courses: [stepA, stepB].map((c) => ({ course_id: c.id, is_required: true })) }).expect(200);
-      await adminA.post(`/api/admin/journeys/${jid}/assign`).send({ user_ids: [p.id] }).expect((x) => expect(x.status).toBeLessThan(300));
+      await adminA.post(`/api/admin/journeys/${jid}/assign`).send({ user_ids: [p.id], due_date: TEST_DUE() }).expect((x) => expect(x.status).toBeLessThan(300));
       const sess = await makeSession(adminA, fx.A, { date: '2030-03-15' });
       await adminA.post(`/api/admin/sessions/${sess.id}/roster`).send({ user_id: p.id }).expect(200);
 
@@ -290,8 +291,16 @@ describe('learner progress and team learning', () => {
       const answer = (t: string) => me.post(`/api/learner/assessments/${pub}/attempt`).send({ answers: [{ question_id: qq.body.question.id, selected_option_id: qq.body.question.options.find((o: { option_text: string }) => o.option_text === t).id }] }).expect(200);
 
       const untried = await states();
-      expect(untried.card.progressPct).toBe(100);
+      // The final assessment is one more step (owner, 2026-12-08): 1 lesson of
+      // 1 done + assessment untried = 50%, never 100% before the pass.
+      expect(untried.card.progressPct).toBe(50);
+      expect(untried.card.lessonsPct).toBe(100);
       expect(untried.card.status).toBe('in-progress');
+      expect(untried.card.state).toBe('assessment_pending');
+      const home = async () => (await me.get('/api/learner/dashboard').expect(200)).body.enrolled_courses.find((x: { course: { id: number } }) => x.course.id === c.id);
+      expect(await home()).toEqual(expect.objectContaining({ progress_percentage: 50, lessons_percentage: 100 }));
+      const detail = async () => (await me.get(`/api/learner/courses/${c.id}`).expect(200)).body.enrollment;
+      expect(await detail()).toEqual(expect.objectContaining({ status: 'active', progress_percentage: 50, lessons_percentage: 100 }));
       expect(untried.row.status).toBe('in progress');
       expect(untried.prog.summary.completed).toBe(0);
       expect(untried.prog.summary.inProgress).toBe(1);
@@ -301,6 +310,7 @@ describe('learner progress and team learning', () => {
       const failed = await states();
       expect(failed.card.status).toBe('failed');
       expect(failed.row.status).toBe('failed');
+      expect(failed.card.progressPct).toBe(50);
 
       await answer('Right');
       const passed = await states();
@@ -311,6 +321,9 @@ describe('learner progress and team learning', () => {
       expect(passed.card.completedAt.slice(0, 19)).toBe(at.slice(0, 19));
       expect(passed.card.bestScore).toBe(100);
       expect(passed.prog.summary.completed).toBe(1);
+      expect(passed.card.progressPct).toBe(100);
+      expect(await home()).toEqual(expect.objectContaining({ progress_percentage: 100 }));
+      expect(await detail()).toEqual(expect.objectContaining({ status: 'completed', progress_percentage: 100 }));
     });
 
     it('the lesson payload names its course', async () => {

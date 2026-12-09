@@ -1,4 +1,4 @@
-import { cardPoints, cardState, courseStatus, courseSummary, remainingMinutes } from './course-status';
+import { cardPoints, cardState, courseProgressPct, courseStatus, courseSummary, lessonsProgressPct, remainingMinutes } from './course-status';
 
 describe('courseStatus (audit X1/X2)', () => {
   it('is failed, never completed, when lessons are done but the assessment is not passed', () => {
@@ -95,5 +95,34 @@ describe('cardPoints: base + bonus while it can still be won', () => {
       expect(cardPoints(reward, { ...o, today: '2026-12-08' })).toMatchObject({ bonusEligible: false, bonusPoints: 0, bonusBy: null });
     }
     expect(cardPoints({ totalPoints: 100, earlyPoints: 0, earnedPoints: 0 }, { complete: false, locked: false, bonusBy: '2027-01-21', today: '2026-12-08' }).bonusEligible).toBe(false);
+  });
+});
+
+describe('courseProgressPct: the final assessment is one more step (owner, 2026-12-08)', () => {
+  const pct = (o: Partial<Parameters<typeof courseProgressPct>[0]>) =>
+    courseProgressPct({ total: 4, done: 0, partial: 0, hasAssessment: true, hasPassed: null, ...o });
+
+  it('4 of 4 lessons with the assessment untried reads 80%, not 100%', () => {
+    expect(pct({ done: 4 })).toBe(80);
+  });
+  it('a missed attempt still reads 80%', () => {
+    expect(pct({ done: 4, hasPassed: false })).toBe(80);
+  });
+  it('only a pass makes 100%', () => {
+    expect(pct({ done: 4, hasPassed: true })).toBe(100);
+  });
+  it('counts lessons and partial SCORM over lessons + 1', () => {
+    expect(pct({ done: 2 })).toBe(40);
+    expect(pct({ done: 1, partial: 0.5 })).toBe(30);
+  });
+  it('without an assessment it is the lessons figure', () => {
+    expect(pct({ done: 4, hasAssessment: false })).toBe(100);
+    expect(pct({ done: 2, hasAssessment: false })).toBe(50);
+    expect(lessonsProgressPct(4, 4, 0)).toBe(100);
+    expect(lessonsProgressPct(100, 99, 0.99)).toBe(99);
+  });
+  it('an assessment-only course is 0 until passed', () => {
+    expect(pct({ total: 0, done: 0 })).toBe(0);
+    expect(pct({ total: 0, done: 0, hasPassed: true })).toBe(100);
   });
 });

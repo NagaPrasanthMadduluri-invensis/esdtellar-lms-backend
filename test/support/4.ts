@@ -9,6 +9,7 @@ import { authenticator } from 'otplib';
 import request from 'supertest';
 
 import { dbQuery, newPerson, uniq, type Agent, type OrgFixture, type Person } from '../helpers';
+import { TEST_DUE } from '../helpers';
 
 export type CourseFx = { id: number; publicId: string; name: string; lessons: { id: number; publicId: string }[] };
 
@@ -35,7 +36,7 @@ export async function makeCourse(
     lessons.push({ id: l.body.lesson.id, publicId: l.body.lesson.publicId });
   }
   if (opts.assign?.length) {
-    const a = await admin.post(`/api/admin/courses/${id}/assignments/bulk`).send({ user_ids: opts.assign });
+    const a = await admin.post(`/api/admin/courses/${id}/assignments/bulk`).send({ user_ids: opts.assign, due_date: TEST_DUE() });
     if (a.status >= 300) throw new Error(`assign: ${a.status} ${JSON.stringify(a.body)}`);
   }
   const [row] = await dbQuery<{ public_id: string }>('SELECT public_id FROM courses WHERE id = $1', [id]);

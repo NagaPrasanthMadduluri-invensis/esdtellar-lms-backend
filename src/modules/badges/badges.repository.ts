@@ -5,7 +5,7 @@ import { LEARNING_DAY_TIME_ZONE } from '@/common/achievements';
 
 import { DatabaseService } from '@/database/database.service';
 import { orgScope, type OrgScope } from '@/database/org-scope';
-import { DUE_DAYS } from '@/modules/learner/learner.constants';
+import { finishedEarlySql } from '@/modules/leaderboard/point-events.sql';
 
 /**
  * Every number a catalogue badge's `threshold` (`common/badges.ts`) is
@@ -48,7 +48,7 @@ export class BadgesRepository {
   async getStats(scope: OrgScope, userId: number): Promise<BadgeStatsRow> {
     const rows = await this.db.all<BadgeStatsRow>(sql`
       WITH course_stats AS (
-        SELECT a.course_id, a.user_id, a.assigned_at,
+        SELECT a.course_id, a.user_id, a.assigned_at, a.due_date,
           (SELECT COUNT(*) FROM lessons l
              JOIN course_modules cm ON cm.id = l.module_id
             WHERE cm.course_id = a.course_id
@@ -78,13 +78,13 @@ export class BadgesRepository {
         (SELECT COUNT(*) FROM course_stats
            WHERE total_lessons > 0
              AND completed_lessons >= total_lessons) AS completed_courses,
-        -- Same window LearnerService's rewardMapper/achievements() used:
-        -- last activity on or before assigned_at + DUE_DAYS.
+        -- Same test as LearnerService (finishedEarly): the stored due date,
+        -- or the old assigned_at + DUE_DAYS window before the cutover.
         (SELECT COUNT(*) FROM course_stats
            WHERE total_lessons > 0
              AND completed_lessons >= total_lessons
              AND last_activity IS NOT NULL
-             AND last_activity::date <= (assigned_at::date + ${DUE_DAYS}::int)
+             AND ${finishedEarlySql(sql`last_activity`, sql`assigned_at`, sql`due_date`)}
         ) AS completed_before_due,
         -- Attempts are activity too: the org predicate on the attempt IS the
         -- whole scope, and the courses join it used to need has gone with it.

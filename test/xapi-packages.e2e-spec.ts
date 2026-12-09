@@ -14,6 +14,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 
 import { createTestApp } from './app';
 import { anon, dbQuery, fixtures, newPerson, signIn, uniq, type Agent } from './helpers';
+import { TEST_DUE } from './helpers';
 
 const V = { 'X-Experience-API-Version': '1.0.3' };
 const ENDPOINT = 'http://127.0.0.1/api/xapi/';
@@ -95,8 +96,8 @@ describe('xAPI packages (Tin Can and cmi5)', () => {
     const scorm = await makePackage('scorm');
     // Not assigned yet: 403 like every SCORM learner route.
     await learnerA.post(`/api/learner/xapi/launch/${pkg.publicId}`).send({ endpoint: ENDPOINT }).expect(403);
-    await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [fx.A.learner.id] }).expect(200);
-    await adminA.post(`/api/admin/scorm/${scorm.id}/assign`).send({ user_ids: [fx.A.learner.id] }).expect(200);
+    await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [fx.A.learner.id], due_date: TEST_DUE() }).expect(200);
+    await adminA.post(`/api/admin/scorm/${scorm.id}/assign`).send({ user_ids: [fx.A.learner.id], due_date: TEST_DUE() }).expect(200);
 
     const { body, q } = await launch(learnerA, pkg.publicId);
     expect(body.standard).toBe('tincan');
@@ -114,7 +115,7 @@ describe('xAPI packages (Tin Can and cmi5)', () => {
 
   it('statements with the launch credential are scored like SCORM, for the launch learner whatever the actor says', async () => {
     const pkg = await makePackage('tincan');
-    await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [fx.A.learner.id] }).expect(200);
+    await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [fx.A.learner.id], due_date: TEST_DUE() }).expect(200);
     const { q } = await launch(learnerA, pkg.id);
     const auth = q.get('auth')!;
     const activity = q.get('activity_id')!;
@@ -147,7 +148,7 @@ describe('xAPI packages (Tin Can and cmi5)', () => {
   it('a launch credential never writes for another learner or org, and a wrong or expired one is refused', async () => {
     const pkg = await makePackage('tincan');
     const other = await newPerson(adminA, fx.A);
-    await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [fx.A.learner.id, other.id] }).expect(200);
+    await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [fx.A.learner.id, other.id], due_date: TEST_DUE() }).expect(200);
     const { q } = await launch(learnerA, pkg.id);
     const auth = q.get('auth')!;
     const activity = q.get('activity_id')!;
@@ -170,7 +171,7 @@ describe('xAPI packages (Tin Can and cmi5)', () => {
 
   it('cmi5: launch with a one-time fetch URL, LaunchData and a launched statement', async () => {
     const pkg = await makePackage('cmi5');
-    await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [fx.A.learner.id] }).expect(200);
+    await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [fx.A.learner.id], due_date: TEST_DUE() }).expect(200);
     const { body, q } = await launch(learnerA, pkg.id);
     expect(body.standard).toBe('cmi5');
     expect(q.get('auth')).toBeNull();
@@ -196,7 +197,7 @@ describe('xAPI packages (Tin Can and cmi5)', () => {
 
   it('State API: put, read, merge and delete for the launch learner; connection credentials and bad requests refused', async () => {
     const pkg = await makePackage('tincan');
-    await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [fx.A.learner.id] }).expect(200);
+    await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [fx.A.learner.id], due_date: TEST_DUE() }).expect(200);
     const { q } = await launch(learnerA, pkg.id);
     const auth = q.get('auth')!;
     const key = { activityId: q.get('activity_id'), stateId: 'resume', registration: q.get('registration') };

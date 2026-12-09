@@ -1,3 +1,5 @@
+import { localDay } from '@/tz';
+import { addDays, SELF_ENROL_DUE_DAYS } from '@/modules/learner/learner.constants';
 import {
   Injectable,
   NotFoundException,
@@ -561,8 +563,9 @@ export class CoursesService {
    * `source_journey_id` NULL, so the course is open rather than gated behind
    * a journey the learner is not on (§10.11).
    *
-   * No due date: nobody set them a deadline, and inventing one would turn a
-   * course somebody chose into a course they are late for.
+   * Due date (owner, 2026-12-08): a Self-enrolment stores one too, the
+   * enrolment day + SELF_ENROL_DUE_DAYS in India time, so every course on a
+   * learner's list has a real, stored deadline.
    */
   async selfEnrol(scope: OrgScope, courseId: number, user: AuthenticatedUser) {
     const userId = user.userId;
@@ -586,7 +589,7 @@ export class CoursesService {
       userId,
       courseId,
       assignedBy: userId,
-      dueDate: null,
+      dueDate: addDays(localDay(), SELF_ENROL_DUE_DAYS),
     });
 
     // Both channels are best-effort (§8.4) and must not fail the enrolment.

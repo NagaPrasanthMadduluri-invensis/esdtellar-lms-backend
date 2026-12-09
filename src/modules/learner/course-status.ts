@@ -128,14 +128,14 @@ export function cardState({
 
 /**
  * Points for a card: the base the course pays, and the early bonus while it
- * can still be won (finished by `bonusBy`, the assigned date + 44 days, the
+ * can still be won (finished by `bonusBy`, the stored L&D due date, the
  * rule the leaderboard pays on). No bonus text on a locked card.
  */
 export function cardPoints(
   reward: { totalPoints: number; earlyPoints: number; earnedPoints: number },
-  { complete, locked, bonusBy, today }: { complete: boolean; locked: boolean; bonusBy: string; today: string },
+  { complete, locked, bonusBy, today }: { complete: boolean; locked: boolean; bonusBy: string | null; today: string },
 ): { basePoints: number; bonusPoints: number; bonusEligible: boolean; bonusBy: string | null; earnedPoints: number } {
-  const bonusEligible = !complete && !locked && reward.earlyPoints > 0 && bonusBy >= today;
+  const bonusEligible = !complete && !locked && reward.earlyPoints > 0 && !!bonusBy && bonusBy >= today;
   return {
     basePoints: Math.max(0, reward.totalPoints - reward.earlyPoints),
     bonusPoints: bonusEligible ? reward.earlyPoints : 0,
@@ -143,4 +143,47 @@ export function cardPoints(
     bonusBy: bonusEligible ? bonusBy : null,
     earnedPoints: reward.earnedPoints,
   };
+}
+
+/**
+ * Lessons progress %, counting partial SCORM progress (§0048): `done` whole
+ * lessons plus `partial` (the sum of 0..1 progress of started SCORM lessons)
+ * over `total`. Capped at 99 until every lesson is complete. This is the
+ * figure the status rules read ("every lesson done" is 100): courseStatus and
+ * cardState take it as `pct`.
+ */
+export function lessonsProgressPct(total: number, done: number, partial: number): number {
+  if (total <= 0) return 0;
+  if (done >= total) return 100;
+  const pct = Math.round(((done + Math.max(0, partial)) / total) * 100);
+  return Math.max(0, Math.min(pct, 99));
+}
+
+/**
+ * Course progress % the learner sees (owner, 2026-12-08): the final
+ * assessment counts as one more step beside the lessons, so 4 of 4 lessons
+ * done with the assessment not yet passed reads 80%, and only a passed
+ * assessment makes 100%. A course without an assessment reads its lessons %.
+ * Capped at 99 until the course is complete.
+ */
+export function courseProgressPct({
+  total,
+  done,
+  partial,
+  hasAssessment,
+  hasPassed,
+}: {
+  total: number;
+  done: number;
+  partial: number;
+  hasAssessment: boolean;
+  hasPassed: boolean | null;
+}): number {
+  if (!hasAssessment) return lessonsProgressPct(total, done, partial);
+  const lessonsDone = total <= 0 || done >= total;
+  if (lessonsDone && hasPassed === true) return 100;
+  const steps = Math.max(0, total) + 1;
+  const got = Math.min(done, Math.max(0, total)) + (done >= total ? 0 : Math.max(0, partial));
+  const pct = Math.round((got / steps) * 100);
+  return Math.max(0, Math.min(pct, 99));
 }

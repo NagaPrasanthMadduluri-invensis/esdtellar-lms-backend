@@ -124,14 +124,26 @@ describe('learner home', () => {
       await dbQuery('UPDATE user_course_assignments SET assigned_by = user_id WHERE user_id = $1 AND course_id = $2', [person.id, c.id]);
       expect((await rowOf()).source).toBe('self');
 
-      // No Admin-set date, assigned 50 days ago: overdue by the shown date, never locked, no bonus.
+      // No stored date, assigned 50 days ago (owner 2026-12-08: every due date is
+      // L&D's): no date is invented, so it is not overdue, not locked, and earns no bonus.
       await dbQuery(
         `UPDATE user_course_assignments SET due_date = NULL, assigned_at = NOW() - INTERVAL '50 days' WHERE user_id = $1 AND course_id = $2`,
         [person.id, c.id],
       );
       row = await rowOf();
-      expect(row).toMatchObject({ state: 'overdue', locked: false });
+      expect(row.dueDate).toBeNull();
+      expect(row.earlyBy).toBeNull();
+      expect(row.state).not.toBe('overdue');
+      expect(row.locked).toBe(false);
       expect(row.points.bonusEligible).toBe(false);
+
+      // A stored date that has not passed is the bonus day too.
+      await dbQuery(
+        `UPDATE user_course_assignments SET due_date = to_char(CURRENT_DATE + 10, 'YYYY-MM-DD') WHERE user_id = $1 AND course_id = $2`,
+        [person.id, c.id],
+      );
+      row = await rowOf();
+      expect(row.earlyBy).toBe(row.dueDate);
 
       // An Admin-set date that has passed: locked wins over overdue, and no bonus text.
       await dbQuery(

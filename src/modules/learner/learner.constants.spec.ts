@@ -25,3 +25,21 @@ describe('relativeTime (Home recent activity)', () => {
     expect(relativeTime('not a date')).toBe('');
   });
 });
+
+describe('finishedEarly / earlyBonusBy (owner 2026-12-08: the stored L&D date)', () => {
+  const { finishedEarly, earlyBonusBy } = require('./learner.constants');
+  it('before the cutover keeps the old assigned + 44 days window, so earned points never move', () => {
+    expect(finishedEarly('2026-12-01', '2026-11-01 10:00:00+00', null)).toBe(true);
+    expect(finishedEarly('2026-12-01', '2026-09-01 10:00:00+00', '2026-12-30')).toBe(false);
+  });
+  it('from the cutover: on or before the stored due date; none stored, no bonus', () => {
+    expect(finishedEarly('2026-12-10', '2026-12-01 10:00:00+00', '2026-12-10')).toBe(true);
+    expect(finishedEarly('2026-12-11', '2026-12-01 10:00:00+00', '2026-12-10')).toBe(false);
+    expect(finishedEarly('2026-12-10', '2026-12-01 10:00:00+00', null)).toBe(false);
+  });
+  it('the bonus day is the stored date or nothing', () => {
+    expect(earlyBonusBy('2027-01-21')).toBe('2027-01-21');
+    expect(earlyBonusBy(null)).toBeNull();
+    expect(earlyBonusBy('')).toBeNull();
+  });
+});

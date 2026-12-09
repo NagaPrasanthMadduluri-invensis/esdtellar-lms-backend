@@ -8,6 +8,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { createTestApp } from './app';
 import { dbQuery, fixtures, newPerson, signIn, uniq, type Agent, type Person } from './helpers';
 import { assignCourse, completeCourse, makeCourse, makeSession, notificationsOf, settle, type CourseFx } from './support/3';
+import { TEST_DUE } from './helpers';
 
 describe('learning paths', () => {
   let app: NestExpressApplication;
@@ -97,12 +98,12 @@ describe('learning paths', () => {
     it('assigns by people, notifies only the newly added, and locks later steps on every way in', async () => {
       const path = await makePath(2);
       const p = await person();
-      await learnerA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [p.id] }).expect(403);
-      await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({}).expect(422);
+      await learnerA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [p.id], due_date: TEST_DUE() }).expect(403);
+      await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ due_date: TEST_DUE() }).expect(422);
 
-      const r = await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [p.id] }).expect((x) => expect(x.status).toBeLessThan(300));
+      const r = await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [p.id], due_date: TEST_DUE() }).expect((x) => expect(x.status).toBeLessThan(300));
       expect(r.body).toEqual({ assigned: 1, skipped: 0 });
-      const again = await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [p.id] });
+      const again = await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [p.id], due_date: TEST_DUE() });
       expect(again.body).toEqual({ assigned: 0, skipped: 1 });
       await settle();
       expect(await notificationsOf(p.id, 'journey_assigned')).toHaveLength(1);
@@ -144,7 +145,7 @@ describe('learning paths', () => {
       const path = await makePath(2);
       const p = await person();
       await assignCourse(adminA, path.courses[1].id, [p.id]);
-      await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [p.id] }).expect((x) => expect(x.status).toBeLessThan(300));
+      await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [p.id], due_date: TEST_DUE() }).expect((x) => expect(x.status).toBeLessThan(300));
 
       const [row] = await dbQuery('SELECT source_journey_id FROM user_course_assignments WHERE user_id = $1 AND course_id = $2', [p.id, path.courses[1].id]);
       expect(row.source_journey_id).toBeNull();
@@ -168,12 +169,12 @@ describe('learning paths', () => {
       const path = await makePath(2);
       const dept = uniq('PathDept');
       const a = await person({ department: dept });
-      const r = await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ department: dept }).expect((x) => expect(x.status).toBeLessThan(300));
+      const r = await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ department: dept, due_date: TEST_DUE() }).expect((x) => expect(x.status).toBeLessThan(300));
       expect(r.body.assigned).toBe(1);
       expect(await dbQuery('SELECT user_id FROM journey_enrollments WHERE journey_id = $1', [path.id])).toEqual([{ user_id: a.id }]);
-      const cross = await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [fx.B.learner.id] });
+      const cross = await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [fx.B.learner.id], due_date: TEST_DUE() });
       expect(cross.body).toEqual({ assigned: 0, skipped: 0 });
-      await adminB.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [fx.B.learner.id] }).expect(404);
+      await adminB.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [fx.B.learner.id], due_date: TEST_DUE() }).expect(404);
     });
   });
 
@@ -181,7 +182,7 @@ describe('learning paths', () => {
     it('finishing every required step stamps the path complete and awards the path badge; optional steps do not block', async () => {
       const path = await makePath(3, [2]);
       const p = await person();
-      await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [p.id] }).expect((x) => expect(x.status).toBeLessThan(300));
+      await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [p.id], due_date: TEST_DUE() }).expect((x) => expect(x.status).toBeLessThan(300));
       const me = await signIn(app, p);
 
       const list = await me.get('/api/learner/journeys').expect(200);
@@ -211,7 +212,7 @@ describe('learning paths', () => {
     it('a path reward that failed once is paid on the next lesson, even though the path is already complete', async () => {
       const path = await makePath(2);
       const p = await person();
-      await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [p.id] }).expect((x) => expect(x.status).toBeLessThan(300));
+      await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [p.id], due_date: TEST_DUE() }).expect((x) => expect(x.status).toBeLessThan(300));
       const me = await signIn(app, p);
       await completeCourse(me, path.courses[0]);
       await completeCourse(me, path.courses[1]);

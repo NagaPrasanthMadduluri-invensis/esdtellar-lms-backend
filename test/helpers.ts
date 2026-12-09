@@ -124,3 +124,12 @@ export async function lastOutbox(toEmail: string, type?: string) {
   );
   return rows[0];
 }
+
+/**
+ * A due date for test assignments (owner 2026-12-08: assigning requires one).
+ * Today + 44 days in India time: the date the old screens computed, so
+ * expectations written against that date still hold.
+ */
+export function TEST_DUE(days = 44): string {
+  return new Date(Date.now() + 330 * 60_000 + days * 86_400_000).toISOString().slice(0, 10);
+}

@@ -6,6 +6,7 @@ import type { INestApplication } from '@nestjs/common';
 import { authenticator } from 'otplib';
 
 import { dbQuery, newPerson, signIn, uniq, type Agent, type OrgFixture, type Person } from '../helpers';
+import { TEST_DUE } from '../helpers';
 
 /** A real 1x1 PNG (valid signature + IHDR/IDAT/IEND). */
 export const PNG_1X1 = Buffer.from(
@@ -63,7 +64,7 @@ export async function buildCourse(admin: Agent, opts: { lessons?: number; name?:
 
 /** Assign a course to users through the bulk route. */
 export async function assign(admin: Agent, courseId: number, userIds: number[]): Promise<void> {
-  const r = await admin.post(`/api/admin/courses/${courseId}/assignments/bulk`).send({ user_ids: userIds });
+  const r = await admin.post(`/api/admin/courses/${courseId}/assignments/bulk`).send({ user_ids: userIds, due_date: TEST_DUE() });
   if (r.status >= 300) throw new Error(`assign: ${r.status} ${JSON.stringify(r.body)}`);
 }
 

@@ -5,6 +5,7 @@ import type { INestApplication } from '@nestjs/common';
 import { authenticator } from 'otplib';
 
 import { dbQuery, newPerson, signIn, uniq, type Agent, type OrgFixture, type Person } from '../helpers';
+import { TEST_DUE } from '../helpers';
 
 /** Poll until `fn` returns a truthy value (for best-effort writes made after the response). */
 export async function waitFor<T>(fn: () => Promise<T>, timeoutMs = 4000): Promise<T> {
@@ -33,7 +34,7 @@ export async function makeCourse(admin: Agent, userIds: number[], name = uniq('C
   });
   if (l.status >= 300) throw new Error(`lesson: ${l.status} ${JSON.stringify(l.body)}`);
   if (userIds.length) {
-    const a = await admin.post(`/api/admin/courses/${courseId}/assignments/bulk`).send({ user_ids: userIds });
+    const a = await admin.post(`/api/admin/courses/${courseId}/assignments/bulk`).send({ user_ids: userIds, due_date: TEST_DUE() });
     if (a.status >= 300) throw new Error(`assign: ${a.status} ${JSON.stringify(a.body)}`);
   }
   return { id: courseId, name, moduleId, lessonId: l.body.lesson.id as number };

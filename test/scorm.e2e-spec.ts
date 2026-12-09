@@ -11,6 +11,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 
 import { createTestApp } from './app';
 import { dbQuery, fixtures, newPerson, signIn, uniq, type Agent, type Person } from './helpers';
+import { TEST_DUE } from './helpers';
 
 describe('scorm', () => {
   let app: NestExpressApplication;
@@ -77,11 +78,11 @@ describe('scorm', () => {
     const p = await person();
     const outsider = await person();
 
-    await learnerA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [p.id] }).expect(403);
-    await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [p.id, fx.B.learner.id] }).expect(404);
-    await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({}).expect(422);
-    await adminB.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [fx.B.learner.id] }).expect(404);
-    const a = await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [p.id] }).expect(200);
+    await learnerA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [p.id], due_date: TEST_DUE() }).expect(403);
+    await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [p.id, fx.B.learner.id], due_date: TEST_DUE() }).expect(404);
+    await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ due_date: TEST_DUE() }).expect(422);
+    await adminB.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [fx.B.learner.id], due_date: TEST_DUE() }).expect(404);
+    const a = await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [p.id], due_date: TEST_DUE() }).expect(200);
     expect(a.body).toEqual({ assigned: 1, total: 1 });
     expect((await adminA.get(`/api/admin/scorm/${pkg.id}`)).body.assignments).toHaveLength(1);
 
@@ -135,8 +136,8 @@ describe('scorm', () => {
     await learnerA.get(`/api/admin/scorm/${pkg.id}/datamodel/${p.id}`).expect(403);
 
     // Unassigning ends access.
-    await learnerA.delete(`/api/admin/scorm/${pkg.id}/assign`).send({ user_id: p.id }).expect(403);
-    await adminA.delete(`/api/admin/scorm/${pkg.id}/assign`).send({ user_id: p.id }).expect(200);
+    await learnerA.delete(`/api/admin/scorm/${pkg.id}/assign`).send({ user_id: p.id, due_date: TEST_DUE() }).expect(403);
+    await adminA.delete(`/api/admin/scorm/${pkg.id}/assign`).send({ user_id: p.id, due_date: TEST_DUE() }).expect(200);
     expect(await dbQuery('SELECT 1 FROM user_scorm_assignments WHERE user_id = $1 AND package_id = $2', [p.id, pkg.id])).toHaveLength(0);
     await me.get(`/api/learner/scorm/${pkg.publicId}`).expect(404);
   });
@@ -144,7 +145,7 @@ describe('scorm', () => {
   it('deletes a package and its tracking; another org and a learner are refused', async () => {
     const pkg = await makePackage();
     const p = await person();
-    await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [p.id] }).expect(200);
+    await adminA.post(`/api/admin/scorm/${pkg.id}/assign`).send({ user_ids: [p.id], due_date: TEST_DUE() }).expect(200);
     await adminB.delete(`/api/admin/scorm/${pkg.id}`).expect(404);
     await learnerA.delete(`/api/admin/scorm/${pkg.id}`).expect(403);
     await adminA.delete(`/api/admin/scorm/${pkg.id}`).expect(200);

@@ -9,6 +9,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { createTestApp } from './app';
 import { dbQuery, fixtures, newPerson, signIn, uniq, type Agent, type Person } from './helpers';
 import { assign, buildCourse, eventually, limitedAdmin, notificationsOf, ok } from './support/2';
+import { TEST_DUE } from './helpers';
 
 describe('courses and content', () => {
   let app: NestExpressApplication;
@@ -258,7 +259,7 @@ describe('courses and content', () => {
     it('assigns one learner (201), re-assigning updates the due date (200)', async () => {
       const c = await buildCourse(adminA);
       const p = await newPerson(adminA, fx.A);
-      const a = await adminA.post(`/api/admin/courses/${c.id}/assignments`).send({ user_id: p.id });
+      const a = await adminA.post(`/api/admin/courses/${c.id}/assignments`).send({ user_id: p.id, due_date: TEST_DUE() });
       expect(a.status).toBe(201);
       expect(a.body.message).toMatch(/assigned/i);
       const again = await adminA.post(`/api/admin/courses/${c.id}/assignments`).send({ user_id: p.id, due_date: '2030-01-31' });
@@ -268,16 +269,16 @@ describe('courses and content', () => {
       expect(row.d).toMatch(/^2030-01-31/);
       expect(row.assigned_by).toBe(fx.A.admin.id);
 
-      await adminA.post(`/api/admin/courses/${c.id}/assignments`).send({ user_id: fx.B.learner.id }).expect(404);
-      await adminB.post(`/api/admin/courses/${c.id}/assignments`).send({ user_id: fx.B.learner.id }).expect(404);
-      await viewer.post(`/api/admin/courses/${c.id}/assignments`).send({ user_id: p.id }).expect(403);
+      await adminA.post(`/api/admin/courses/${c.id}/assignments`).send({ user_id: fx.B.learner.id, due_date: TEST_DUE() }).expect(404);
+      await adminB.post(`/api/admin/courses/${c.id}/assignments`).send({ user_id: fx.B.learner.id, due_date: TEST_DUE() }).expect(404);
+      await viewer.post(`/api/admin/courses/${c.id}/assignments`).send({ user_id: p.id, due_date: TEST_DUE() }).expect(403);
     });
 
     it('bulk assigns, counts only the new ones, and tells each learner', async () => {
       const c = await buildCourse(adminA);
       const p1 = await newPerson(adminA, fx.A);
       const p2 = await newPerson(adminA, fx.A);
-      await adminA.post(`/api/admin/courses/${c.id}/assignments`).send({ user_id: p1.id }).expect(201);
+      await adminA.post(`/api/admin/courses/${c.id}/assignments`).send({ user_id: p1.id, due_date: TEST_DUE() }).expect(201);
       const r = await adminA.post(`/api/admin/courses/${c.id}/assignments/bulk`).send({ user_ids: [p1.id, p2.id], due_date: '2030-06-01' });
       expect(r.status).toBe(201);
       expect(r.body.requested).toBe(2);
@@ -290,9 +291,14 @@ describe('courses and content', () => {
       const act = await dbQuery("SELECT 1 FROM activity_log WHERE organization_id = $1 AND type = 'learning_assigned' AND subject_id = $2", [fx.A.id, c.id]);
       expect(act.length).toBeGreaterThan(0);
 
-      await adminA.post(`/api/admin/courses/${c.id}/assignments/bulk`).send({ user_ids: [p1.id, fx.B.learner.id] }).expect(404);
-      await adminA.post(`/api/admin/courses/${c.id}/assignments/bulk`).send({ user_ids: [] }).expect(400);
-      await viewer.post(`/api/admin/courses/${c.id}/assignments/bulk`).send({ user_ids: [p1.id] }).expect(403);
+      await adminA.post(`/api/admin/courses/${c.id}/assignments/bulk`).send({ user_ids: [p1.id, fx.B.learner.id], due_date: TEST_DUE() }).expect(404);
+      await adminA.post(`/api/admin/courses/${c.id}/assignments/bulk`).send({ user_ids: [], due_date: TEST_DUE() }).expect(400);
+      // Every due date is L&D's (owner 2026-12-08): assigning without one is refused.
+      const noDate = await adminA.post(`/api/admin/courses/${c.id}/assignments/bulk`).send({ user_ids: [p1.id] }).expect(400);
+      expect(JSON.stringify(noDate.body)).toMatch(/due date/i);
+      await adminA.post(`/api/admin/courses/${c.id}/assignments`).send({ user_id: p1.id }).expect(400);
+      await adminA.post(`/api/admin/courses/${c.id}/assignments`).send({ user_id: p1.id, due_date: '12/01/2027' }).expect(400);
+      await viewer.post(`/api/admin/courses/${c.id}/assignments/bulk`).send({ user_ids: [p1.id], due_date: TEST_DUE() }).expect(403);
 
       const list = await adminA.get(`/api/admin/courses/${c.id}/assignments`).expect(200);
       expect(list.body.assignments.map((x: { user_id: number }) => x.user_id).sort()).toEqual([p1.id, p2.id].sort());
@@ -321,7 +327,7 @@ describe('courses and content', () => {
       const p1 = await newPerson(adminA, fx.A);
       const p2 = await newPerson(adminA, fx.A);
       await assign(adminA, c.id, [p1.id]);
-      const r = await adminA.post(`/api/admin/courses/${c.id}/assignments/bulk`).send({ user_ids: [p1.id, p2.id] });
+      const r = await adminA.post(`/api/admin/courses/${c.id}/assignments/bulk`).send({ user_ids: [p1.id, p2.id], due_date: TEST_DUE() });
       expect(r.body).toEqual({ assigned: 1, requested: 2 });
     });
 
@@ -330,7 +336,7 @@ describe('courses and content', () => {
       const c = await buildCourse(adminA);
       const p = await newPerson(adminA, fx.A);
       await adminA.post('/api/admin/courses/bulk').send({ action: 'archive', course_ids: [c.id] }).expect(200);
-      const r = await adminA.post(`/api/admin/courses/${c.id}/assignments`).send({ user_id: p.id });
+      const r = await adminA.post(`/api/admin/courses/${c.id}/assignments`).send({ user_id: p.id, due_date: TEST_DUE() });
       expect(r.status).toBeGreaterThanOrEqual(400);
     });
   });

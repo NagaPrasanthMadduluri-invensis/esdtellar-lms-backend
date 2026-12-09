@@ -19,6 +19,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 
 import { createTestApp } from './app';
 import { anon, dbQuery, fixtures, signIn, uniq, type Agent } from './helpers';
+import { TEST_DUE } from './helpers';
 
 describe('tenancy', () => {
   let app: NestExpressApplication;
@@ -172,7 +173,7 @@ describe('tenancy', () => {
 
   describe('4. ids in request bodies cannot cross tenants', () => {
     it('assigning org A learner to an org B course is 404 and writes nothing', async () => {
-      await adminB.post(`/api/admin/courses/${courseB}/assignments`).send({ user_id: fx.A.learner.id }).expect(404);
+      await adminB.post(`/api/admin/courses/${courseB}/assignments`).send({ user_id: fx.A.learner.id, due_date: TEST_DUE() }).expect(404);
       expect(await dbQuery('SELECT 1 FROM user_course_assignments WHERE user_id = $1 AND course_id = $2', [fx.A.learner.id, courseB])).toHaveLength(0);
     });
 

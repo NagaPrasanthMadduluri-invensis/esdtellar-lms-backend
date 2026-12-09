@@ -5,6 +5,7 @@
  */
 import type { Agent, OrgFixture } from '../helpers';
 import { dbQuery, uniq } from '../helpers';
+import { TEST_DUE } from '../helpers';
 
 export type CourseFx = { id: number; publicId: string; name: string; moduleId: number; lessonIds: number[] };
 
@@ -41,7 +42,7 @@ export async function makeCourse(admin: Agent, opts: { lessons?: number; selfEnr
 
 /** Assign a course directly to people. */
 export async function assignCourse(admin: Agent, courseId: number, userIds: number[]) {
-  const r = await admin.post(`/api/admin/courses/${courseId}/assignments/bulk`).send({ user_ids: userIds });
+  const r = await admin.post(`/api/admin/courses/${courseId}/assignments/bulk`).send({ user_ids: userIds, due_date: TEST_DUE() });
   if (r.status >= 300) throw new Error(`assign: ${r.status} ${JSON.stringify(r.body)}`);
 }
 

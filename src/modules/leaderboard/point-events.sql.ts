@@ -1,7 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 
 import { orgScope, type OrgScope } from '@/database/org-scope';
-import { DUE_DAYS } from '@/modules/learner/learner.constants';
+import { DUE_DAYS, EARLY_BONUS_STORED_FROM } from '@/modules/learner/learner.constants';
 import {
   COMMUNITY_ANSWER_DAILY_CAP,
   COMMUNITY_POST_DAILY_CAP,
@@ -60,7 +60,9 @@ const ATTENDED = sql`('present', 'late', 'partial')`;
  *    done AND, when the course has a Live assessment, a pass (owner,
  *    2026-12-03), the definition the course cards use. "Early" is the Quick
  *    Learner badge's own test: last lesson on or before assigned_at +
- *    DUE_DAYS. A session's companion course pays attendance instead, and an
+ *    DUE_DAYS for completions before EARLY_BONUS_STORED_FROM, and on or
+ *    before the STORED (L&D) due date from then on (owner 2026-12-08; no
+ *    stored date, no bonus). A session's companion course pays attendance instead, and an
  *    external certification pays nothing.
  *  assessment tiers — ONE row per assessment, from the best PASSING score,
  *    dated when that score was first reached and priced at that moment.
@@ -97,7 +99,7 @@ export function pointEventsSql(scope: OrgScope, userId?: number): SQL {
 
   return sql`(
       WITH lessons_done AS (
-        SELECT a.user_id, a.course_id, c.name AS course_name, a.assigned_at,
+        SELECT a.user_id, a.course_id, c.name AS course_name, a.assigned_at, a.due_date,
                MAX(ulc.completed_at) AS lessons_done_at,
                -- Owner decision 2026-12-03: a course with a Live assessment
                -- pays its completion points only once that assessment is
@@ -123,13 +125,13 @@ export function pointEventsSql(scope: OrgScope, userId?: number): SQL {
         LEFT JOIN user_lesson_completions ulc
           ON ulc.lesson_id = l.id AND ulc.user_id = a.user_id
         WHERE ${orgScope('a', scope)} ${forUser('a')}
-        GROUP BY a.user_id, a.course_id, c.name, a.assigned_at, c.xapi_completion_id
+        GROUP BY a.user_id, a.course_id, c.name, a.assigned_at, a.due_date, c.xapi_completion_id
         HAVING COUNT(ulc.lesson_id) = COUNT(*)
       ),
       course_done AS (
         -- Completed when the last of the two happened: the final lesson, or
         -- the first pass. "Finished early" is tested against that moment.
-        SELECT user_id, course_id, course_name, assigned_at, from_xapi,
+        SELECT user_id, course_id, course_name, assigned_at, due_date, from_xapi,
                GREATEST(lessons_done_at, passed_at) AS done_at
         FROM lessons_done
         WHERE NOT has_live OR passed_at IS NOT NULL OR from_xapi
@@ -150,7 +152,7 @@ export function pointEventsSql(scope: OrgScope, userId?: number): SQL {
         SELECT user_id, 'finished_early', NULL::int, done_at, course_name,
                course_id, NULL::int
         FROM course_done
-        WHERE done_at::date <= (assigned_at::date + ${DUE_DAYS}::int)
+        WHERE ${finishedEarlySql(sql`done_at`, sql`assigned_at`, sql`due_date`)}
           AND NOT from_xapi
 
         UNION ALL
@@ -280,4 +282,18 @@ export function pointEventsSql(scope: OrgScope, userId?: number): SQL {
         ON ev.earned_at >= v.effective_from
        AND (v.effective_to IS NULL OR ev.earned_at < v.effective_to)
     )`;
+}
+
+/**
+ * "Finished early", as SQL (owner 2026-12-08), the same test as
+ * `finishedEarly()` in learner.constants: completions before
+ * EARLY_BONUS_STORED_FROM keep the old assigned + DUE_DAYS window, so points
+ * already earned never move; from then on, on or before the stored due date.
+ * Days are India days (the DB session runs in Asia/Kolkata).
+ */
+export function finishedEarlySql(done: SQL, assigned: SQL, due: SQL): SQL {
+  return sql`(CASE WHEN ${done}::date < ${EARLY_BONUS_STORED_FROM}::date
+                   THEN ${done}::date <= (${assigned}::date + ${DUE_DAYS}::int)
+                   ELSE COALESCE(NULLIF(${due}, '') IS NOT NULL AND ${done}::date <= NULLIF(${due}, '')::date, false)
+              END)`;
 }

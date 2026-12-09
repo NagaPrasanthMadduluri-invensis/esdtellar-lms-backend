@@ -97,9 +97,10 @@ describe('LearnerService due date (learner audit 2026-12-02)', () => {
       .toBe('2026-11-22');
   });
 
-  it('falls back to the session date, then to the default window', () => {
+  it('falls back to the session date, and never invents one (owner 2026-12-08)', () => {
     expect(svc.dueDateFor({ assigned_at: '2026-11-01 10:00:00+00', due_date: null, session_date: '2026-12-10' })).toBe('2026-12-10');
-    expect(svc.dueDateFor({ assigned_at: '2026-11-01 10:00:00+00', due_date: null })).toMatch(/^2026-12-1[45]$/);
+    expect(svc.dueDateFor({ assigned_at: '2026-11-01 10:00:00+00', due_date: null })).toBeNull();
+    expect(svc.dueDateFor({ assigned_at: '2026-11-01 10:00:00+00', due_date: '' })).toBeNull();
   });
 });
 

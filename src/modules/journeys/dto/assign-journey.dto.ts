@@ -1,5 +1,6 @@
 import { Transform, Type } from 'class-transformer';
-import { IsArray, IsInt, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsArray, IsInt, IsOptional, IsString, Matches, MinLength } from 'class-validator';
+import { DUE_DATE_RE } from '@/modules/courses/dto/course.dto';
 
 const nullable = ({ value }: { value: unknown }) => {
   if (value === undefined || value === null) return null;
@@ -27,7 +28,8 @@ export class AssignJourneyDto {
   @MinLength(1)
   department?: string;
 
-  @IsOptional()
-  @Transform(nullable)
-  due_date?: string | null;
+  /** Required (owner 2026-12-08): the path's courses carry L&D's due date. */
+  @IsString({ message: 'Choose a due date' })
+  @Matches(DUE_DATE_RE, { message: 'due_date must be a date (YYYY-MM-DD)' })
+  due_date!: string;
 }

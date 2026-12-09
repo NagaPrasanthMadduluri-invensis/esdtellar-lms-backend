@@ -302,7 +302,8 @@ import {
   addDays,
   avatarColor,
   contentTypeOf,
-  DUE_DAYS,
+  earlyBonusBy,
+  finishedEarly,
   formatDate,
   initialsOf,
   lastMonth as previousMonthKey,
@@ -318,7 +319,7 @@ import {
   weeks as monthWeeks,
 } from './learner.constants';
 import { LearnerRepository } from './learner.repository';
-import { cardPoints, cardState, courseStatus, courseSummary, remainingMinutes } from './course-status';
+import { cardPoints, cardState, courseProgressPct, courseStatus, courseSummary, lessonsProgressPct, remainingMinutes } from './course-status';
 import { OverdueLockService } from '@/modules/due-date-extensions/overdue-lock.service';
 
 /**
@@ -422,7 +423,7 @@ export class LearnerService {
       (row) =>
         isComplete(row) &&
         row.last_activity !== null &&
-        row.last_activity.slice(0, 10) <= addDays(row.assigned_at, DUE_DAYS),
+        finishedEarly(row.last_activity.slice(0, 10), row.assigned_at, row.due_date),
     );
 
     // The next course-count threshold still ahead. Any unfinished course is a
@@ -435,7 +436,7 @@ export class LearnerService {
 
     return (row) => {
       const complete = isComplete(row);
-      const due = addDays(row.assigned_at, DUE_DAYS);
+      const due = earlyBonusBy(row.due_date);
       const isSession = row.session_id !== null;
       const isExternal = row.external_certification_id !== null;
 
@@ -444,7 +445,7 @@ export class LearnerService {
       const earnedEarly =
         complete &&
         row.last_activity !== null &&
-        row.last_activity.slice(0, 10) <= due;
+        finishedEarly(row.last_activity.slice(0, 10), row.assigned_at, row.due_date);
 
       // What the learner's own events paid (forward-only), not a re-pricing at
       // today's values. Zero while points are paused, like every other total.
@@ -461,7 +462,7 @@ export class LearnerService {
         assessmentCount: Number(row.assessment_count),
         bestPassedScores: (row.best_passed_scores ?? []).map(Number),
         earnedEarly,
-        earlyWinnable: !complete && !isSession && !isExternal && due >= now,
+        earlyWinnable: !complete && !isSession && !isExternal && !!due && due >= now,
         earnedActual,
       }, ctx.values);
 
@@ -482,9 +483,9 @@ export class LearnerService {
         // once the due date has passed for the same reason — the offer has to
         // still be winnable.
         onTimeBadge:
-          complete || quickLearnerEarned || row.session_id !== null || due < now
+          complete || quickLearnerEarned || row.session_id !== null || !due || due < now
             ? null
-            : { id: 'quick_learner', title: BADGES.quick_learner.label, by: formatDate(due) },
+            : { id: 'quick_learner', title: BADGES.quick_learner.label, by: formatDate(due as string) },
       };
     };
   }
@@ -629,7 +630,9 @@ export class LearnerService {
     const courses = rows.map((row) => {
       const total = Number(row.total_lessons);
       const done = Number(row.completed_lessons);
-      const pct = courseProgressPct(total, done, Number(row.scorm_partial ?? 0));
+      // `pct` is the lessons figure the status rules read; `progress` counts the
+      // final assessment as one more step (owner, 2026-12-08) and is what shows.
+      const pct = lessonsProgressPct(total, done, Number(row.scorm_partial ?? 0));
       const dueDate = this.dueDateFor(row);
       const types = typesByCourse.get(Number(row.course_id)) ?? [];
       const meta = {
@@ -662,6 +665,10 @@ export class LearnerService {
         row.has_passed !== null ? Number(row.has_passed) === 1 : null;
       // The one rule every learner screen uses (course-status.ts, audit X1).
       const status = courseStatus({ pct, hasAssessment, hasPassed });
+      const progress =
+        status === 'completed'
+          ? 100
+          : courseProgressPct({ total, done, partial: Number(row.scorm_partial ?? 0), hasAssessment, hasPassed });
 
       const extension = lockSummaryOf(row);
       const reward = rewardOf(row);
@@ -679,7 +686,7 @@ export class LearnerService {
         points: cardPoints(reward, {
           complete: status === 'completed',
           locked: Boolean(row.overdue_locked),
-          bonusBy: addDays(row.assigned_at, DUE_DAYS),
+          bonusBy: earlyBonusBy(row.due_date),
           today: todayKey,
         }),
         source: isMandatory({ isMandatory: Number(row.is_mandatory ?? 0), category: row.category ?? null })
@@ -707,7 +714,7 @@ export class LearnerService {
         assignedFmt: formatDate(row.assigned_at),
         dueDate,
         dueFmt: formatDate(dueDate),
-        dueShort: this.shortDate(dueDate),
+        dueShort: dueDate ? this.shortDate(dueDate) : null,
         status,
         // The day it became complete: the last lesson, or the first pass if
         // that came later. Null until the course is completed.
@@ -715,7 +722,9 @@ export class LearnerService {
           status === 'completed'
             ? completedOn(row.last_activity, row.passed_at)
             : null,
-        progressPct: pct,
+        progressPct: progress,
+        // Lessons only: 100 means every lesson is done (the assessment may not be).
+        lessonsPct: pct,
         contentType: meta.contentType,
         category: meta.category,
         isMandatory: meta.isMandatory,
@@ -730,10 +739,9 @@ export class LearnerService {
         // Declared minutes of the lessons not yet done, so a card can say
         // "25 min left" rather than only a percentage.
         remainingMinutes: remainingMinutes(row),
-        // Last day that still pays the "finished early" bonus. It is the
-        // assignment date + DUE_DAYS, independent of the due date above,
-        // because that is the rule the points ledger pays out on.
-        earlyBy: addDays(row.assigned_at, DUE_DAYS),
+        // Last day that still pays the "finished early" bonus: the stored
+        // (L&D) due date, the rule the points ledger pays on (owner 2026-12-08).
+        earlyBy: earlyBonusBy(row.due_date),
         // What finishing this course is worth, so the card can say so before
         // the learner starts rather than only crediting them afterwards.
         reward,
@@ -779,7 +787,7 @@ export class LearnerService {
     const nextDeadline =
       courses
         .filter((c) => c.status !== 'completed')
-        .sort((a, b) => a.dueDate.localeCompare(b.dueDate))[0] ?? null;
+        .sort((a, b) => (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999'))[0] ?? null;
 
     // The same summary Home and My Progress send, so the three agree.
     const summary = courseSummary(
@@ -850,13 +858,16 @@ export class LearnerService {
     const enrolled = rows.map((row) => {
       const total = Number(row.total_lessons);
       const done = Number(row.completed_lessons);
-      const pct = courseProgressPct(total, done, Number(row.scorm_partial ?? 0));
+      const pct = lessonsProgressPct(total, done, Number(row.scorm_partial ?? 0));
       const bestScore = row.best_score !== null ? Number(row.best_score) : null;
-      const status = courseStatus({
-        pct,
-        hasAssessment: bestScore !== null || Number(row.assessment_count) > 0,
-        hasPassed: row.has_passed !== null ? Number(row.has_passed) === 1 : null,
-      });
+      const hasAssessment = bestScore !== null || Number(row.assessment_count) > 0;
+      const hasPassed = row.has_passed !== null ? Number(row.has_passed) === 1 : null;
+      const status = courseStatus({ pct, hasAssessment, hasPassed });
+      // Shown figure: the assessment is one more step (owner, 2026-12-08).
+      const progress =
+        status === 'completed'
+          ? 100
+          : courseProgressPct({ total, done, partial: Number(row.scorm_partial ?? 0), hasAssessment, hasPassed });
 
       return {
         enrollment_id: row.enrollment_id,
@@ -867,7 +878,8 @@ export class LearnerService {
         assigned_at: row.assigned_at,
         last_activity: row.last_activity ?? null,
         status,
-        progress_percentage: pct,
+        progress_percentage: progress,
+        lessons_percentage: pct,
         due_date: this.dueDateFor(row),
         // Minutes of declared content still to do, for Home's "Do now" total.
         remaining_minutes: remainingMinutes(row),
@@ -1139,7 +1151,7 @@ export class LearnerService {
       },
       upcoming_deadlines: coursesOnly
         .filter((c) => c.status !== 'completed')
-        .sort((a, b) => a.due_date.localeCompare(b.due_date))
+        .sort((a, b) => (a.due_date ?? '9999').localeCompare(b.due_date ?? '9999'))
         .slice(0, 4)
         .map((c) => ({
           course_id: c.course.id,
@@ -1254,14 +1266,27 @@ export class LearnerService {
       userId,
       courseId,
     );
-    const progressPct = courseProgressPct(
-      totalLessons,
-      completedLessons,
-      scormPartial,
-    );
+    const lessonsPct = lessonsProgressPct(totalLessons, completedLessons, scormPartial);
 
     const thisRow =
       assignedRows.find((r) => Number(r.course_id) === courseId) ?? null;
+
+    // The shown figure counts the final assessment as one more step (owner,
+    // 2026-12-08), the same rule as the My Courses card and Home.
+    const hasAssessment =
+      assessments.length > 0 ||
+      (thisRow ? thisRow.best_score !== null || Number(thisRow.assessment_count ?? 0) > 0 : false);
+    const hasPassed =
+      thisRow && thisRow.has_passed !== null && thisRow.has_passed !== undefined
+        ? Number(thisRow.has_passed) === 1
+        : null;
+    const progressPct = courseProgressPct({
+      total: totalLessons,
+      done: completedLessons,
+      partial: scormPartial,
+      hasAssessment,
+      hasPassed,
+    });
 
     // The course's real skill tags (not its free-text Tags), each marked
     // earned when the learner already holds it at that level.
@@ -1279,12 +1304,13 @@ export class LearnerService {
         extension: dueLock.extension,
         status: progressPct === 100 ? 'completed' : 'active',
         progress_percentage: progressPct,
+        lessons_percentage: lessonsPct,
         granted_at: assignment.assignedAt,
         // Same due date, minutes left and early-bonus day the My Courses card
         // shows, from the same row, so the card and this page cannot differ.
         due_date: thisRow ? this.dueDateFor(thisRow) : null,
         remaining_minutes: thisRow ? remainingMinutes(thisRow) : null,
-        early_by: addDays(assignment.assignedAt, DUE_DAYS),
+        early_by: earlyBonusBy(dueLock.storedDueDate),
         certificate_public_id: thisRow?.certificate_public_id ?? null,
       },
       modules: shapedModules,
@@ -1655,16 +1681,14 @@ export class LearnerService {
     assigned_at: string;
     due_date?: string | null;
     session_date?: string | null;
-  }): string {
+  }): string | null {
     /*
-     * The date L&D chose when assigning wins. It was stored on every
-     * assignment (Assign Learning sets it) and then never read: every learner
-     * screen showed assigned_at + DUE_DAYS instead, so a course due on 22 Dec
-     * told the learner a date L&D never picked. The generic window stays as
-     * the fallback for assignments made without a date.
+     * Owner, 2026-12-08: every due date is L&D's, STORED on the assignment
+     * (a Self-enrolment stores one too). A session course reads its session
+     * date. Nothing is computed: no date stored means "No due date".
      */
     const set = (row.due_date || '').slice(0, 10);
-    return set || row.session_date || addDays(row.assigned_at, DUE_DAYS);
+    return set || row.session_date || null;
   }
 
   /** The session behind a training card, or null for a catalog course. */
@@ -1834,7 +1858,7 @@ export class LearnerService {
         venue: course.venue_url ?? null,
         /* When this course is due, so My Progress can surface Deadlines &
            At-Risk. A session training is due on its sitting date; everything
-           else is assigned_at + DUE_DAYS (the same rule My Courses uses). */
+           else none (owner 2026-12-08: only stored dates, the same rule My Courses uses). */
         dueDate: this.dueDateFor(course),
       };
     });
@@ -2694,22 +2718,6 @@ export function nextLessonOf(
     resume_seconds: resume > 0 ? Math.floor(resume) : null,
     started: Boolean(row.started) || resume > 0,
   };
-}
-
-/**
- * Course progress %, counting partial SCORM progress (§0048).
- *
- * `done` whole lessons, plus `partial` (the sum of 0..1 progress for
- * in-progress SCORM lessons), over `total`. Capped at 99 until every lesson is
- * genuinely complete, so a package reporting 0.99 never reads as a finished
- * course: 100% means done, and completion / certificates decide that on
- * `done >= total`, never on this figure.
- */
-function courseProgressPct(total: number, done: number, partial: number): number {
-  if (total <= 0) return 0;
-  if (done >= total) return 100;
-  const pct = Math.round(((done + Math.max(0, partial)) / total) * 100);
-  return Math.max(0, Math.min(pct, 99));
 }
 
 /**

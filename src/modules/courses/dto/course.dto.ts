@@ -9,6 +9,7 @@ import {
   IsString,
   MaxLength,
   Min,
+  Matches,
   MinLength,
 } from 'class-validator';
 
@@ -284,20 +285,29 @@ export class UpdateLessonDto {
   @IsOptional() @IsBoolean() is_active?: boolean;
 }
 
+/** YYYY-MM-DD, a real month and day. */
+export const DUE_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
 export class BulkAssignmentDto {
   @IsArray()
   @ArrayMinSize(1, { message: 'Select at least one learner' })
   @IsInt({ each: true, message: 'user_ids must be integers' })
   user_ids!: number[];
 
-  @IsOptional() @Transform(nullable) due_date?: string | null;
+  /** Required (owner 2026-12-08): every due date is L&D's, chosen when assigning. */
+  @IsString({ message: 'Choose a due date' })
+  @Matches(DUE_DATE_RE, { message: 'due_date must be a date (YYYY-MM-DD)' })
+  due_date!: string;
 }
 
 export class CreateAssignmentDto {
   @IsInt({ message: 'user_id must be an integer' })
   user_id!: number;
 
-  @IsOptional() @Transform(nullable) due_date?: string | null;
+  /** Required (owner 2026-12-08); on an existing assignment it changes the date. */
+  @IsString({ message: 'Choose a due date' })
+  @Matches(DUE_DATE_RE, { message: 'due_date must be a date (YYYY-MM-DD)' })
+  due_date!: string;
 }
 
 /** pdf | ppt | doc | xls | link | other — the icon and label, nothing more. */

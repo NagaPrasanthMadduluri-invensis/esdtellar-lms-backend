@@ -7,6 +7,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 
 import { createTestApp } from './app';
 import { dbQuery, fixtures, newPerson, signIn, type Agent, type Person } from './helpers';
+import { TEST_DUE } from './helpers';
 import { makeCourse, makeSession, notificationsOf, settle } from './support/3';
 
 describe('catalogue', () => {
@@ -101,7 +102,8 @@ describe('catalogue', () => {
     const r = await me.post(`/api/learner/catalogue/courses/${course.id}/enrol`).expect(200);
     expect(r.body).toEqual({ enrolled: true, already: false, course_id: course.id });
     const [asg] = await dbQuery('SELECT assigned_by, source_journey_id, due_date FROM user_course_assignments WHERE user_id = $1 AND course_id = $2', [p.id, course.id]);
-    expect(asg).toEqual({ assigned_by: p.id, source_journey_id: null, due_date: null });
+    // A Self-enrolment stores a due date too (owner 2026-12-08): today + 44 days, India time.
+    expect(asg).toEqual({ assigned_by: p.id, source_journey_id: null, due_date: TEST_DUE() });
 
     await settle();
     expect(await notificationsOf(p.id, 'course_self_enrolled')).toHaveLength(1);
