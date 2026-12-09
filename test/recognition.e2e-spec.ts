@@ -179,6 +179,10 @@ describe('recognition', () => {
       expect(await rule('finished_early')).toHaveLength(0);
 
       await attempt('Right');
+      // From EARLY_BONUS_STORED_FROM "early" is tested against the STORED due date.
+      // A past date would lock the attempt, so move it behind the pass afterwards:
+      // points are read live, so the pass (today) is now after the due date.
+      await dbQuery("UPDATE user_course_assignments SET due_date = to_char(NOW() - INTERVAL '2 days', 'YYYY-MM-DD') WHERE user_id = $1 AND course_id = $2", [p.id, c.id]);
       const done = await rule('course_completed');
       expect(done).toEqual([expect.objectContaining({ points: 100 })]);
       const [{ d }] = await dbQuery<{ d: string }>("SELECT to_char(MIN(submitted_at), 'YYYY-MM-DD') AS d FROM user_assessment_attempts WHERE user_id = $1 AND is_passed = 1", [p.id]);
