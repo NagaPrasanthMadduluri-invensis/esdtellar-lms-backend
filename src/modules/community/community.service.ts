@@ -492,9 +492,10 @@ export class CommunityService {
 
   async kudosLeaderboard(scope: OrgScope, user: AuthenticatedUser) {
     await this.assertEnabled(scope);
-    const [rows, settings] = await Promise.all([
+    const [rows, settings, standing] = await Promise.all([
       this.repository.kudosLeaderboard(scope, 50),
       this.repository.leaderboardSettings(scope),
+      this.repository.kudosStanding(scope, user.userId),
     ]);
     // The kudos board sits on the leaderboard page, so the organization's
     // leaderboard switch turns it off too (0064).
@@ -512,6 +513,14 @@ export class CommunityService {
         received: r.received,
         isYou: r.user_id === user.userId,
       })),
+      // The caller's own standing, so a learner outside the top rows (or
+      // hidden from the board) still sees what they received (2026-12-09).
+      you: {
+        received: Number(standing.received) || 0,
+        rank: standing.rank == null ? null : Number(standing.rank),
+        total: Number(standing.total) || 0,
+        hidden: Number(standing.hidden) === 1,
+      },
     };
   }
 
@@ -925,6 +934,9 @@ export class CommunityService {
                 ? `${row.recipient_first_name} ${row.recipient_last_initial}.`
                 : row.recipient_first_name,
               avatar: row.recipient_avatar,
+              // The viewer is the person recognised: the card is theirs to
+              // celebrate (owner, 2026-12-09).
+              isMe: row.recipient_id === meId,
             }
           : null,
     };

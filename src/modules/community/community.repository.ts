@@ -38,6 +38,7 @@ export interface PostRow {
   hashtags: { tag: string; label: string }[] | null;
   // Set only for a kudos post (type='kudos') — the person recognised, shown as
   // first name + last initial like every other community surface.
+  recipient_id: number | null;
   recipient_first_name: string | null;
   recipient_last_initial: string | null;
   recipient_avatar: string | null;
@@ -131,6 +132,7 @@ export class CommunityRepository {
   // author columns. Null on every non-kudos post.
   private recipientColumns() {
     return sql`
+      ru.id AS recipient_id,
       ru.first_name AS recipient_first_name,
       NULLIF(UPPER(LEFT(TRIM(ru.last_name), 1)), '') AS recipient_last_initial,
       ru.avatar_url AS recipient_avatar`;
@@ -659,9 +661,37 @@ export class CommunityRepository {
          AND p.deleted_at IS NULL AND u.is_active = 1
          AND u.leaderboard_hidden = 0
        GROUP BY u.id, u.first_name, u.last_name, u.department, u.avatar_url
-       ORDER BY received DESC, u.first_name ASC
+       ORDER BY received DESC, u.first_name ASC, u.id ASC
        LIMIT ${limit}
     `);
+  }
+
+  /**
+   * The caller's own kudos standing (owner, 2026-12-09): how many they have
+   * received, their place on the board (same order as `kudosLeaderboard`,
+   * null when they are hidden or have none), how many people are on it, and
+   * whether they hid themselves from leaderboards.
+   */
+  async kudosStanding(scope: OrgScope, userId: number) {
+    const rows = await this.db.all<{ received: number; rank: number | null; total: number; hidden: number }>(sql`
+      WITH board AS (
+        SELECT u.id,
+               ROW_NUMBER() OVER (ORDER BY COUNT(*) DESC, u.first_name ASC, u.id ASC)::int AS rk
+          FROM community_posts p
+          JOIN users u ON u.id = p.recipient_user_id
+         WHERE ${orgScope('p', scope)} AND p.type = 'kudos'
+           AND p.deleted_at IS NULL AND u.is_active = 1
+           AND u.leaderboard_hidden = 0
+         GROUP BY u.id, u.first_name
+      )
+      SELECT (SELECT COUNT(*)::int FROM community_posts p
+               WHERE ${orgScope('p', scope)} AND p.type = 'kudos'
+                 AND p.deleted_at IS NULL AND p.recipient_user_id = ${userId}) AS received,
+             (SELECT rk FROM board WHERE id = ${userId}) AS rank,
+             (SELECT COUNT(*)::int FROM board) AS total,
+             (SELECT leaderboard_hidden FROM users WHERE id = ${userId}) AS hidden
+    `);
+    return rows[0] ?? { received: 0, rank: null, total: 0, hidden: 0 };
   }
 
   /** The organization's leaderboard switch and name display (0064). */

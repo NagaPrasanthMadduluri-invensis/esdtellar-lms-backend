@@ -482,6 +482,8 @@ describe('community', () => {
       const k = await learner.post('/api/learner/community/kudos').send({ recipientUserId: fx.A.learner2.id, message: 'Great help on the deck' }).expect(201);
       expect(k.body.post).toEqual(expect.objectContaining({ type: 'kudos', body: 'Great help on the deck', title: null, hashtags: [] }));
       expect(k.body.post.recipient.name).toBe('Learnertwo T.');
+      // The giver is not the person recognised.
+      expect(k.body.post.recipient.isMe).toBe(false);
       const rows = await waitNotifications(fx.A.learner2.id, 'kudos_received', before + 1);
       expect(rows[0].body).toMatch(/Great help/);
 
@@ -496,11 +498,18 @@ describe('community', () => {
       const entry = board.body.entries.find((e: { userId: number }) => e.userId === fx.A.learner2.id);
       expect(entry.received).toBeGreaterThanOrEqual(1);
       expect(entry.rank).toBeGreaterThanOrEqual(1);
+      // The caller's own standing rides on the board (2026-12-09).
+      const board2 = await learner2.get('/api/learner/community/kudos/leaderboard').expect(200);
+      expect(board2.body.you).toEqual(expect.objectContaining({ received: entry.received, rank: entry.rank, hidden: false }));
+      expect(board2.body.you.total).toBeGreaterThanOrEqual(1);
+      expect(board.body.you).toEqual(expect.objectContaining({ received: expect.any(Number), hidden: false }));
       const boardB = await learnerB.get('/api/learner/community/kudos/leaderboard').expect(200);
       expect(boardB.body.entries.map((e: { userId: number }) => e.userId)).not.toContain(fx.A.learner2.id);
 
       const feed = await learner2.get('/api/learner/community').query({ type: 'kudos' }).expect(200);
       expect(feed.body.posts.map((p: { id: string }) => p.id)).toContain(k.body.post.id);
+      // The recipient sees the card as theirs.
+      expect(feed.body.posts.find((p: { id: string }) => p.id === k.body.post.id).recipient.isMe).toBe(true);
     });
 
     it('refuses kudos to yourself (400), a trainer, a deactivated colleague or another org (404)', async () => {

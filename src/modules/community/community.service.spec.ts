@@ -134,3 +134,31 @@ describe('CommunityService.reply threading', () => {
     expect(r.reply.author.isStaff).toBe(true);
   });
 });
+
+describe('CommunityService kudos highlights (2026-12-09)', () => {
+  const kudosRow = (recipientId: number) => ({
+    public_id: 'k-1', type: 'kudos', title: null, body: 'Thanks', reply_count: 0, like_count: 0,
+    created_at: 't', edited_at: null, liked_by_me: false, my_reaction: null, reaction_counts: {},
+    author_id: 11, author_first_name: 'Ben', author_last_initial: 'K', avatar_url: null, author_portal: 'learner',
+    cert_public_id: null, hashtags: [], recipient_id: recipientId, recipient_first_name: 'Asha',
+    recipient_last_initial: 'R', recipient_avatar: null,
+  });
+
+  it('marks a kudos post as mine only for the person recognised', async () => {
+    const repo = makeRepo({ feedFor: jest.fn().mockResolvedValue([kudosRow(10), kudosRow(12)]) });
+    const r: any = await makeService(repo).svc.feed(scope, learner, {} as any);
+    expect(r.posts[0].recipient).toMatchObject({ name: 'Asha R.', isMe: true });
+    expect(r.posts[1].recipient.isMe).toBe(false);
+  });
+
+  it('the kudos board carries the caller standing, even when hidden', async () => {
+    const repo = makeRepo({
+      kudosLeaderboard: jest.fn().mockResolvedValue([]),
+      leaderboardSettings: jest.fn().mockResolvedValue({ leaderboard_enabled: 1, leaderboard_name_display: 'first_initial' }),
+      kudosStanding: jest.fn().mockResolvedValue({ received: 3, rank: null, total: 4, hidden: 1 }),
+    });
+    const r = await makeService(repo).svc.kudosLeaderboard(scope, learner);
+    expect(repo.kudosStanding).toHaveBeenCalledWith(scope, 10);
+    expect(r.you).toEqual({ received: 3, rank: null, total: 4, hidden: true });
+  });
+});
