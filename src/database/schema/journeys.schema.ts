@@ -31,6 +31,11 @@ export const journeys = pgTable(
      * rather than a flat constant, because a 3-course path and a 12-course
      * path are not worth the same. */
     pointsBonus: integer('points_bonus').notNull().default(200),
+    /**
+     * Relative deadline (0109): when set and an assign call sends no
+     * `due_date`, the due date is the enrolment day + N. NULL = no default.
+     */
+    dueWithinDays: integer('due_within_days'),
     isActive: integer('is_active').notNull().default(1),
     /**
      * Archive — a THIRD state, orthogonal to active/draft, added by

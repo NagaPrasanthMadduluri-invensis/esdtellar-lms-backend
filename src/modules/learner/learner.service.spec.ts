@@ -42,6 +42,10 @@ describe('LearnerService course preview (§10.64)', () => {
       courseAssessments: jest.fn().mockResolvedValue([{ id: 8, attempt_count: 2, best_score: 90 }]),
       findLessonWithModule: jest.fn().mockResolvedValue({ id: 3, public_id: 'u3', module_id: 20, course_id: 5, title: 'Three', content_type: 'text', module_title: 'M2' }),
       lessonResources: jest.fn().mockResolvedValue([]),
+      courseResources: jest.fn().mockResolvedValue([
+        { id: 4, title: 'Handbook', resource_type: 'pdf', source: 'upload', file_name: 'h.pdf', file_size_bytes: '1200', mime_type: 'application/pdf', url: null },
+        { id: 6, title: 'Glossary', resource_type: 'link', source: 'link', file_name: null, file_size_bytes: null, mime_type: null, url: 'https://e.test/g' },
+      ]),
       findAssignment: jest.fn(),
       isAssigned: jest.fn(),
       ...over,
@@ -68,6 +72,12 @@ describe('LearnerService course preview (§10.64)', () => {
     expect(r.modules.flatMap((m: any) => m.lessons.map((l: any) => l.is_locked))).toEqual([false, false, false]);
     expect(r.assessments[0]).toEqual(expect.objectContaining({ attempt_count: 0, best_score: null, last_attempt: null }));
     expect(r.skills[0]).toEqual(expect.objectContaining({ earned: false, heldLevel: null }));
+    // Course-wide files (0110): an upload never carries a URL, a link does.
+    expect(repo.courseResources).toHaveBeenCalledWith(5);
+    expect(r.course_resources).toEqual([
+      { id: 4, title: 'Handbook', resource_type: 'pdf', source: 'upload', file_name: 'h.pdf', file_size_bytes: 1200, mime_type: 'application/pdf', url: null },
+      { id: 6, title: 'Glossary', resource_type: 'link', source: 'link', file_name: null, file_size_bytes: null, mime_type: null, url: 'https://e.test/g' },
+    ]);
   });
 
   it('a lesson deep in the course opens in preview with no gate, all available', async () => {

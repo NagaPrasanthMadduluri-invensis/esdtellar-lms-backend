@@ -91,6 +91,17 @@ export class JourneyDto {
   @Max(100000)
   points_bonus?: number;
 
+  /**
+   * Relative deadline (0109): assigning without a `due_date` gives the
+   * enrolment day + this many days. `null` clears it; omitted on PUT keeps
+   * the stored value.
+   */
+  @IsOptional()
+  @IsInt({ message: 'due_within_days must be a whole number of days' })
+  @Min(1, { message: 'due_within_days must be at least 1' })
+  @Max(3650, { message: 'due_within_days must be at most 3650' })
+  due_within_days?: number | null;
+
   @IsOptional()
   @IsBoolean()
   is_active?: boolean;

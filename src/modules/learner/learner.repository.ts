@@ -842,6 +842,32 @@ export class LearnerRepository {
     `);
   }
 
+  /**
+   * A course's course-wide files (0110), for the course page. Same columns
+   * and the same reasoning as `lessonResources` above: no `file_key`, and not
+   * scoped because it is only reached after the course has been verified in
+   * scope (assignment for a learner, `findCourseForPreview` for an Admin).
+   * Opening one goes through `GET /learner/course-resources/:id/url`.
+   */
+  async courseResources(courseId: number) {
+    return this.db.all<{
+      id: number;
+      title: string;
+      resource_type: string;
+      source: string;
+      file_name: string | null;
+      file_size_bytes: number | null;
+      mime_type: string | null;
+      url: string | null;
+    }>(sql`
+      SELECT id, title, resource_type, source, file_name, file_size_bytes,
+             mime_type, url
+      FROM course_resources
+      WHERE course_id = ${courseId}
+      ORDER BY sort_order, id
+    `);
+  }
+
   /** Same reasoning as `findLessonWithModule`: the driving row for `completeLesson`. */
   async findLessonCourse(scope: OrgScope, lessonId: number) {
     const rows = await this.db.all<{

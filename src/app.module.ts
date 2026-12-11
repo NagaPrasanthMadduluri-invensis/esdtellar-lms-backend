@@ -45,6 +45,7 @@ import { CompetenciesModule } from './modules/competencies/competencies.module';
 import { AiInsightsModule } from './modules/ai-insights/ai-insights.module';
 import { EngagementModule } from './modules/engagement/engagement.module';
 import { CoursesModule } from './modules/courses/courses.module';
+import { CourseResourcesModule } from './modules/course-resources/course-resources.module';
 import { LearnerModule } from './modules/learner/learner.module';
 import { LeaderboardModule } from './modules/leaderboard/leaderboard.module';
 import { LearningHoursModule } from './modules/learning-hours/learning-hours.module';
@@ -76,6 +77,7 @@ import { AuditMiddleware } from '@/modules/audit/audit.middleware';
     OrganizationsModule,
     UsersModule,
     CoursesModule,
+    CourseResourcesModule,
     AssessmentsModule,
     SessionsModule,
     CertificatesModule,

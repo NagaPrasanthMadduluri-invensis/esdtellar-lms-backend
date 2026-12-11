@@ -28,8 +28,14 @@ export class AssignJourneyDto {
   @MinLength(1)
   department?: string;
 
-  /** Required (owner 2026-12-08): the path's courses carry L&D's due date. */
+  /**
+   * The path's courses carry L&D's due date (owner 2026-12-08). Optional
+   * since 0109 ONLY when the path has `due_within_days`: then a missing date
+   * is the enrolment day + N. A path without a default still needs one, and
+   * `JourneysService.assign` answers 400 "Choose a due date" as before.
+   */
+  @IsOptional()
   @IsString({ message: 'Choose a due date' })
   @Matches(DUE_DATE_RE, { message: 'due_date must be a date (YYYY-MM-DD)' })
-  due_date!: string;
+  due_date?: string;
 }
