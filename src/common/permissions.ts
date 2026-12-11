@@ -65,6 +65,11 @@ export const PERMISSIONS = {
   view_reports: 'View reports',
   manage_courses: 'Manage courses',
   manage_assessments: 'Attach assessments to courses',
+  // Free-text answers (0111): read the grading queue and grade an attempt
+  // waiting in pending_review. Separate from build_assessments because
+  // grading means reading learners' own written answers, and an org may want
+  // a trainer to grade without being able to edit the quiz.
+  grade_assessments: 'Grade free-text answers',
   view_certificates: 'View certificates',
   manage_certificates: 'Issue and revoke certificates',
   manage_sessions: 'Create and edit training sessions',
@@ -159,6 +164,7 @@ export const PERMISSION_PORTALS: Record<Permission, readonly RolePortal[]> = {
   view_reports: ['admin'],
   manage_courses: ['admin'],
   manage_assessments: ['admin'],
+  grade_assessments: ['admin'],
   view_certificates: ['admin'],
   manage_certificates: ['admin'],
   manage_sessions: ['admin'],

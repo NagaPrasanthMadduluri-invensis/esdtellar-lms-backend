@@ -15,6 +15,17 @@
  *                    .correct_answer`: plain text for fill-in-the-blank, JSON
  *                    pairs for matching.
  *
+ * Two types added by 0111 (course management brief item 8):
+ *
+ *   `ordering`  options-backed: each option carries `correct_position`, its
+ *               place in the right sequence. Graded ALL OR NOTHING, like
+ *               multi-select and matching: no partial credit.
+ *   `freetext`  answer-backed and the only type that is NOT auto-graded
+ *               (`autoGraded: false`). `model_answer` is an optional note for
+ *               the grader and `max_length` caps the learner's text. An
+ *               attempt containing one waits in `pending_review` until an
+ *               admin or trainer grades it.
+ *
  * `truefalse` is options-backed on purpose rather than a boolean column: it is
  * a two-option multiple choice, and treating it as one means the attempt
  * grader, the option editor and the learner renderer all have a single path
@@ -30,6 +41,11 @@ export interface QuestionType {
   fixedOptions?: string[];
   /** May more than one option be correct? */
   multipleCorrect: boolean;
+  /**
+   * Can the server score it on submit? False only for free text, which a
+   * person grades: an attempt containing one goes to `pending_review`.
+   */
+  autoGraded: boolean;
   hint: string;
 }
 
@@ -39,6 +55,7 @@ export const QUESTION_TYPES: QuestionType[] = [
     label: 'Multiple choice',
     optionBacked: true,
     multipleCorrect: false,
+    autoGraded: true,
     hint: 'One correct answer from several options.',
   },
   {
@@ -47,6 +64,7 @@ export const QUESTION_TYPES: QuestionType[] = [
     optionBacked: true,
     fixedOptions: ['True', 'False'],
     multipleCorrect: false,
+    autoGraded: true,
     hint: 'Two options, fixed. Mark which one is correct.',
   },
   {
@@ -54,6 +72,7 @@ export const QUESTION_TYPES: QuestionType[] = [
     label: 'Multiple select',
     optionBacked: true,
     multipleCorrect: true,
+    autoGraded: true,
     hint: 'Several options, more than one correct. All must be chosen.',
   },
   {
@@ -61,6 +80,7 @@ export const QUESTION_TYPES: QuestionType[] = [
     label: 'Fill in the blank',
     optionBacked: false,
     multipleCorrect: false,
+    autoGraded: true,
     hint: 'The learner types the answer. Matched case-insensitively.',
   },
   {
@@ -68,7 +88,24 @@ export const QUESTION_TYPES: QuestionType[] = [
     label: 'Matching',
     optionBacked: false,
     multipleCorrect: false,
+    autoGraded: true,
     hint: 'Pairs of items the learner links together.',
+  },
+  {
+    key: 'ordering',
+    label: 'Ordering',
+    optionBacked: true,
+    multipleCorrect: false,
+    autoGraded: true,
+    hint: 'Items the learner puts in the right order. All positions must be right.',
+  },
+  {
+    key: 'freetext',
+    label: 'Free text',
+    optionBacked: false,
+    multipleCorrect: false,
+    autoGraded: false,
+    hint: 'The learner writes an answer. A grader marks it before the result counts.',
   },
 ];
 
@@ -85,6 +122,42 @@ export function questionType(key: string): QuestionType | undefined {
  */
 export function isOptionBacked(key: string): boolean {
   return questionType(key)?.optionBacked ?? true;
+}
+
+/** Unknown types answer true: only a type the catalogue says needs a person waits for one. */
+export function isAutoGraded(key: string): boolean {
+  return questionType(key)?.autoGraded ?? true;
+}
+
+/* ── Free text ── */
+
+/** The cap a free-text question gets when the author sets none. */
+export const FREE_TEXT_DEFAULT_MAX_LENGTH = 2000;
+/** The highest cap an author may set (and the longest answer the API accepts). */
+export const FREE_TEXT_MAX_LENGTH_LIMIT = 5000;
+
+/* ── Ordering ── */
+
+/**
+ * The stored positions of an ordering question's options, from what the
+ * author sent. Either every option names its `correct_position` and together
+ * they are exactly 1..n, or none does and the order sent IS the right order.
+ * Returns an error message instead when neither holds.
+ */
+export function resolveOrderingPositions(
+  options: { correct_position?: number | null }[],
+): number[] | string {
+  const given = options.map((o) => o.correct_position);
+  const named = given.filter((p) => p !== undefined && p !== null);
+  if (named.length === 0) return options.map((_, i) => i + 1);
+  if (named.length !== options.length) {
+    return 'Give every item its correct_position, or none (the order sent is then the right order).';
+  }
+  const sorted = [...(named as number[])].sort((a, b) => a - b);
+  if (!sorted.every((p, i) => p === i + 1)) {
+    return `correct_position must number the items 1 to ${options.length}, each once.`;
+  }
+  return named as number[];
 }
 
 /** Where an assessment sits in a course. Mirrors `assessments.link_type`. */
@@ -162,6 +235,8 @@ export interface GradableQuestion {
   question_type: string;
   correct_answer: string | null;
   correct_option_ids: number[];
+  /** Ordering: the option ids in their right order. */
+  ordered_option_ids?: number[];
 }
 
 /** One learner answer, already stripped of foreign option ids. */
@@ -169,6 +244,8 @@ export interface GivenAnswer {
   selected_option_ids: number[];
   answer?: string | null;
   pairs?: MatchingPair[] | null;
+  /** Ordering: the learner's sequence, first item first. */
+  ordered_option_ids?: number[] | null;
 }
 
 /**
@@ -179,9 +256,21 @@ export interface GivenAnswer {
  *                     chosen and no wrong one. One of two correct is wrong.
  *   fillblank         the typed text equals `correct_answer` (normalised).
  *   matching          every stored pair is matched, nothing extra.
+ *   ordering          the whole sequence, every item in its place. All or
+ *                     nothing: one swapped pair makes it wrong.
+ *   freetext          never: a person grades it. Always false here, and the
+ *                     attempt waits in `pending_review`.
  */
 export function isAnswerCorrect(question: GradableQuestion, given: GivenAnswer): boolean {
   const type = question.question_type || 'mcq';
+
+  if (type === 'freetext') return false;
+
+  if (type === 'ordering') {
+    const key = (question.ordered_option_ids ?? []).map(Number);
+    const sequence = (given.ordered_option_ids ?? []).map(Number);
+    return key.length > 0 && sequence.length === key.length && key.every((id, i) => sequence[i] === id);
+  }
 
   if (type === 'fillblank') {
     const expected = normaliseAnswer(question.correct_answer);
