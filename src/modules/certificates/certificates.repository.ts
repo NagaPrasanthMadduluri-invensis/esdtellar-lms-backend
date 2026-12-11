@@ -47,11 +47,11 @@ export interface CompletionSnapshot {
   /** `courses.completion_rule` (0108), as stored; null = the default rule. */
   completionRule: unknown;
   /**
-   * A completion under a custom rule is already recorded for this learner
-   * (`course_completions.by_rule`). Honoured whatever the rule says now, so a
-   * rule change never revokes a completion.
+   * A completion is already recorded for this learner (`course_completions`,
+   * any row — see course-complete.sql.ts). Honoured whatever the course or
+   * its rule says now, so a completion is never revoked.
    */
-  ruleCompletionRecorded: boolean;
+  completionRecorded: boolean;
   /**
    * Every assessment of the course with this learner's best result — read
    * only when the course has a rule (the default rule needs the counts above).
@@ -261,7 +261,7 @@ export class CertificatesRepository {
         EXISTS (
           SELECT 1 FROM course_completions cc
           WHERE cc.course_id = ${courseId} AND cc.user_id = ${userId}
-            AND cc.organization_id = ${scope.organizationId} AND cc.by_rule
+            AND cc.organization_id = ${scope.organizationId}
         )                      AS rule_completed
     `);
     const row = rows[0];
@@ -282,7 +282,7 @@ export class CertificatesRepository {
       // An unseen course reads NULL here; default to on, the old behaviour.
       certificateEnabled: row.certificate_enabled === null || Number(row.certificate_enabled) === 1,
       completionRule,
-      ruleCompletionRecorded: row.rule_completed === true,
+      completionRecorded: row.rule_completed === true,
       assessments: completionRule
         ? await this.assessmentFacts(scope, userId, courseId)
         : [],
@@ -700,7 +700,10 @@ export class CertificatesRepository {
     }>(sql`
       SELECT c.id AS course_id, s.title, s.date::text AS date
       FROM sessions s
+      -- A training whose certificate is switched off (0105) issues none; its
+      -- attendees still complete it (course-complete.sql.ts).
       LEFT JOIN courses c ON c.session_id = s.id AND ${orgScope('c', scope)}
+       AND c.certificate_enabled = 1
       WHERE s.id = ${sessionId} AND ${orgScope('s', scope)}
       LIMIT 1
     `);

@@ -1,69 +1,138 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 
 /**
- * The ONE definition of a complete course, matching
- * `CertificatesService.evaluate()`: every active lesson done, and any active
- * assessment passed — or, for a course with a custom completion rule (0108),
- * a recorded completion under it. Written as an expression so a caller stays one query.
+ * THE ONE DEFINITION OF A COMPLETED COURSE (owner 2026-12-11: "with the
+ * certificate off, that should not block the course completion").
  *
- * Shared by the journey gate (is an earlier step finished?) and the due-date
- * lock (is an overdue course already finished?). Extracted verbatim from
- * `JourneyGateService`, with no change in behaviour.
+ * A learner has completed a course when
+ *
+ *   1. a completion is RECORDED for them (`course_completions`, 0108) — written
+ *      once by every completion seam (`CertificatesService.autoIssue`), by a
+ *      manual certificate issue, before a completion rule changes
+ *      (`CoursesService.update`) and, for history, by the 0115 backfill
+ *      (every certificate ever issued and everyone who met the definition) —
+ *      whatever the course looks like now: a completion is never revoked by
+ *      adding a lesson or changing the rule; OR
+ *   2. the course has no custom completion rule and they meet the DEFAULT rule
+ *      right now (every active lesson done, every active assessment passed).
+ *      This covers the moment between meeting it and the next completion seam
+ *      (for example an assessment deactivated after their last lesson).
+ *
+ * Completion NEVER depends on a certificate: a course whose certificate is
+ * switched off (0105), a session's training and an external certification
+ * complete exactly like any other course. Certificates stay the source only
+ * for certificate things (lists, codes, downloads, verification, "certificates
+ * earned").
+ *
+ * Every reader that decides "completed" — journeys, the overdue lock, the
+ * leaderboard, learner pages, admin reports and analytics, the users progress
+ * list, badges, AI insights, progress-range, my-data, search — goes through
+ * the fragments in this file, so they cannot disagree. Written as expressions
+ * so a caller stays one query.
  */
-export function courseCompleteSql(
-  courseIdExpr: ReturnType<typeof sql>,
-  userIdExpr: ReturnType<typeof sql>,
-) {
-  /*
-   * Custom completion rules (0108). A course with no rule keeps the default
-   * definition below, derived exactly as before. A completion under a rule is
-   * RECORDED when it happens (`course_completions.by_rule`, written by
-   * CertificatesService.autoIssue) and honoured here whatever the rule says
-   * now, so a rule change never revokes one (see the migration).
-   */
+export function courseCompleteSql(courseIdExpr: SQL, userIdExpr: SQL): SQL {
   return sql`(
-      (
-        (SELECT cr.completion_rule IS NULL FROM courses cr WHERE cr.id = ${courseIdExpr})
-        AND ${defaultCourseCompleteSql(courseIdExpr, userIdExpr)}
-      )
-      OR EXISTS (
+      EXISTS (
         SELECT 1 FROM course_completions ccx
         WHERE ccx.course_id = ${courseIdExpr} AND ccx.user_id = ${userIdExpr}
-          AND ccx.by_rule
+      )
+      OR (
+        (SELECT ccr.completion_rule IS NULL FROM courses ccr WHERE ccr.id = ${courseIdExpr})
+        AND ${defaultCourseCompleteSql(courseIdExpr, userIdExpr)}
       )
     )`;
 }
 
 /**
- * The DEFAULT rule alone — every active lesson done and every active
- * assessment passed — for a course with no `completion_rule`.
+ * WHEN the course was completed, by the same definition — NULL when it is not.
+ * The recorded moment; for a not-yet-recorded default-rule completion, the
+ * later of the last lesson and the first pass (the moment it was met, the same
+ * date the backfill and a rule change record).
  */
-export function defaultCourseCompleteSql(
-  courseIdExpr: ReturnType<typeof sql>,
-  userIdExpr: ReturnType<typeof sql>,
-) {
+export function courseCompletedAtSql(courseIdExpr: SQL, userIdExpr: SQL): SQL {
+  return sql`COALESCE(
+      (SELECT MIN(ccx.completed_at) FROM course_completions ccx
+        WHERE ccx.course_id = ${courseIdExpr} AND ccx.user_id = ${userIdExpr}),
+      CASE WHEN (SELECT ccr.completion_rule IS NULL FROM courses ccr WHERE ccr.id = ${courseIdExpr})
+                AND ${defaultCourseCompleteSql(courseIdExpr, userIdExpr)}
+           THEN ${derivedCompletedAtSql(courseIdExpr, userIdExpr)} END
+    )`;
+}
+
+/**
+ * The moment a learner met a course's definition: the later of their last
+ * lesson completion and their first passing attempt (never NULL for someone
+ * who has completed a lesson). Shared with the rule-change snapshot and the
+ * 0115 backfill.
+ */
+export function derivedCompletedAtSql(courseIdExpr: SQL, userIdExpr: SQL): SQL {
+  return sql`GREATEST(
+      (SELECT MAX(ulcx.completed_at) FROM user_lesson_completions ulcx
+         JOIN lessons lx ON lx.id = ulcx.lesson_id
+        WHERE lx.course_id = ${courseIdExpr} AND ulcx.user_id = ${userIdExpr}),
+      (SELECT MIN(tx.submitted_at) FROM user_assessment_attempts tx
+         JOIN assessments ax ON ax.id = tx.assessment_id
+        WHERE ax.course_id = ${courseIdExpr} AND tx.user_id = ${userIdExpr}
+          AND tx.is_passed = 1)
+    )`;
+}
+
+/**
+ * Every completion in one organization as rows of
+ * (user_id, course_id, completed_at) — for readers that count or date
+ * completions in bulk (reports, insights, progress-range). One row per
+ * learner and course: the recorded ones, plus default-rule completions on an
+ * assignment not recorded yet. Activity is the learner's org (§10.12).
+ */
+export function courseCompletionsSql(organizationId: number, userId?: number): SQL {
+  const forUser = (alias: string) =>
+    userId === undefined ? sql`` : sql`AND ${sql.identifier(alias)}.user_id = ${userId}`;
+  return sql`(
+      SELECT cc.user_id, cc.course_id, cc.completed_at
+        FROM course_completions cc
+       WHERE cc.organization_id = ${organizationId} ${forUser('cc')}
+      UNION ALL
+      SELECT uca.user_id, uca.course_id,
+             ${derivedCompletedAtSql(sql`uca.course_id`, sql`uca.user_id`)} AS completed_at
+        FROM user_course_assignments uca
+        JOIN courses ccr ON ccr.id = uca.course_id AND ccr.completion_rule IS NULL
+       WHERE uca.organization_id = ${organizationId} ${forUser('uca')}
+         AND NOT EXISTS (
+           SELECT 1 FROM course_completions ccx
+            WHERE ccx.course_id = uca.course_id AND ccx.user_id = uca.user_id
+         )
+         AND ${defaultCourseCompleteSql(sql`uca.course_id`, sql`uca.user_id`)}
+    )`;
+}
+
+/**
+ * The DEFAULT rule alone — every active lesson done and every active
+ * assessment passed — for a course with no `completion_rule`. Not a
+ * definition of completion on its own: use `courseCompleteSql`.
+ */
+export function defaultCourseCompleteSql(courseIdExpr: SQL, userIdExpr: SQL): SQL {
   return sql`(
       EXISTS (
-        SELECT 1 FROM lessons l
-        JOIN course_modules cm ON cm.id = l.module_id
-        WHERE cm.course_id = ${courseIdExpr} AND l.is_active = 1 AND cm.is_active = 1
+        SELECT 1 FROM lessons dl
+        JOIN course_modules dcm ON dcm.id = dl.module_id
+        WHERE dcm.course_id = ${courseIdExpr} AND dl.is_active = 1 AND dcm.is_active = 1
       )
       AND NOT EXISTS (
-        SELECT 1 FROM lessons l
-        JOIN course_modules cm ON cm.id = l.module_id
-        WHERE cm.course_id = ${courseIdExpr} AND l.is_active = 1 AND cm.is_active = 1
+        SELECT 1 FROM lessons dl
+        JOIN course_modules dcm ON dcm.id = dl.module_id
+        WHERE dcm.course_id = ${courseIdExpr} AND dl.is_active = 1 AND dcm.is_active = 1
           AND NOT EXISTS (
-            SELECT 1 FROM user_lesson_completions ulc
-            WHERE ulc.lesson_id = l.id AND ulc.user_id = ${userIdExpr}
+            SELECT 1 FROM user_lesson_completions dulc
+            WHERE dulc.lesson_id = dl.id AND dulc.user_id = ${userIdExpr}
           )
       )
       AND NOT EXISTS (
-        SELECT 1 FROM assessments a
-        WHERE a.course_id = ${courseIdExpr} AND a.is_active = 1
+        SELECT 1 FROM assessments da
+        WHERE da.course_id = ${courseIdExpr} AND da.is_active = 1
           AND NOT EXISTS (
-            SELECT 1 FROM user_assessment_attempts t
-            WHERE t.assessment_id = a.id AND t.user_id = ${userIdExpr}
-              AND t.is_passed = 1
+            SELECT 1 FROM user_assessment_attempts dt
+            WHERE dt.assessment_id = da.id AND dt.user_id = ${userIdExpr}
+              AND dt.is_passed = 1
           )
       )
     )`;

@@ -117,13 +117,14 @@ export class CertificatesService {
       snapshot;
 
     /*
-     * Custom completion rules (0108). A completion already recorded under a
-     * rule stands whatever the rule says now — a rule change applies to new
-     * completions only. Otherwise a course with a rule is judged by it; a
+     * A completion already recorded (course_completions: any completion
+     * seam, a manual issue, a rule-change snapshot or the 0115 backfill)
+     * stands whatever the course or its rule says now — a rule change
+     * applies to new completions only (course-complete.sql.ts). Otherwise a course with a rule is judged by it; a
      * course without one falls through to the default rule below, unchanged.
      */
     const finalScore = hasAssessment ? snapshot.bestScore : null;
-    if (snapshot.ruleCompletionRecorded) {
+    if (snapshot.completionRecorded) {
       return { complete: true, reason: null, finalScore };
     }
     const rule = snapshot.completionRule
@@ -216,29 +217,17 @@ export class CertificatesService {
         courseId,
       );
 
-      // A live/offline session's training never auto-issues. Its single lesson
-      // is completed for the learner by the admin marking the session done, so
-      // auto-issue would mint a certificate for merely turning up. Certificates
-      // for sessions are the admin's own call, through issueManually().
-      if (snapshot.sessionId !== null) return null;
-
-      // Nor does an approved EXTERNAL certification (0036). The learner
-      // already holds a certificate for it — the awarding body's — and
-      // issuing one here would put this product's name on training it did
-      // not deliver. Its companion lesson is completed the moment an admin
-      // approves, so without this every approval would mint one.
-      if (snapshot.externalCertificationId !== null) return null;
-
       const verdict = this.evaluate(snapshot);
       if (!verdict.complete) return null;
 
       /*
-       * Record the completion (0108) — once per learner and course. Under a
-       * custom rule this row IS the completion every reader honours; for a
-       * default-rule course it is informational. `firstCompletion` is true
-       * only for the call that inserted it, so the "Course completed"
-       * notification below fires exactly once. A learner who already holds a
-       * certificate (completed before this table existed) is not re-notified.
+       * Record the completion (0108) — once per learner and course, for EVERY
+       * course: this row is what "completed" means to every reader
+       * (course-complete.sql.ts), whether or not a certificate follows.
+       * `firstCompletion` is true only for the call that inserted it, so the
+       * "Course completed" notification below fires exactly once. A learner
+       * who already holds a certificate (completed before this table existed)
+       * is not re-notified.
        */
       const firstCompletion =
         (await this.repository.recordCompletion(
@@ -247,6 +236,20 @@ export class CertificatesService {
           courseId,
           snapshot.completionRule !== null && snapshot.completionRule !== undefined,
         )) && !existing;
+
+      // A live/offline session's training never auto-issues. Its single lesson
+      // is completed for the learner by the admin marking the session done, so
+      // auto-issue would mint a certificate for merely turning up. Session
+      // certificates come from issueForSession / issueManually, which send
+      // their own notice. The completion above still counts.
+      if (snapshot.sessionId !== null) return null;
+
+      // Nor does an approved EXTERNAL certification (0036). The learner
+      // already holds a certificate for it — the awarding body's — and
+      // issuing one here would put this product's name on training it did
+      // not deliver. Its companion lesson is completed the moment an admin
+      // approves, so without this every approval would mint one.
+      if (snapshot.externalCertificationId !== null) return null;
 
       // Certificate switched off on this course (0105): the course completes
       // — every reader says so — but nothing is minted. The learner is still
@@ -584,6 +587,17 @@ export class CertificatesService {
       userId,
       courseId,
     );
+    // Certificate switched off on the course (0105): nothing to issue. Its
+    // completions count without one (course-complete.sql.ts).
+    if (!snapshot.certificateEnabled) {
+      throw new ConflictException({
+        code: 'CERTIFICATE_DISABLED',
+        message:
+          'Certificates are switched off for this course, so none can be issued. '
+          + 'Learners who finish it are still counted as completed. '
+          + 'Switch the certificate on in the course settings to issue one.',
+      });
+    }
     const verdict = this.evaluate(snapshot);
 
     const existing = await this.repository.findByUserAndCourse(
@@ -608,6 +622,16 @@ export class CertificatesService {
       issuedAt: new Date().toISOString(),
       finalScore: verdict.finalScore,
     });
+
+    // A certificate attests a completion: record it (once; a learner already
+    // complete keeps their original date), so every completion reader agrees
+    // with the certificate list. No "Course completed" notice for a grant.
+    await this.repository.recordCompletion(
+      scope,
+      userId,
+      courseId,
+      snapshot.completionRule !== null && snapshot.completionRule !== undefined,
+    );
 
     this.logger.log(
       `Certificate ${id} issued manually by admin=${adminId} for user=${userId} ` +
