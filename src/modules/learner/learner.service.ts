@@ -1,9 +1,11 @@
 import { indiaDayOf, localDay } from '@/tz';
 import { learnedToday, streakFromDays } from '@/common/achievements';
 import { courseStage } from '@/common/course-stages';
+import { completionBlocker, effectiveCompletionMethod } from '@/common/lesson-completion';
 import { extensionSummary } from '@/common/due-date-extensions';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -1494,6 +1496,10 @@ export class LearnerService {
 
     assertLessonUnlocked(all, lessonId, Number(lesson.module_id));
 
+    // Starts the clock a `time_spent` completion method reads (0107). Only the
+    // first open counts; the Admin preview never reaches here.
+    await this.repository.recordLessonView(scope, userId, lessonId);
+
     return this.shapeLesson(lesson, all, resources, lessonId, false);
   }
 
@@ -1587,6 +1593,11 @@ export class LearnerService {
         // A text lesson's article (0106), sanitised when it was saved, so the
         // player can render it as-is. Null for every other type.
         body_html: lesson.content_type === 'text' ? (lesson.body_html ?? null) : null,
+        // How this lesson completes (0107): the stored method or the type's
+        // default, and its threshold (percent or minutes). `manual` means the
+        // player shows a "Mark as complete" button instead of completing on open.
+        completion_method: effectiveCompletionMethod(lesson.content_type, lesson.completion_method),
+        completion_threshold: lesson.completion_threshold ?? null,
         module: { title: lesson.module_title },
         // Present only for a session lesson: there is nothing to play, so the
         // page shows when, where and with whom instead.
@@ -1693,6 +1704,20 @@ export class LearnerService {
       lessonId,
       Number(lesson.module_id),
     );
+
+    // The lesson's completion method (0107). A null method is today's rule
+    // and never blocks; a stricter one answers 409 with what is still needed.
+    if (lesson.completion_method) {
+      const progress = await this.repository.completionProgress(scope, userId, lessonId);
+      const blocker = completionBlocker({
+        contentType: lesson.content_type,
+        method: lesson.completion_method,
+        threshold: lesson.completion_threshold,
+        videoDurationSeconds: lesson.video_duration_seconds,
+        ...progress,
+      });
+      if (blocker) throw new ConflictException({ message: blocker, code: 'LESSON_COMPLETION_NOT_MET' });
+    }
 
     await this.repository.markLessonComplete(scope, userId, lessonId);
     // Finishing the last lesson can complete the course, and completing the

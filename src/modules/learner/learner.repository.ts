@@ -780,6 +780,8 @@ export class LearnerRepository {
       scorm_package_id: number | null;
       duration_minutes: number | null;
       body_html: string | null;
+      completion_method: string | null;
+      completion_threshold: number | null;
       sort_order: number;
       module_title: string;
       course_id: number;
@@ -876,12 +878,49 @@ export class LearnerRepository {
       module_id: number;
       course_id: number;
       content_type: string;
+      completion_method: string | null;
+      completion_threshold: number | null;
+      video_duration_seconds: number | null;
     }>(sql`
-      SELECT l.id, l.module_id, l.content_type, cm.course_id FROM lessons l
+      SELECT l.id, l.module_id, l.content_type, cm.course_id,
+             l.completion_method, l.completion_threshold, l.video_duration_seconds
+      FROM lessons l
       JOIN course_modules cm ON cm.id = l.module_id
       WHERE l.id = ${lessonId} AND ${contentScope('l', scope)}
     `);
     return rows[0] ?? null;
+  }
+
+  /**
+   * What a completion method reads (0107): best watch time and minutes since
+   * the learner first opened the lesson. Activity, so the learner's org.
+   */
+  async completionProgress(scope: OrgScope, userId: number, lessonId: number) {
+    const rows = await this.db.all<{ watched_seconds: number | null; minutes_open: number | null }>(sql`
+      SELECT
+        (SELECT vp.watched_seconds FROM lesson_video_progress vp
+          WHERE vp.user_id = ${userId} AND vp.lesson_id = ${lessonId}
+            AND ${orgScope('vp', scope)}) AS watched_seconds,
+        (SELECT EXTRACT(EPOCH FROM (now() - lv.first_opened_at)) / 60 FROM lesson_views lv
+          WHERE lv.user_id = ${userId} AND lv.lesson_id = ${lessonId}
+            AND ${orgScope('lv', scope)}) AS minutes_open
+    `);
+    const row = rows[0];
+    return {
+      watchedSeconds: Number(row?.watched_seconds ?? 0),
+      minutesSinceFirstOpen: row?.minutes_open === null || row?.minutes_open === undefined
+        ? null
+        : Number(row.minutes_open),
+    };
+  }
+
+  /** First open of a lesson by a learner (0107). Later opens change nothing. */
+  async recordLessonView(scope: OrgScope, userId: number, lessonId: number): Promise<void> {
+    await this.db.execute(sql`
+      INSERT INTO lesson_views (organization_id, user_id, lesson_id)
+      VALUES (${scope.organizationId}, ${userId}, ${lessonId})
+      ON CONFLICT (user_id, lesson_id) DO NOTHING
+    `);
   }
 
   /** `user_lesson_completions` is an activity row — it takes the learner's org. */

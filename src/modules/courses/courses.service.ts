@@ -14,6 +14,7 @@ import {
   isDocumentLike,
 } from '@/common/lesson-content';
 import { hasLessonBody, sanitizeLessonHtml } from '@/common/lesson-html';
+import { effectiveCompletionMethod, resolveCompletionSettings } from '@/common/lesson-completion';
 
 /** Below this, a course with enrolments is flagged as needing attention. */
 const LOW_COMPLETION_PCT = 40;
@@ -151,6 +152,22 @@ export class CoursesService {
     }
   }
 
+
+  /**
+   * The completion method + threshold to store (0107), checked against the
+   * lesson's MERGED type so a type change cannot leave an impossible method.
+   */
+  private completionSettings(
+    contentType: string,
+    method: string | null,
+    threshold: number | null,
+  ) {
+    try {
+      return resolveCompletionSettings(contentType, method, threshold);
+    } catch (error) {
+      throw new UnprocessableEntityException((error as Error).message);
+    }
+  }
 
   /* ── Lesson resources ───────────────────────────────────────────────────
      Supporting material alongside a lesson's primary content: the slide deck
@@ -1008,6 +1025,12 @@ export class CoursesService {
         // The field the authoring UI actually branches on. Derived here so
         // the browser never has to know that "staged" means a null module.
         staged: r.module_id === null,
+        // 0107: the stored method is null for "the type's default"; this is
+        // what that default resolves to, so the editor can show it.
+        completion_method_effective: effectiveCompletionMethod(
+          String(r.content_type),
+          (r.completion_method as string | null) ?? null,
+        ),
       })),
     };
   }
@@ -1173,7 +1196,15 @@ export class CoursesService {
       await this.scorm.assertPackageInScope(scope, dto.scorm_package_id);
     }
 
+    const completion = this.completionSettings(
+      contentType,
+      dto.completion_method ?? null,
+      dto.completion_threshold ?? null,
+    );
+
     const lesson = await this.repository.createLesson({
+      completionMethod: completion.method,
+      completionThreshold: completion.threshold,
       organizationId: scope.organizationId,
       courseId,
       moduleId,
@@ -1296,7 +1327,41 @@ export class CoursesService {
       await this.scorm.assertPackageInScope(scope, dto.scorm_package_id);
     }
 
+    /*
+     * Completion method (0107). Omitted keeps the stored value — unless the
+     * type changed and the stored method does not fit the new type, in which
+     * case it falls back to the new type's default rather than refusing an
+     * edit the admin did not make. An explicit value is always validated.
+     */
+    let completion: { method: string | null; threshold: number | null };
+    if (dto.completion_method !== undefined) {
+      completion = this.completionSettings(
+        contentType,
+        dto.completion_method,
+        dto.completion_threshold !== undefined
+          ? dto.completion_threshold
+          : current.completionThreshold,
+      );
+    } else {
+      try {
+        completion = resolveCompletionSettings(
+          contentType,
+          current.completionMethod,
+          dto.completion_threshold !== undefined
+            ? dto.completion_threshold
+            : current.completionThreshold,
+        );
+      } catch (error) {
+        if (contentType === current.contentType) {
+          throw new UnprocessableEntityException((error as Error).message);
+        }
+        completion = { method: null, threshold: null };
+      }
+    }
+
     const lesson = await this.repository.updateLesson(scope, lessonId, {
+      completionMethod: completion.method,
+      completionThreshold: completion.threshold,
       title: dto.title ?? current.title,
       description:
         dto.description !== undefined ? dto.description : current.description,

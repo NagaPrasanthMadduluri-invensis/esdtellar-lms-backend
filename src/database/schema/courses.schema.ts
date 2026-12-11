@@ -239,6 +239,13 @@ export const lessons = pgTable(
      * (`common/lesson-html.ts`). Null for every other type.
      */
     bodyHtml: text('body_html'),
+    /**
+     * How the lesson counts as complete (0107): null = the type's default
+     * (today's behaviour); see `common/lesson-completion.ts`.
+     */
+    completionMethod: text('completion_method'),
+    /** Percent (viewed_percent) or minutes (time_spent); null otherwise. */
+    completionThreshold: integer('completion_threshold'),
     sortOrder: integer('sort_order').notNull().default(0),
     isPreview: integer('is_preview').notNull().default(0),
     isActive: integer('is_active').notNull().default(1),

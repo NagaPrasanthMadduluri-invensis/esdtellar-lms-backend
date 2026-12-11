@@ -21,6 +21,7 @@ import {
 import { COURSE_CATEGORIES, RENEWAL_MONTHS } from '@/common/course-taxonomy';
 import { LESSON_CONTENT_KEYS } from '@/common/lesson-content';
 import { TEXT_BODY_MAX_LENGTH } from '@/common/lesson-html';
+import { COMPLETION_METHODS } from '@/common/lesson-completion';
 
 const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
@@ -259,6 +260,23 @@ export class CreateLessonDto {
   body_html?: string | null;
 
   /**
+   * How the lesson counts as complete (0107). Null = the type's default
+   * (today's behaviour). Which methods a type allows, and the threshold each
+   * needs, is checked by the service against the merged lesson
+   * (`common/lesson-completion.ts`). On update, omitted means "leave it".
+   */
+  @IsOptional()
+  @IsIn([...COMPLETION_METHODS, null], {
+    message: `completion_method must be one of: ${COMPLETION_METHODS.join(', ')}`,
+  })
+  completion_method?: string | null;
+
+  /** Percent for viewed_percent (1-100), minutes for time_spent (1-600). */
+  @IsOptional()
+  @IsInt({ message: 'completion_threshold must be a whole number' })
+  completion_threshold?: number | null;
+
+  /**
    * The primary document, when this lesson IS a document and it was uploaded.
    * The key comes from `POST /admin/media/document/presign`; the service
    * proves the object exists in storage before recording it. A document that
@@ -318,6 +336,23 @@ export class UpdateLessonDto {
   @IsString({ message: 'body_html must be text' })
   @MaxLength(TEXT_BODY_MAX_LENGTH, { message: `body_html must be at most ${TEXT_BODY_MAX_LENGTH} characters` })
   body_html?: string | null;
+
+  /**
+   * How the lesson counts as complete (0107). Null = the type's default
+   * (today's behaviour). Which methods a type allows, and the threshold each
+   * needs, is checked by the service against the merged lesson
+   * (`common/lesson-completion.ts`). On update, omitted means "leave it".
+   */
+  @IsOptional()
+  @IsIn([...COMPLETION_METHODS, null], {
+    message: `completion_method must be one of: ${COMPLETION_METHODS.join(', ')}`,
+  })
+  completion_method?: string | null;
+
+  /** Percent for viewed_percent (1-100), minutes for time_spent (1-600). */
+  @IsOptional()
+  @IsInt({ message: 'completion_threshold must be a whole number' })
+  completion_threshold?: number | null;
 
   /**
    * The primary document, when this lesson IS a document and it was uploaded.

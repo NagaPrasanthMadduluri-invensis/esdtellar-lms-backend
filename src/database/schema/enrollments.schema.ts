@@ -119,3 +119,29 @@ export const lessonVideoProgress = pgTable(
 );
 
 export type LessonVideoProgressRow = typeof lessonVideoProgress.$inferSelect;
+
+/**
+ * When a learner first opened a lesson (0107) — the clock a `time_spent`
+ * completion method reads for a lesson with no measured runtime. Activity:
+ * the learner's org. Written once, on the learner's lesson read.
+ */
+export const lessonViews = pgTable(
+  'lesson_views',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').notNull(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    lessonId: integer('lesson_id')
+      .notNull()
+      .references(() => lessons.id, { onDelete: 'cascade' }),
+    firstOpenedAt: timestamp('first_opened_at', { mode: 'string', withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    unique('lesson_views_user_lesson_unique').on(table.userId, table.lessonId),
+    index('idx_lesson_views_lesson').on(table.lessonId),
+  ],
+);

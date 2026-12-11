@@ -141,4 +141,83 @@ describe('course management', () => {
       expect(moved.body.lesson.bodyHtml).toBeNull();
     });
   });
+
+  describe('item 5: lesson completion method', () => {
+    it('existing lessons behave as before: null method, default reported, completion accepted', async () => {
+      const course = await buildCourse(adminA, { lessons: 1 });
+      const listed = await adminA.get(`/api/admin/courses/${course.id}/lessons`).expect(200);
+      expect(listed.body.lessons[0]).toEqual(expect.objectContaining({ completion_method: null, completion_threshold: null, completion_method_effective: 'opened' }));
+      const { me, agent } = await freshLearner(app, adminA);
+      await assign(adminA, course.id, [me.id]);
+      const read = await agent.get(`/api/learner/lessons/${course.lessonIds[0]}`).expect(200);
+      expect(read.body.lesson).toEqual(expect.objectContaining({ completion_method: 'opened', completion_threshold: null }));
+      await agent.post(`/api/learner/lessons/${course.lessonIds[0]}/complete`).expect(200);
+    });
+
+    it('a video lesson set to 90% only completes at 90% watched', async () => {
+      const course = await buildCourse(adminA, { lessons: 0 });
+      const c = await adminA.post(`/api/admin/courses/${course.id}/lessons`).send({
+        title: 'Video', content_type: 'video', content_url: 'https://example.test/v.mp4', module_id: course.moduleId,
+        completion_method: 'viewed_percent', completion_threshold: 90,
+      }).expect(201);
+      const lessonId = c.body.lesson.id;
+      expect(c.body.lesson).toEqual(expect.objectContaining({ completionMethod: 'viewed_percent', completionThreshold: 90 }));
+      // The measured length an uploaded file would have reported.
+      await dbQuery('UPDATE lessons SET video_duration_seconds = 100 WHERE id = $1', [lessonId]);
+
+      const { me, agent } = await freshLearner(app, adminA);
+      await assign(adminA, course.id, [me.id]);
+      await agent.get(`/api/learner/lessons/${lessonId}`).expect(200);
+      await agent.post(`/api/learner/lessons/${lessonId}/video-progress`).send({ watchedSeconds: 89, positionSeconds: 89 }).expect(200);
+      const early = await agent.post(`/api/learner/lessons/${lessonId}/complete`);
+      expect(early.status).toBe(409);
+      expect(early.body).toEqual(expect.objectContaining({ code: 'LESSON_COMPLETION_NOT_MET', message: expect.stringMatching(/90%/) }));
+      expect(await dbQuery('SELECT 1 FROM user_lesson_completions WHERE user_id = $1 AND lesson_id = $2', [me.id, lessonId])).toHaveLength(0);
+
+      await agent.post(`/api/learner/lessons/${lessonId}/video-progress`).send({ watchedSeconds: 90, positionSeconds: 90 }).expect(200);
+      await agent.post(`/api/learner/lessons/${lessonId}/complete`).expect(200);
+      expect(await dbQuery('SELECT 1 FROM user_lesson_completions WHERE user_id = $1 AND lesson_id = $2', [me.id, lessonId])).toHaveLength(1);
+    });
+
+    it('time_spent on a document counts from the first open', async () => {
+      const course = await buildCourse(adminA, { lessons: 0 });
+      const c = await adminA.post(`/api/admin/courses/${course.id}/lessons`).send({
+        title: 'Doc', content_type: 'link', content_url: 'https://example.test/d', duration_minutes: 5, module_id: course.moduleId,
+        completion_method: 'time_spent', completion_threshold: 3,
+      }).expect(201);
+      const lessonId = c.body.lesson.id;
+      const { me, agent } = await freshLearner(app, adminA);
+      await assign(adminA, course.id, [me.id]);
+      // Never opened: refused.
+      expect((await agent.post(`/api/learner/lessons/${lessonId}/complete`)).status).toBe(409);
+      await agent.get(`/api/learner/lessons/${lessonId}`).expect(200);
+      expect((await agent.post(`/api/learner/lessons/${lessonId}/complete`)).status).toBe(409);
+      await dbQuery("UPDATE lesson_views SET first_opened_at = now() - interval '4 minutes' WHERE user_id = $1 AND lesson_id = $2", [me.id, lessonId]);
+      await agent.post(`/api/learner/lessons/${lessonId}/complete`).expect(200);
+    });
+
+    it('validates method against type and threshold; a type change resets an impossible method', async () => {
+      const course = await buildCourse(adminA, { lessons: 0 });
+      const url = `/api/admin/courses/${course.id}/lessons`;
+      const base = { title: 'L', content_type: 'link', content_url: 'https://example.test/x', duration_minutes: 5 };
+      await adminA.post(url).send({ ...base, completion_method: 'viewed_percent', completion_threshold: 50 }).expect(422);
+      await adminA.post(url).send({ ...base, completion_method: 'package_reported' }).expect(422);
+      await adminA.post(url).send({ ...base, completion_method: 'time_spent' }).expect(422);
+      await adminA.post(url).send({ ...base, completion_method: 'time_spent', completion_threshold: 601 }).expect(422);
+      await adminA.post(url).send({ ...base, completion_method: 'whenever' }).expect(400);
+      const manual = await adminA.post(url).send({ ...base, completion_method: 'manual', completion_threshold: 7 }).expect(201);
+      expect(manual.body.lesson).toEqual(expect.objectContaining({ completionMethod: 'manual', completionThreshold: null }));
+
+      const v = await adminA.post(url).send({ title: 'V', content_type: 'video', content_url: 'https://example.test/v.mp4', completion_method: 'viewed_percent', completion_threshold: 80 }).expect(201);
+      // A title edit keeps it.
+      const kept = await adminA.put(`/api/admin/lessons/${v.body.lesson.id}`).send({ title: 'V2' }).expect(200);
+      expect(kept.body.lesson).toEqual(expect.objectContaining({ completionMethod: 'viewed_percent', completionThreshold: 80 }));
+      // Becoming a link: viewed_percent no longer fits, so it falls back to the default.
+      const moved = await adminA.put(`/api/admin/lessons/${v.body.lesson.id}`).send({ content_type: 'link', duration_minutes: 5 }).expect(200);
+      expect(moved.body.lesson).toEqual(expect.objectContaining({ completionMethod: null, completionThreshold: null }));
+      // Clearing explicitly.
+      const cleared = await adminA.put(`/api/admin/lessons/${manual.body.lesson.id}`).send({ completion_method: null }).expect(200);
+      expect(cleared.body.lesson.completionMethod).toBeNull();
+    });
+  });
 });
