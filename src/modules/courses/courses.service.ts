@@ -455,6 +455,8 @@ export class CoursesService {
     selfEnrol?: number | null;
     archivedAt?: string | null;
     publicId?: string | null;
+    certificateEnabled?: number | null;
+    learningObjectives?: unknown;
     createdAt: unknown;
     updatedAt: unknown;
   }) {
@@ -490,6 +492,11 @@ export class CoursesService {
       // Self-enrolment (0035). Defaults to off, so a course nobody has opened
       // reads as closed rather than as unset.
       self_enrol: Number(course.selfEnrol ?? 0) === 1,
+      // 0105. On unless switched off, as every course was before the flag.
+      certificate_enabled: Number(course.certificateEnabled ?? 1) === 1,
+      learning_objectives: Array.isArray(course.learningObjectives)
+        ? (course.learningObjectives as string[])
+        : [],
       archived_at: course.archivedAt ?? null,
       created_at: course.createdAt,
       updated_at: course.updatedAt,
@@ -533,6 +540,8 @@ export class CoursesService {
       feedbackTemplateId: dto.feedback_template_id ?? null,
       // Closed unless the admin says otherwise, matching the column default.
       selfEnrol: dto.self_enrol ?? false,
+      certificateEnabled: dto.certificate_enabled ?? true,
+      learningObjectives: dto.learning_objectives ?? [],
     });
 
     await this.activity.record(scope, {
@@ -816,6 +825,16 @@ export class CoursesService {
         dto.self_enrol === undefined
           ? existing.selfEnrol === 1
           : dto.self_enrol,
+      // 0105 — omitted keeps the stored value, never a reset (PUT is a full
+      // replace for the fields it names, and older clients name neither).
+      certificateEnabled:
+        dto.certificate_enabled === undefined
+          ? existing.certificateEnabled === 1
+          : dto.certificate_enabled,
+      learningObjectives:
+        dto.learning_objectives === undefined
+          ? (existing.learningObjectives ?? [])
+          : dto.learning_objectives,
     });
 
     // Only once the row is written, and only for the picture it no longer

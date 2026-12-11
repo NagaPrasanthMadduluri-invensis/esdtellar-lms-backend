@@ -1,6 +1,7 @@
 import {
   index,
   integer,
+  jsonb,
   pgTable,
   serial,
   text,
@@ -126,6 +127,14 @@ export const courses = pgTable(
      * backfills; a later migration sets NOT NULL once every read/write uses it.
      */
     publicId: uuid('public_id').defaultRandom(),
+    /**
+     * Does completing this course issue a certificate? (0105) 1 by default —
+     * every course did before the column existed. 0 still completes the
+     * course everywhere; only the certificate is skipped.
+     */
+    certificateEnabled: integer('certificate_enabled').notNull().default(1),
+    /** Short strings shown on the learner's course page (0105). Max 10 x 200. */
+    learningObjectives: jsonb('learning_objectives').$type<string[]>().notNull().default([]),
     createdAt: timestamp('created_at', { mode: 'string', withTimezone: true })
       .notNull()
       .defaultNow(),

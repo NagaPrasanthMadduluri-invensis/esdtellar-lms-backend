@@ -1,5 +1,6 @@
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsBoolean,
@@ -38,6 +39,19 @@ const nullable = ({ value }: { value: unknown }) => {
 const keepUndefined = ({ value }: { value: unknown }) => {
   if (value === undefined) return undefined;
   return nullable({ value });
+};
+
+export const LEARNING_OBJECTIVES_MAX = 10;
+export const LEARNING_OBJECTIVE_MAX_LENGTH = 200;
+
+/** null clears; strings are trimmed and blanks dropped; anything else is left for the validators. */
+const objectivesList = ({ value }: { value: unknown }) => {
+  if (value === undefined) return undefined;
+  if (value === null) return [];
+  if (!Array.isArray(value)) return value;
+  return value
+    .map((v) => (typeof v === 'string' ? v.trim() : v))
+    .filter((v) => v !== '');
 };
 
 export class CourseDto {
@@ -129,6 +143,33 @@ export class CourseDto {
    * two are additive, which is why this is a flag and not a mode.
    */
   @IsOptional() @IsBoolean() self_enrol?: boolean;
+
+  /**
+   * Does completing the course issue a certificate? (0105)
+   *
+   * Omitted means "leave it alone" on update and `true` on create — the
+   * behaviour of every course before the flag existed. False still completes
+   * the course (hours, points, skills, paths, the notification); only the
+   * certificate is skipped.
+   */
+  @IsOptional() @IsBoolean() certificate_enabled?: boolean;
+
+  /**
+   * Up to ten short objectives shown on the learner's course page (0105).
+   * Trimmed, blanks dropped; `null` or `[]` clears them; omitted leaves them.
+   */
+  @IsOptional()
+  @Transform(objectivesList)
+  @IsArray({ message: 'learning_objectives must be a list of short texts' })
+  @ArrayMaxSize(LEARNING_OBJECTIVES_MAX, {
+    message: `learning_objectives can hold at most ${LEARNING_OBJECTIVES_MAX} items`,
+  })
+  @IsString({ each: true, message: 'each learning objective must be text' })
+  @MaxLength(LEARNING_OBJECTIVE_MAX_LENGTH, {
+    each: true,
+    message: `each learning objective must be at most ${LEARNING_OBJECTIVE_MAX_LENGTH} characters`,
+  })
+  learning_objectives?: string[];
 }
 
 /** Which courses the admin library is asking for. */

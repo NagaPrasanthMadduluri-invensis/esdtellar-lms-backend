@@ -423,6 +423,8 @@ export class CoursesRepository {
     feedbackEnabled: boolean;
     feedbackTemplateId: number | null;
     selfEnrol: boolean;
+    certificateEnabled: boolean;
+    learningObjectives: string[];
   }) {
     const [created] = await this.db
       .insert(courses)
@@ -439,6 +441,8 @@ export class CoursesRepository {
         feedbackEnabled: input.feedbackEnabled ? 1 : 0,
         feedbackTemplateId: input.feedbackTemplateId,
         selfEnrol: input.selfEnrol ? 1 : 0,
+        certificateEnabled: input.certificateEnabled ? 1 : 0,
+        learningObjectives: input.learningObjectives,
       })
       .returning();
     return created;
@@ -459,6 +463,8 @@ export class CoursesRepository {
       feedbackEnabled: boolean;
       feedbackTemplateId: number | null;
       selfEnrol: boolean;
+      certificateEnabled: boolean;
+      learningObjectives: string[];
     },
   ) {
     const [updated] = await this.db
@@ -475,6 +481,8 @@ export class CoursesRepository {
         feedbackEnabled: input.feedbackEnabled ? 1 : 0,
         feedbackTemplateId: input.feedbackTemplateId,
         selfEnrol: input.selfEnrol ? 1 : 0,
+        certificateEnabled: input.certificateEnabled ? 1 : 0,
+        learningObjectives: input.learningObjectives,
         updatedAt: sql`now()`,
       })
       .where(and(eq(courses.id, id), eq(courses.organizationId, scope.organizationId)))

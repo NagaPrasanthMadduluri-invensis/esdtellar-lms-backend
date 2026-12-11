@@ -205,6 +205,10 @@ export class CertificatesService {
       const verdict = this.evaluate(snapshot);
       if (!verdict.complete) return null;
 
+      // Certificate switched off on this course (0105): the course still
+      // completes — every derived reader says so — but nothing is minted.
+      if (!snapshot.certificateEnabled) return null;
+
       // `certificates` is an activity table — it takes the learner's org,
       // which is exactly what `scope` is here: the caller is the learner
       // completing their own lesson/assessment.

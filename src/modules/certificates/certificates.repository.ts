@@ -38,6 +38,11 @@ export interface CompletionSnapshot {
    * on the completion path would (§7.5).
    */
   courseName: string | null;
+  /**
+   * `courses.certificate_enabled` (0105). False: completion still counts
+   * everywhere, but `autoIssue` mints no certificate.
+   */
+  certificateEnabled: boolean;
 }
 
 @Injectable()
@@ -201,7 +206,15 @@ export class CertificatesRepository {
         and(eq(courses.id, courseId), courseIsVisible),
       );
 
+    const certificateEnabled = this.db
+      .select({ value: courses.certificateEnabled })
+      .from(courses)
+      .where(
+        and(eq(courses.id, courseId), courseIsVisible),
+      );
+
     const rows = await this.db.all<{
+      certificate_enabled: number | null;
       total_lessons: number;
       completed_lessons: number;
       assessment_count: number;
@@ -219,7 +232,8 @@ export class CertificatesRepository {
         (${passedAttempts})    AS passed_count,
         (${sessionId})         AS session_id,
         (${externalCertificationId}) AS external_certification_id,
-        (${courseName})        AS course_name
+        (${courseName})        AS course_name,
+        (${certificateEnabled}) AS certificate_enabled
     `);
     const row = rows[0];
 
@@ -235,6 +249,8 @@ export class CertificatesRepository {
           ? null
           : Number(row.external_certification_id),
       courseName: row.course_name ?? null,
+      // An unseen course reads NULL here; default to on, the old behaviour.
+      certificateEnabled: row.certificate_enabled === null || Number(row.certificate_enabled) === 1,
     };
   }
 
