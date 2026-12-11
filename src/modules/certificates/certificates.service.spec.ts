@@ -129,3 +129,69 @@ describe('CertificatesService.listForLearner LinkedIn links (2026-12-02)', () =>
     expect(new URL(list[0].linkedin!.addToProfileUrl).searchParams.get('organizationName')).toBe('Lumen Works');
   });
 });
+
+describe('CertificatesService: completion never depends on a certificate (2026-12-11)', () => {
+  const scope = { organizationId: 7, platformOrganizationId: 1 } as never;
+  const snapshot = (over: Record<string, unknown> = {}) => ({
+    totalLessons: 2, completedLessons: 2, hasAssessment: false, hasPassed: false, bestScore: null,
+    sessionId: null, externalCertificationId: null, courseName: 'C', certificateEnabled: true,
+    completionRule: null, completionRecorded: false, assessments: [], ...over,
+  });
+
+  function make(snap: ReturnType<typeof snapshot>, existing: unknown = null) {
+    const repository = {
+      getCompletionSnapshot: jest.fn().mockResolvedValue(snap),
+      findByUserAndCourse: jest.fn().mockResolvedValue(existing),
+      recordCompletion: jest.fn().mockResolvedValue(true),
+      findLearner: jest.fn().mockResolvedValue({ id: 3, role: 'learner' }),
+      findCourse: jest.fn().mockResolvedValue({ id: 5, name: 'C' }),
+      findCertificatePrefix: jest.fn().mockResolvedValue(null),
+      existingCodes: jest.fn().mockResolvedValue(new Set()),
+      codeExists: jest.fn().mockResolvedValue(false),
+      insert: jest.fn().mockResolvedValue(42),
+    };
+    const activity = { record: jest.fn().mockResolvedValue(undefined) };
+    const notifications = { notify: jest.fn() };
+    const service = new CertificatesService(repository as never, activity as never, notifications as never, { get: () => undefined } as never);
+    return { service, repository, notifications };
+  }
+
+  it('a recorded completion is complete whatever the lessons say now', () => {
+    const { service } = make(snapshot());
+    expect(service.evaluate(snapshot({ completedLessons: 1, completionRecorded: true }) as never).complete).toBe(true);
+  });
+
+  it('records the completion of a session training and an external certification without minting', async () => {
+    for (const over of [{ sessionId: 9 }, { externalCertificationId: 4 }]) {
+      const { service, repository } = make(snapshot(over));
+      await expect(service.autoIssue(scope, 3, 5)).resolves.toBeNull();
+      expect(repository.recordCompletion).toHaveBeenCalledWith(scope, 3, 5, false);
+      expect(repository.insert).not.toHaveBeenCalled();
+    }
+  });
+
+  it('records a certificate-off completion once and mints nothing', async () => {
+    const { service, repository, notifications } = make(snapshot({ certificateEnabled: false }));
+    await expect(service.autoIssue(scope, 3, 5)).resolves.toBeNull();
+    expect(repository.recordCompletion).toHaveBeenCalledTimes(1);
+    expect(repository.insert).not.toHaveBeenCalled();
+    expect(notifications.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a manual issue on a certificate-off course with a 409 and a code', async () => {
+    const { service, repository } = make(snapshot({ certificateEnabled: false }));
+    await expect(service.issueManually(scope, 3, 5, 1)).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({ code: 'CERTIFICATE_DISABLED', message: expect.stringMatching(/switched off/) }),
+    });
+    expect(repository.insert).not.toHaveBeenCalled();
+    expect(repository.recordCompletion).not.toHaveBeenCalled();
+  });
+
+  it('a manual issue records the completion it attests', async () => {
+    const { service, repository } = make(snapshot({ completedLessons: 0 }));
+    const out = await service.issueManually(scope, 3, 5, 1);
+    expect(out).toEqual(expect.objectContaining({ id: 42, hadCompleted: false }));
+    expect(repository.recordCompletion).toHaveBeenCalledWith(scope, 3, 5, false);
+  });
+});

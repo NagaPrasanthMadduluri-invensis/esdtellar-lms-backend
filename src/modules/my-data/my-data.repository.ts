@@ -137,6 +137,17 @@ export class MyDataRepository {
     `);
   }
 
+  /** Courses this learner completed (course_completions, 0108/0115), certificate or not. */
+  async courseCompletions(userId: number) {
+    return this.db.all<Record<string, unknown>>(sql`
+      SELECT cc.course_id, c.name AS course_name, cc.completed_at
+        FROM course_completions cc
+        LEFT JOIN courses c ON c.id = cc.course_id
+       WHERE cc.user_id = ${userId}
+       ORDER BY cc.completed_at DESC
+    `);
+  }
+
   async certificates(userId: number) {
     return this.db.all<Record<string, unknown>>(sql`
       SELECT ce.certificate_code, ce.course_id, c.name AS course_name,
@@ -357,6 +368,7 @@ export class MyDataRepository {
         (SELECT COUNT(*) FROM user_assessment_attempts WHERE user_id = ${userId})::int AS assessment_attempts,
         (SELECT COUNT(*) FROM user_scorm_assignments WHERE user_id = ${userId})::int AS scorm_assignments,
         (SELECT COUNT(*) FROM scorm_attempts WHERE user_id = ${userId})::int AS scorm_attempts,
+        (SELECT COUNT(*) FROM course_completions WHERE user_id = ${userId})::int AS course_completions,
         (SELECT COUNT(*) FROM certificates WHERE user_id = ${userId})::int AS certificates,
         (SELECT COUNT(*) FROM journey_enrollments WHERE user_id = ${userId})::int AS journey_enrollments,
         (SELECT COUNT(*) FROM user_badges WHERE user_id = ${userId})::int AS badges,

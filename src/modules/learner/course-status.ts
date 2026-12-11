@@ -21,20 +21,24 @@ export function courseStatus({
   hasAssessment,
   hasPassed,
   hasRule = false,
-  ruleCompleted = false,
+  completionRecorded = false,
 }: {
   pct: number;
   hasAssessment: boolean;
   hasPassed: boolean | null;
   /** The course has a custom completion rule (0108). */
   hasRule?: boolean;
-  /** A completion under a rule is recorded for this learner (0108). */
-  ruleCompleted?: boolean;
+  /**
+   * A completion is recorded for this learner (course_completions, the one
+   * definition in course-complete.sql.ts): with or without a certificate.
+   */
+  completionRecorded?: boolean;
 }): CourseStatus {
-  // A recorded rule completion is final; with a rule and none recorded the
-  // course is not complete, whatever the lesson percentage says (the rule may
-  // ask for a score the default rule would not).
-  if (ruleCompleted) return 'completed';
+  // A recorded completion is final (a lesson added later, a rule changed or a
+  // certificate switched off never undoes it). With a rule and none recorded
+  // the course is not complete, whatever the lesson percentage says (the rule
+  // may ask for a score the default rule would not).
+  if (completionRecorded) return 'completed';
   const status = defaultStatus(pct, hasAssessment, hasPassed);
   return hasRule && status === 'completed' ? 'in-progress' : status;
 }

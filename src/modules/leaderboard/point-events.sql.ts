@@ -126,13 +126,15 @@ export function pointEventsSql(scope: OrgScope, userId?: number): SQL {
         LEFT JOIN user_lesson_completions ulc
           ON ulc.lesson_id = l.id AND ulc.user_id = a.user_id
         WHERE ${orgScope('a', scope)} ${forUser('a')}
-          -- A course with a custom completion rule (0108), or a completion
-          -- recorded under one, pays from its recorded completion below.
+          -- A course with a custom completion rule (0108), or any RECORDED
+          -- completion (course-complete.sql.ts: with or without a
+          -- certificate), pays from its recorded completion below. Only a
+          -- default-rule completion not recorded yet is derived here.
           AND c.completion_rule IS NULL
           AND NOT EXISTS (
             SELECT 1 FROM course_completions ccr
             WHERE ccr.course_id = a.course_id AND ccr.user_id = a.user_id
-              AND ccr.organization_id = a.organization_id AND ccr.by_rule
+              AND ccr.organization_id = a.organization_id
           )
         GROUP BY a.user_id, a.course_id, c.name, a.assigned_at, a.due_date, c.xapi_completion_id
         HAVING COUNT(ulc.lesson_id) = COUNT(*)
@@ -146,7 +148,8 @@ export function pointEventsSql(scope: OrgScope, userId?: number): SQL {
         WHERE NOT has_live OR passed_at IS NOT NULL OR from_xapi
 
         UNION ALL
-        -- Completed under a custom rule (0108): recorded once, dated then.
+        -- A recorded completion (any course, any rule, certificate on or
+        -- off): recorded once, dated then.
         SELECT cc.user_id, cc.course_id, c.name, a.assigned_at, a.due_date,
                (c.xapi_completion_id IS NOT NULL), cc.completed_at
         FROM course_completions cc
@@ -156,7 +159,7 @@ export function pointEventsSql(scope: OrgScope, userId?: number): SQL {
         JOIN courses c ON c.id = cc.course_id
          AND c.session_id IS NULL
          AND c.external_certification_id IS NULL
-        WHERE cc.by_rule AND ${orgScope('cc', scope)} ${forUser('cc')}
+        WHERE ${orgScope('cc', scope)} ${forUser('cc')}
       ),
       best_pass AS (
         SELECT t.user_id, t.assessment_id, MAX(t.percentage) AS best_pct

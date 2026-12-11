@@ -28,7 +28,7 @@ import type {
 import type { ListDirectoryQueryDto } from './dto/list-directory-query.dto';
 import type { OrgScope } from '@/database/org-scope';
 
-import { UsersRepository, type DirectoryQuery } from './users.repository';
+import { UsersRepository, progressStatusOf, type DirectoryQuery } from './users.repository';
 import { NotificationsService } from '@/modules/notifications/notifications.service';
 import { actorLabel } from '@/common/notifications';
 
@@ -108,14 +108,9 @@ export class UsersService {
         const completed = Number(row.completed_lessons);
         const progress = total > 0 ? Math.round((completed / total) * 100) : 0;
 
-        const attemptCount = Number(row.attempt_count);
-        const hasPassed = Number(row.has_passed) === 1;
-
-        let status: string;
-        if (hasPassed) status = 'completed';
-        else if (attemptCount > 0) status = 'failed';
-        else if (completed > 0) status = 'in-progress';
-        else status = 'not-started';
+        // Completed = every assigned course completed by the one definition
+        // (course-complete.sql.ts), certificate or not.
+        const status = progressStatusOf(row);
 
         return {
           id: row.id,
@@ -129,6 +124,7 @@ export class UsersService {
           is_active: Number(row.is_active) === 1,
           created_at: row.created_at,
           assigned_courses: Number(row.assigned_courses),
+          completed_courses: Number(row.completed_courses),
           progress,
           status,
           score: row.best_score !== null ? Math.round(Number(row.best_score)) : null,
@@ -183,14 +179,7 @@ export class UsersService {
     const users = rows.map((row) => {
       const total = Number(row.total_lessons);
       const completed = Number(row.completed_lessons);
-      const attemptCount = Number(row.attempt_count);
-      const hasPassed = Number(row.has_passed) === 1;
-
-      let status: string;
-      if (hasPassed) status = 'completed';
-      else if (attemptCount > 0) status = 'failed';
-      else if (completed > 0) status = 'in-progress';
-      else status = 'not-started';
+      const status = progressStatusOf(row);
 
       return {
         id: row.id,
@@ -215,6 +204,7 @@ export class UsersService {
         created_at: row.created_at,
         last_activity: row.last_activity,
         assigned_courses: Number(row.assigned_courses),
+        completed_courses: Number(row.completed_courses),
         progress: total > 0 ? Math.round((completed / total) * 100) : 0,
         status,
         score: row.best_score !== null ? Math.round(Number(row.best_score)) : null,
@@ -614,6 +604,9 @@ export class UsersService {
         assigned_at: assignment.assigned_at,
         totalLessons,
         completedLessons,
+        // Completed by the one definition (course-complete.sql.ts): a course
+        // with its certificate off or an 80% rule completes below 100%.
+        is_complete: assignment.is_complete === true,
         progress:
           totalLessons > 0
             ? Math.round((completedLessons / totalLessons) * 100)
@@ -640,8 +633,7 @@ export class UsersService {
       user: { ...user, is_active: Number(user.is_active) === 1 },
       summary: {
         coursesAssigned: courses.length,
-        coursesCompleted: courses.filter((course) => course.progress === 100)
-          .length,
+        coursesCompleted: courses.filter((course) => course.is_complete).length,
         totalAttempts: allAttempts.length,
         passedAssessments,
         bestScore:

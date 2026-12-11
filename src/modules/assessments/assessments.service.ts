@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 
 import type { OrgScope } from '@/database/org-scope';
+import { lessonsRequired, storedCompletionRule } from '@/common/completion-rule';
 import { CertificatesService } from '@/modules/certificates/certificates.service';
 import { CompetenciesService } from '@/modules/competencies/competencies.service';
 import { ActivityService } from '@/modules/activity/activity.service';
@@ -343,8 +344,11 @@ export class AssessmentsService {
           best_score: row.best_score !== null ? Number(row.best_score) : null,
           course_id: row.course_id,
           course_name: row.course_name,
-          // An assessment unlocks only once every lesson in the course is done.
-          is_unlocked: totalLessons > 0 && completedLessons === totalLessons,
+          // An assessment unlocks once the lessons the course's completion
+          // rule asks for are done (every lesson without a rule, 80% under an
+          // 80% rule), the same test as the course page's assessmentsUnlocked.
+          is_unlocked: totalLessons > 0
+            && completedLessons >= lessonsRequired(storedCompletionRule(row.completion_rule), totalLessons),
           has_passed: own.some((attempt) => Number(attempt.is_passed) === 1),
           // A free-text answer is waiting for a grader (0111).
           has_pending_review: own.some((attempt) => attempt.status === 'pending_review'),

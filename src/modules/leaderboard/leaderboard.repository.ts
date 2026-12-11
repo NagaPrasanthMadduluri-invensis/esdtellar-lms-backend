@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { courseCompletedAtSql } from '@/modules/journeys/course-complete.sql';
 import { sql, type SQL } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
@@ -177,12 +178,12 @@ export class LeaderboardRepository {
          WHERE t.user_id = u.id) AS attempts,
         (SELECT AVG(t.percentage) FROM user_assessment_attempts t
          WHERE t.user_id = u.id) AS avg_score,
-        (SELECT COUNT(DISTINCT cm.course_id)
-         FROM user_lesson_completions c
-         JOIN lessons l ON l.id = c.lesson_id
-         JOIN course_modules cm ON cm.id = l.module_id
-         WHERE c.user_id = u.id
-           AND ${indiaMonthSql(sql`c.completed_at`)} = ${thisMonth}) AS courses_month,
+        -- Courses COMPLETED this month by the one definition
+        -- (course-complete.sql.ts), not courses merely touched.
+        (SELECT COUNT(*) FROM user_course_assignments uca
+         WHERE uca.user_id = u.id AND uca.organization_id = ${scope.organizationId}
+           AND ${indiaMonthSql(courseCompletedAtSql(sql`uca.course_id`, sql`uca.user_id`))} = ${thisMonth}
+        ) AS courses_month,
         (SELECT COUNT(*) FROM user_lesson_completions c
          WHERE c.user_id = u.id) AS completed_lessons,
         (SELECT COUNT(DISTINCT l.id)

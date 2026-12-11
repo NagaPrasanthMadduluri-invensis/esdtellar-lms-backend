@@ -90,19 +90,19 @@ export class AnalyticsService {
    * plausible; with eighteen months of it the donut collapsed to 90% complete
    * and stopped distinguishing anybody.
    *
-   * It now matches what "complete" means everywhere else in this product —
-   * every assigned lesson finished, the same definition
-   * `CertificatesService.evaluate()` uses (§10.11: teach nothing new about
-   * what complete means).
+   * A learner is COMPLETED when every course assigned to them is completed
+   * by the ONE definition (course-complete.sql.ts): a recorded completion —
+   * with or without a certificate, under any completion rule — or the default
+   * rule met (§10.11: teach nothing new about what complete means).
    *
    * `failed` outranks `in-progress` deliberately. Someone who sat an
    * assessment and did not pass it needs attention now; "in progress" would
    * file them alongside people who are simply still working.
    */
   private statusOf(row: LearnerStatsRow): LearnerStatus {
-    const assigned = Number(row.assigned_lessons);
+    const assigned = Number(row.assigned_courses);
     const done = Number(row.completed_lessons);
-    if (assigned > 0 && done >= assigned) return 'completed';
+    if (assigned > 0 && Number(row.completed_courses) >= assigned) return 'completed';
     if (Number(row.attempt_count) > 0 && Number(row.has_passed) !== 1) return 'failed';
     if (done > 0) return 'in-progress';
     return 'not-started';
@@ -718,10 +718,12 @@ export class AnalyticsService {
         const attemptCount = Number(course.attempt_count);
         const hasPassed = Number(course.has_passed) === 1;
 
+        // Completed by the one definition (course-complete.sql.ts), so a
+        // course with its certificate off or a custom rule reads Completed.
         let status: string;
-        if (hasPassed) status = 'Completed';
-        else if (attemptCount > 0) status = 'Failed';
-        else if (completed > 0) status = 'In Progress';
+        if (course.is_complete === true) status = 'Completed';
+        else if (attemptCount > 0 && !hasPassed) status = 'Failed';
+        else if (completed > 0 || attemptCount > 0) status = 'In Progress';
         else status = 'Not Started';
 
         const assignedDate = this.formatDate(course.assigned_at);

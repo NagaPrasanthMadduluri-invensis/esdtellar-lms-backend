@@ -414,9 +414,11 @@ export class LearnerService {
     rows: Awaited<ReturnType<LearnerRepository['assignedCourses']>>,
     ctx: RewardContext,
   ): (row: (typeof rows)[number]) => CourseRewardView {
-    const isComplete = (row: (typeof rows)[number]) =>
-      Number(row.total_lessons) > 0 &&
-      Number(row.completed_lessons) >= Number(row.total_lessons);
+    // Completed by the ONE definition (course-complete.sql.ts): certificate
+    // on or off, under any completion rule.
+    const isComplete = (row: (typeof rows)[number]) => row.course_completed_at !== null;
+    const completedDay = (row: (typeof rows)[number]) =>
+      indiaDayOf(String(row.course_completed_at ?? row.last_activity ?? '')) ?? '';
 
     const completedCourses = rows.filter(isComplete).length;
 
@@ -425,8 +427,7 @@ export class LearnerService {
     const quickLearnerEarned = rows.some(
       (row) =>
         isComplete(row) &&
-        row.last_activity !== null &&
-        finishedEarly(indiaDayOf(row.last_activity) ?? '', row.assigned_at, row.due_date),
+        finishedEarly(completedDay(row), row.assigned_at, row.due_date),
     );
 
     // The next course-count threshold still ahead. Any unfinished course is a
@@ -447,8 +448,7 @@ export class LearnerService {
       // `LeaderboardRepository.pointEvents` pays `finished_early` on.
       const earnedEarly =
         complete &&
-        row.last_activity !== null &&
-        finishedEarly(indiaDayOf(row.last_activity) ?? '', row.assigned_at, row.due_date);
+        finishedEarly(completedDay(row), row.assigned_at, row.due_date);
 
       // What the learner's own events paid (forward-only), not a re-pricing at
       // today's values. Zero while points are paused, like every other total.
@@ -730,11 +730,12 @@ export class LearnerService {
         dueFmt: formatDate(dueDate),
         dueShort: dueDate ? this.shortDate(dueDate) : null,
         status,
-        // The day it became complete: the last lesson, or the first pass if
-        // that came later. Null until the course is completed.
+        // The day it became complete: its recorded completion (course-
+        // complete.sql.ts), else the last lesson or the first pass if that
+        // came later. Null until the course is completed.
         completedAt:
           status === 'completed'
-            ? completedOn(row.last_activity, row.passed_at)
+            ? (row.course_completed_at ?? completedOn(row.last_activity, row.passed_at))
             : null,
         progressPct: progress,
         // Lessons only: 100 means every lesson is done (the assessment may not be).
@@ -1303,13 +1304,14 @@ export class LearnerService {
     });
 
     /*
-     * Complete by the one definition: a recorded rule completion (0108), else
-     * — with no rule — the shown figure reaching 100 as before. A course with
-     * a rule and no recorded completion is not complete, even at 100%.
+     * Complete by the one definition (course-complete.sql.ts): a recorded
+     * completion, else — with no rule — the shown figure reaching 100 as
+     * before. A course with a rule and no recorded completion is not
+     * complete, even at 100%.
      */
-    const ruleFacts = thisRow ? ruleOf(thisRow) : { hasRule: false, ruleCompleted: false };
+    const ruleFacts = thisRow ? ruleOf(thisRow) : { hasRule: false, completionRecorded: false };
     const courseIsComplete =
-      ruleFacts.ruleCompleted || (!ruleFacts.hasRule && progressPct === 100);
+      ruleFacts.completionRecorded || (!ruleFacts.hasRule && progressPct === 100);
     const courseRule = (() => {
       try {
         return normaliseCompletionRule((course as { completion_rule?: unknown }).completion_rule ?? null);
@@ -2572,9 +2574,10 @@ export class LearnerService {
        * which is the manager's problem to fix, not a status to invent.
        */
       let status: 'completed' | 'in_progress' | 'not_started';
-      if (assigned > 0 && totalLessons > 0 && doneLessons >= totalLessons) {
+      // Completed = every assigned course completed (course-complete.sql.ts).
+      if (assigned > 0 && Number(r.completed) >= assigned) {
         status = 'completed';
-      } else if (doneLessons > 0) {
+      } else if (doneLessons > 0 || Number(r.completed) > 0) {
         status = 'in_progress';
       } else {
         status = 'not_started';
@@ -2862,11 +2865,14 @@ export function completedOn(
 }
 
 /** The due-date lock summary for one `assignedCourses` row (0098). */
-/** The custom-completion-rule facts (0108) an assigned-course row carries. */
-function ruleOf(row: { has_completion_rule?: unknown; rule_completed?: unknown }) {
+/** The completion facts (0108, course-complete.sql.ts) an assigned-course row carries. */
+function ruleOf(row: { has_completion_rule?: unknown; completion_recorded?: unknown; course_completed_at?: unknown }) {
   return {
     hasRule: row.has_completion_rule === true,
-    ruleCompleted: row.rule_completed === true,
+    // Recorded, or met by the default rule in SQL (course-complete.sql.ts).
+    completionRecorded:
+      row.completion_recorded === true
+      || (row.course_completed_at !== null && row.course_completed_at !== undefined),
   };
 }
 
