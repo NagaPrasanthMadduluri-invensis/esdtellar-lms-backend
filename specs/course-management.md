@@ -79,10 +79,52 @@ but the notification still fires once. Points are derived and counted once per c
 
 Tests: `test/course-management.e2e-spec.ts`; units in `src/common/{lesson-html,lesson-completion,completion-rule}.spec.ts`.
 
+## 7. Completion never depends on a certificate (owner 2026-12-11, agent F)
+"With the certificate off, that should not block the course completion."
+
+**One definition** (`src/modules/journeys/course-complete.sql.ts`): a learner has completed a course when
+a `course_completions` row exists for them (any row, `by_rule` or not; never revoked by a lesson added, a
+rule change or a certificate switched off), or the course has no rule and they meet the default rule now.
+Fragments: `courseCompleteSql` (boolean), `courseCompletedAtSql` (date or NULL), `courseCompletionsSql`
+(set of user/course/completed_at for bulk counts). `CertificatesService.evaluate` treats any recorded row
+as complete.
+
+**Writers of course_completions:** `autoIssue` (every seam, now also for session trainings and external
+certifications, which still mint nothing), `issueManually` (a certificate attests a completion), the
+rule-change snapshot, and the 0115 backfill.
+
+**Readers switched to the definition:** admin dashboard (totalCompleted, learner status, completion rate,
+department completion, overdue count), learning-hours weekly completions, export (per-course status),
+Analytics completions series, Course Completion / Individual / Comparison reports (status, Completed on,
+counts), Action required (completed courses excluded), users employees list + directory status/filter
+(`completed` = every assigned course completed) + learner detail (`coursesCompleted`, per-course
+`is_complete`), admin course library (completed / in-progress enrolments), badges (completed courses,
+completed before due), leaderboard points ledger (any recorded completion pays, dated then) and
+Quick Learner `courses_month` (courses completed this month, not touched), learner My Courses / Home /
+My Progress / course page / reward cards (`course_completed_at`), manager team view, due-date reminders
+(not nagged once complete), course feedback owed, AI insights (via the learner and admin readers),
+progress-range (via My Courses `completedAt`), journeys and the overdue lock (shared fragment), my-data
+export (`learning.course_completions`, `counts.course_completions`).
+
+**Still on certificates (certificate things only):** certificate lists, codes, downloads, verification,
+"Certificates issued" (dashboard, Analytics series, Comparison metric, progress-range tile, learner
+certificates count), the card's certificate button, search, community certificate posts, my-data
+certificates.
+
+**Manual issue** on a course with `certificate_enabled = false`: 409 `{ code: 'CERTIFICATE_DISABLED',
+message }`. Session certificates are not issued for such a training either.
+
+**0115 backfill** (runs once, guarded by `course_completion_backfills`): records everyone who meets the
+course's current definition (default or rule, dated last lesson / first pass, the date the points ledger
+already used), then every unrevoked course certificate (dated `issued_at`). ON CONFLICT DO NOTHING; an
+existing row keeps its date. A revoked certificate adds nothing (no reader counted it).
+
+Tests: `test/completion-truth.e2e-spec.ts`, certificates.service.spec.ts.
+
 ## Known limits
-- Admin reports/analytics, badges counts, users progress lists and AI insights still derive completion
-  from the default rule (lesson percentage), so a rule-completed learner below 100% shows as in progress
-  there.
-- The learner assessments list (`is_unlocked`) still unlocks at 100% of lessons; the course page's
-  `assessmentsUnlocked` follows the rule's lesson share.
+- The platform board's "completions" (organizations/platform-analytics) are lesson-completion rows, not
+  course completions; renaming it is an API change left for the UI owner.
+- The leaderboard's `completionPct` is a lesson ratio (shown as completion); left as is.
+- A course with a rule completes in readers only when recorded (at the learner's next lesson/assessment);
+  a structural change (lesson deactivated) that makes a rule met records nothing until then.
 - `lesson_views` is not in the my-data export.
