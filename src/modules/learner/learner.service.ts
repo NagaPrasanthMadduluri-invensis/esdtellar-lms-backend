@@ -1301,7 +1301,10 @@ export class LearnerService {
 
     // The course's real skill tags (not its free-text Tags), each marked
     // earned when the learner already holds it at that level.
-    const skills = await this.competencies.courseSkillsFor(scope, courseId, userId);
+    const [skills, courseResources] = await Promise.all([
+      this.competencies.courseSkillsFor(scope, courseId, userId),
+      this.repository.courseResources(courseId),
+    ]);
 
     return {
       course: {
@@ -1332,10 +1335,31 @@ export class LearnerService {
       assessmentsUnlocked: totalLessons > 0 && completedLessons === totalLessons,
       pathLock,
       skills,
+      course_resources: this.shapeCourseResources(courseResources),
       // Null only if the assignment vanished between the two reads, which the
       // 404 above has already ruled out for any realistic request.
       reward: thisRow ? this.rewardMapper(assignedRows, rewardCtx)(thisRow) : null,
     };
+  }
+
+  /**
+   * Course-wide files (0110) as the course page lists them: the same fields
+   * as a lesson's `resources`, a link's URL inline, an upload's fetched from
+   * `/learner/course-resources/:id/url` (or the admin twin) on click.
+   */
+  private shapeCourseResources(
+    rows: Awaited<ReturnType<LearnerRepository['courseResources']>>,
+  ) {
+    return rows.map((r) => ({
+      id: Number(r.id),
+      title: r.title,
+      resource_type: r.resource_type,
+      source: r.source,
+      file_name: r.file_name,
+      file_size_bytes: r.file_size_bytes === null ? null : Number(r.file_size_bytes),
+      mime_type: r.mime_type,
+      url: r.source === 'link' ? r.url : null,
+    }));
   }
 
   /* ─────────────────────────────────────────────
@@ -1357,13 +1381,14 @@ export class LearnerService {
     const course = await this.repository.findCourseForPreview(scope, courseId);
     if (!course) throw new NotFoundException('Course not found');
 
-    const [modules, lessons, assessments, skills] = await Promise.all([
+    const [modules, lessons, assessments, skills, courseResources] = await Promise.all([
       this.repository.activeModules(courseId),
       this.repository.lessonsWithStatus(courseId, adminId),
       // Not-yet-Live assessments too, each carrying is_active, so the
       // Admin can try one before it goes live (§10.64).
       this.repository.courseAssessments(courseId, adminId, true),
       this.competencies.courseSkillsFor(scope, courseId, adminId),
+      this.repository.courseResources(courseId),
     ]);
 
     const byModule = new Map<number, typeof lessons>();
@@ -1408,6 +1433,7 @@ export class LearnerService {
       // Every assessment opens in a preview, so it can be tried at once.
       assessmentsUnlocked: true,
       skills: skills.map((s) => ({ ...s, earned: false, heldLevel: null })),
+      course_resources: this.shapeCourseResources(courseResources),
       reward: null,
       preview: true,
     };

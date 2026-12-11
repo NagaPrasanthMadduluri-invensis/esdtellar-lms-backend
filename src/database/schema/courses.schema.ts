@@ -287,7 +287,42 @@ export const lessonResources = pgTable(
   ],
 );
 
+/**
+ * Course-wide files (0110): `lesson_resources`' shape, attached to a course.
+ * Content — `organizationId` is the owning course's org, enforced by the
+ * composite FK `(organization_id, course_id) -> courses (organization_id, id)`.
+ */
+export const courseResources = pgTable(
+  'course_resources',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').notNull(),
+    courseId: integer('course_id').notNull(),
+    title: text('title').notNull(),
+    /** pdf | ppt | doc | xls | link | other — drives the icon, nothing else. */
+    resourceType: text('resource_type').notNull().default('other'),
+    source: text('source', { enum: ['upload', 'link'] }).notNull(),
+    fileKey: text('file_key'),
+    fileName: text('file_name'),
+    fileSizeBytes: integer('file_size_bytes'),
+    mimeType: text('mime_type'),
+    url: text('url'),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: timestamp('created_at', { mode: 'string', withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index('idx_course_resources_org_course').on(
+      table.organizationId,
+      table.courseId,
+      table.sortOrder,
+    ),
+  ],
+);
+
 export type CourseRow = typeof courses.$inferSelect;
 export type CourseModuleRow = typeof courseModules.$inferSelect;
 export type LessonRow = typeof lessons.$inferSelect;
 export type LessonResourceRow = typeof lessonResources.$inferSelect;
+export type CourseResourceRow = typeof courseResources.$inferSelect;
