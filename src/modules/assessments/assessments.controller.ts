@@ -9,6 +9,7 @@ import {
   ParseIntPipe,
   Post,
   Put,
+  Query,
 } from '@nestjs/common';
 
 import { CrossPortal, CurrentScope, CurrentUser, Permissions, Roles } from '@/common/decorators';
@@ -20,6 +21,8 @@ import { PublicIdService } from '@/database/public-id.service';
 import { AssessmentsService } from './assessments.service';
 import {
   AssessmentDto,
+  GradeAttemptDto,
+  PendingAttemptsQueryDto,
   QuestionDto,
   SubmitAttemptDto,
 } from './dto/assessment.dto';
@@ -193,6 +196,55 @@ export class QuestionsController {
   }
 }
 
+/**
+ * Grading free-text answers (0111): the queue of attempts waiting in
+ * `pending_review`, one attempt with its answers, and the grade. Every route
+ * names `grade_assessments`, so a Trainer (or any) role given it as an extra
+ * reaches them too (§10.65).
+ */
+@Controller('admin/assessment-attempts')
+@Roles('admin')
+export class AssessmentGradingController {
+  constructor(
+    private readonly assessments: AssessmentsService,
+    private readonly publicId: PublicIdService,
+  ) {}
+
+  @Get('pending')
+  @Permissions('grade_assessments')
+  async pending(@Query() query: PendingAttemptsQueryDto, @CurrentScope() scope: OrgScope) {
+    return this.assessments.listPendingAttempts(scope, {
+      assessmentId: query.assessment_id
+        ? await this.publicId.resolveIdOrThrow('assessments', query.assessment_id)
+        : undefined,
+      courseId: query.course_id
+        ? await this.publicId.resolveIdOrThrow('courses', query.course_id)
+        : undefined,
+    });
+  }
+
+  @Get(':attemptId')
+  @Permissions('grade_assessments')
+  async get(
+    @Param('attemptId', ParseIntPipe) attemptId: number,
+    @CurrentScope() scope: OrgScope,
+  ) {
+    return this.assessments.getAttemptForGrading(scope, attemptId);
+  }
+
+  @Post(':attemptId/grade')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('grade_assessments')
+  async grade(
+    @Param('attemptId', ParseIntPipe) attemptId: number,
+    @Body() dto: GradeAttemptDto,
+    @CurrentScope() scope: OrgScope,
+    @CurrentUser() grader: AuthenticatedUser,
+  ) {
+    return this.assessments.gradeAttempt(scope, attemptId, dto, grader);
+  }
+}
+
 @Controller('learner/assessments')
 @Roles('learner')
 export class LearnerAssessmentsController {
@@ -229,6 +281,18 @@ export class LearnerAssessmentsController {
   ) {
     const assessmentId = await this.publicId.resolveIdOrThrow('assessments', assessmentIdParam);
     return this.assessments.listAttempts(scope, assessmentId, user.userId);
+  }
+
+  /** One own attempt with per-answer results and the grader's notes (0111). */
+  @Get(':assessmentId/attempts/:attemptId')
+  async attempt(
+    @Param('assessmentId') assessmentIdParam: string,
+    @Param('attemptId', ParseIntPipe) attemptId: number,
+    @CurrentUser() user: AuthenticatedUser,
+    @CurrentScope() scope: OrgScope,
+  ) {
+    const assessmentId = await this.publicId.resolveIdOrThrow('assessments', assessmentIdParam);
+    return this.assessments.getAttemptReview(scope, assessmentId, attemptId, user.userId);
   }
 
   @Post(':assessmentId/attempt')
