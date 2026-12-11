@@ -1,9 +1,12 @@
 import { indiaDayOf, localDay } from '@/tz';
 import { learnedToday, streakFromDays } from '@/common/achievements';
 import { courseStage } from '@/common/course-stages';
+import { completionBlocker, effectiveCompletionMethod } from '@/common/lesson-completion';
+import { lessonsRequired, normaliseCompletionRule } from '@/common/completion-rule';
 import { extensionSummary } from '@/common/due-date-extensions';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -675,7 +678,7 @@ export class LearnerService {
       const hasPassed =
         row.has_passed !== null ? Number(row.has_passed) === 1 : null;
       // The one rule every learner screen uses (course-status.ts, audit X1).
-      const status = courseStatus({ pct, hasAssessment, hasPassed });
+      const status = courseStatus({ pct, hasAssessment, hasPassed, ...ruleOf(row) });
       const progress =
         status === 'completed'
           ? 100
@@ -873,7 +876,7 @@ export class LearnerService {
       const bestScore = row.best_score !== null ? Number(row.best_score) : null;
       const hasAssessment = bestScore !== null || Number(row.assessment_count) > 0;
       const hasPassed = row.has_passed !== null ? Number(row.has_passed) === 1 : null;
-      const status = courseStatus({ pct, hasAssessment, hasPassed });
+      const status = courseStatus({ pct, hasAssessment, hasPassed, ...ruleOf(row) });
       // Shown figure: the assessment is one more step (owner, 2026-12-08).
       const progress =
         status === 'completed'
@@ -1299,6 +1302,22 @@ export class LearnerService {
       hasPassed,
     });
 
+    /*
+     * Complete by the one definition: a recorded rule completion (0108), else
+     * — with no rule — the shown figure reaching 100 as before. A course with
+     * a rule and no recorded completion is not complete, even at 100%.
+     */
+    const ruleFacts = thisRow ? ruleOf(thisRow) : { hasRule: false, ruleCompleted: false };
+    const courseIsComplete =
+      ruleFacts.ruleCompleted || (!ruleFacts.hasRule && progressPct === 100);
+    const courseRule = (() => {
+      try {
+        return normaliseCompletionRule((course as { completion_rule?: unknown }).completion_rule ?? null);
+      } catch {
+        return null;
+      }
+    })();
+
     // The course's real skill tags (not its free-text Tags), each marked
     // earned when the learner already holds it at that level.
     const [skills, courseResources] = await Promise.all([
@@ -1316,8 +1335,8 @@ export class LearnerService {
         locked: dueLock.locked,
         stored_due_date: dueLock.storedDueDate,
         extension: dueLock.extension,
-        status: progressPct === 100 ? 'completed' : 'active',
-        progress_percentage: progressPct,
+        status: courseIsComplete ? 'completed' : 'active',
+        progress_percentage: courseIsComplete ? 100 : Math.min(progressPct, 99),
         lessons_percentage: lessonsPct,
         granted_at: assignment.assignedAt,
         // Same due date, minutes left and early-bonus day the My Courses card
@@ -1332,7 +1351,11 @@ export class LearnerService {
         ...a,
         last_attempt: latestByAssessment.get(Number(a.id)) ?? null,
       })),
-      assessmentsUnlocked: totalLessons > 0 && completedLessons === totalLessons,
+      // Under a custom rule (0108) the assessments open once the rule's lesson
+      // share is done; otherwise once every lesson is.
+      assessmentsUnlocked:
+        totalLessons > 0 &&
+        completedLessons >= lessonsRequired(courseRule, totalLessons),
       pathLock,
       skills,
       course_resources: this.shapeCourseResources(courseResources),
@@ -1494,6 +1517,10 @@ export class LearnerService {
 
     assertLessonUnlocked(all, lessonId, Number(lesson.module_id));
 
+    // Starts the clock a `time_spent` completion method reads (0107). Only the
+    // first open counts; the Admin preview never reaches here.
+    await this.repository.recordLessonView(scope, userId, lessonId);
+
     return this.shapeLesson(lesson, all, resources, lessonId, false);
   }
 
@@ -1584,6 +1611,14 @@ export class LearnerService {
         document_name: lesson.document_name ?? null,
         document_mime: lesson.document_mime ?? null,
         document_size_bytes: lesson.document_size_bytes ?? null,
+        // A text lesson's article (0106), sanitised when it was saved, so the
+        // player can render it as-is. Null for every other type.
+        body_html: lesson.content_type === 'text' ? (lesson.body_html ?? null) : null,
+        // How this lesson completes (0107): the stored method or the type's
+        // default, and its threshold (percent or minutes). `manual` means the
+        // player shows a "Mark as complete" button instead of completing on open.
+        completion_method: effectiveCompletionMethod(lesson.content_type, lesson.completion_method),
+        completion_threshold: lesson.completion_threshold ?? null,
         module: { title: lesson.module_title },
         // Present only for a session lesson: there is nothing to play, so the
         // page shows when, where and with whom instead.
@@ -1690,6 +1725,20 @@ export class LearnerService {
       lessonId,
       Number(lesson.module_id),
     );
+
+    // The lesson's completion method (0107). A null method is today's rule
+    // and never blocks; a stricter one answers 409 with what is still needed.
+    if (lesson.completion_method) {
+      const progress = await this.repository.completionProgress(scope, userId, lessonId);
+      const blocker = completionBlocker({
+        contentType: lesson.content_type,
+        method: lesson.completion_method,
+        threshold: lesson.completion_threshold,
+        videoDurationSeconds: lesson.video_duration_seconds,
+        ...progress,
+      });
+      if (blocker) throw new ConflictException({ message: blocker, code: 'LESSON_COMPLETION_NOT_MET' });
+    }
 
     await this.repository.markLessonComplete(scope, userId, lessonId);
     // Finishing the last lesson can complete the course, and completing the
@@ -1854,6 +1903,7 @@ export class LearnerService {
         // A Live assessment counts even while untried, as on My Courses.
         hasAssessment: hasPassed !== null || Number(course.assessment_count) > 0,
         hasPassed,
+        ...ruleOf(course),
       });
       const status = ({
         assigned: 'not started',
@@ -2812,6 +2862,14 @@ export function completedOn(
 }
 
 /** The due-date lock summary for one `assignedCourses` row (0098). */
+/** The custom-completion-rule facts (0108) an assigned-course row carries. */
+function ruleOf(row: { has_completion_rule?: unknown; rule_completed?: unknown }) {
+  return {
+    hasRule: row.has_completion_rule === true,
+    ruleCompleted: row.rule_completed === true,
+  };
+}
+
 function lockSummaryOf(row: {
   overdue_locked?: boolean | null;
   ext_used?: number | null;

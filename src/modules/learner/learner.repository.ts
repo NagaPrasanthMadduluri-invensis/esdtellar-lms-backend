@@ -433,6 +433,8 @@ export class LearnerRepository {
       best_score: number | null;
       passing_score: number | null;
       has_passed: number | null;
+      has_completion_rule: boolean;
+      rule_completed: boolean;
       passed_at: string | null;
       assessment_count: number;
       certificate_id: number | null;
@@ -545,6 +547,12 @@ export class LearnerRepository {
         (SELECT MAX(t.is_passed) FROM user_assessment_attempts t
          JOIN assessments a ON a.id = t.assessment_id
          WHERE a.course_id = c.id AND t.user_id = ${userId}) AS has_passed,
+        -- Custom completion rule (0108): such a course is completed by its
+        -- recorded completion, never by the lesson percentage.
+        (c.completion_rule IS NOT NULL) AS has_completion_rule,
+        EXISTS (SELECT 1 FROM course_completions cc
+                 WHERE cc.course_id = c.id AND cc.user_id = ${userId}
+                   AND ${orgScope('cc', scope)} AND cc.by_rule) AS rule_completed,
         -- When the course's assessment was first passed: with the last lesson
         -- done, the later of the two is the day the course was completed
         -- (completion waits for the pass), shown on a completed card.
@@ -779,6 +787,9 @@ export class LearnerRepository {
       document_size_bytes: number | null;
       scorm_package_id: number | null;
       duration_minutes: number | null;
+      body_html: string | null;
+      completion_method: string | null;
+      completion_threshold: number | null;
       sort_order: number;
       module_title: string;
       course_id: number;
@@ -875,12 +886,49 @@ export class LearnerRepository {
       module_id: number;
       course_id: number;
       content_type: string;
+      completion_method: string | null;
+      completion_threshold: number | null;
+      video_duration_seconds: number | null;
     }>(sql`
-      SELECT l.id, l.module_id, l.content_type, cm.course_id FROM lessons l
+      SELECT l.id, l.module_id, l.content_type, cm.course_id,
+             l.completion_method, l.completion_threshold, l.video_duration_seconds
+      FROM lessons l
       JOIN course_modules cm ON cm.id = l.module_id
       WHERE l.id = ${lessonId} AND ${contentScope('l', scope)}
     `);
     return rows[0] ?? null;
+  }
+
+  /**
+   * What a completion method reads (0107): best watch time and minutes since
+   * the learner first opened the lesson. Activity, so the learner's org.
+   */
+  async completionProgress(scope: OrgScope, userId: number, lessonId: number) {
+    const rows = await this.db.all<{ watched_seconds: number | null; minutes_open: number | null }>(sql`
+      SELECT
+        (SELECT vp.watched_seconds FROM lesson_video_progress vp
+          WHERE vp.user_id = ${userId} AND vp.lesson_id = ${lessonId}
+            AND ${orgScope('vp', scope)}) AS watched_seconds,
+        (SELECT EXTRACT(EPOCH FROM (now() - lv.first_opened_at)) / 60 FROM lesson_views lv
+          WHERE lv.user_id = ${userId} AND lv.lesson_id = ${lessonId}
+            AND ${orgScope('lv', scope)}) AS minutes_open
+    `);
+    const row = rows[0];
+    return {
+      watchedSeconds: Number(row?.watched_seconds ?? 0),
+      minutesSinceFirstOpen: row?.minutes_open === null || row?.minutes_open === undefined
+        ? null
+        : Number(row.minutes_open),
+    };
+  }
+
+  /** First open of a lesson by a learner (0107). Later opens change nothing. */
+  async recordLessonView(scope: OrgScope, userId: number, lessonId: number): Promise<void> {
+    await this.db.execute(sql`
+      INSERT INTO lesson_views (organization_id, user_id, lesson_id)
+      VALUES (${scope.organizationId}, ${userId}, ${lessonId})
+      ON CONFLICT (user_id, lesson_id) DO NOTHING
+    `);
   }
 
   /** `user_lesson_completions` is an activity row — it takes the learner's org. */

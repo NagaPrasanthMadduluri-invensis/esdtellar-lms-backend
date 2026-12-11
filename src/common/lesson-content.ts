@@ -17,6 +17,8 @@
  *   image   ┘ lesson worth zero learning hours.
  *   link    a URL only — there is nothing to upload. Duration MANDATORY, same
  *           reason.
+ *   text    an article written in the editor (0106), stored on the lesson as
+ *           sanitised HTML. Duration MANDATORY, same reason as link.
  *   scorm   an uploaded package. Duration mandatory UNLESS the manifest
  *           declared one (§10.8); the service checks the package, not this
  *           table.
@@ -110,6 +112,17 @@ export const LESSON_CONTENT_TYPES: LessonContentType[] = [
     durationRequired: true,
     accept: '',
     hint: 'Opens in a new tab for the learner',
+  },
+  {
+    // An article written in the lesson editor (0106). Nothing to upload or
+    // link: the body is stored on the lesson, sanitised on write
+    // (`lesson-html.ts`). Duration MANDATORY — a page of text has no runtime.
+    key: 'text',
+    label: 'Text / Article',
+    upload: false,
+    durationRequired: true,
+    accept: '',
+    hint: 'Written in the editor: headings, lists, links, tables and images',
   },
   {
     key: 'scorm',

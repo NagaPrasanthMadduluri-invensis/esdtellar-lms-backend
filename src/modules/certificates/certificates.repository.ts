@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { and, count, desc, eq, inArray, max, sql } from 'drizzle-orm';
 
+import type { AssessmentFact } from '@/common/completion-rule';
 import { DatabaseService } from '@/database/database.service';
 import { contentScope, orgScope, type OrgScope } from '@/database/org-scope';
 import {
@@ -38,6 +39,24 @@ export interface CompletionSnapshot {
    * on the completion path would (§7.5).
    */
   courseName: string | null;
+  /**
+   * `courses.certificate_enabled` (0105). False: completion still counts
+   * everywhere, but `autoIssue` mints no certificate.
+   */
+  certificateEnabled: boolean;
+  /** `courses.completion_rule` (0108), as stored; null = the default rule. */
+  completionRule: unknown;
+  /**
+   * A completion under a custom rule is already recorded for this learner
+   * (`course_completions.by_rule`). Honoured whatever the rule says now, so a
+   * rule change never revokes a completion.
+   */
+  ruleCompletionRecorded: boolean;
+  /**
+   * Every assessment of the course with this learner's best result — read
+   * only when the course has a rule (the default rule needs the counts above).
+   */
+  assessments: AssessmentFact[];
 }
 
 @Injectable()
@@ -201,7 +220,24 @@ export class CertificatesRepository {
         and(eq(courses.id, courseId), courseIsVisible),
       );
 
+    const certificateEnabled = this.db
+      .select({ value: courses.certificateEnabled })
+      .from(courses)
+      .where(
+        and(eq(courses.id, courseId), courseIsVisible),
+      );
+
+    const rule = this.db
+      .select({ value: courses.completionRule })
+      .from(courses)
+      .where(
+        and(eq(courses.id, courseId), courseIsVisible),
+      );
+
     const rows = await this.db.all<{
+      completion_rule: unknown;
+      rule_completed: boolean | null;
+      certificate_enabled: number | null;
       total_lessons: number;
       completed_lessons: number;
       assessment_count: number;
@@ -219,9 +255,17 @@ export class CertificatesRepository {
         (${passedAttempts})    AS passed_count,
         (${sessionId})         AS session_id,
         (${externalCertificationId}) AS external_certification_id,
-        (${courseName})        AS course_name
+        (${courseName})        AS course_name,
+        (${certificateEnabled}) AS certificate_enabled,
+        (${rule})              AS completion_rule,
+        EXISTS (
+          SELECT 1 FROM course_completions cc
+          WHERE cc.course_id = ${courseId} AND cc.user_id = ${userId}
+            AND cc.organization_id = ${scope.organizationId} AND cc.by_rule
+        )                      AS rule_completed
     `);
     const row = rows[0];
+    const completionRule = row.completion_rule ?? null;
 
     return {
       totalLessons: Number(row.total_lessons),
@@ -235,7 +279,80 @@ export class CertificatesRepository {
           ? null
           : Number(row.external_certification_id),
       courseName: row.course_name ?? null,
+      // An unseen course reads NULL here; default to on, the old behaviour.
+      certificateEnabled: row.certificate_enabled === null || Number(row.certificate_enabled) === 1,
+      completionRule,
+      ruleCompletionRecorded: row.rule_completed === true,
+      assessments: completionRule
+        ? await this.assessmentFacts(scope, userId, courseId)
+        : [],
     };
+  }
+
+  /**
+   * Each assessment of the course with this learner's best percentage and
+   * whether any attempt passed. Activity is the learner's org (§10.12).
+   */
+  private async assessmentFacts(
+    scope: OrgScope,
+    userId: number,
+    courseId: number,
+  ): Promise<AssessmentFact[]> {
+    const rows = await this.db.all<{
+      id: number;
+      is_active: number;
+      best_score: number | null;
+      passed: boolean;
+    }>(sql`
+      SELECT a.id, a.is_active,
+             MAX(t.percentage) AS best_score,
+             COALESCE(BOOL_OR(t.is_passed = 1), false) AS passed
+      FROM assessments a
+      LEFT JOIN user_assessment_attempts t
+        ON t.assessment_id = a.id AND t.user_id = ${userId}
+       AND ${orgScope('t', scope)}
+       -- A free-text attempt awaiting review (0111) has a provisional
+       -- percentage: it counts for nothing until graded.
+       AND t.status <> 'pending_review'
+      WHERE a.course_id = ${courseId}
+      GROUP BY a.id, a.is_active
+    `);
+    return rows.map((r) => ({
+      id: Number(r.id),
+      isActive: Number(r.is_active) === 1,
+      bestScore: r.best_score === null ? null : Number(r.best_score),
+      passed: r.passed === true,
+    }));
+  }
+
+  async courseHasCompletionRule(courseId: number): Promise<boolean> {
+    const rows = await this.db.all<{ has: boolean }>(sql`
+      SELECT completion_rule IS NOT NULL AS has FROM courses WHERE id = ${courseId}
+    `);
+    return rows[0]?.has === true;
+  }
+
+  /**
+   * Records that a learner completed a course (0108). Exactly once per
+   * (org, user, course): returns true only for the call that inserted the row,
+   * which is what makes the "Course completed" notification fire once. A later
+   * completion under a rule upgrades the row to `by_rule` without counting as
+   * a new completion.
+   */
+  async recordCompletion(
+    scope: OrgScope,
+    userId: number,
+    courseId: number,
+    byRule: boolean,
+  ): Promise<boolean> {
+    const rows = await this.db.all<{ inserted: boolean }>(sql`
+      INSERT INTO course_completions (organization_id, user_id, course_id, by_rule)
+      VALUES (${scope.organizationId}, ${userId}, ${courseId}, ${byRule})
+      ON CONFLICT (organization_id, user_id, course_id)
+        DO UPDATE SET by_rule = course_completions.by_rule OR EXCLUDED.by_rule
+      RETURNING (xmax = 0) AS inserted
+    `);
+    return rows[0]?.inserted === true;
   }
 
   /** Existence checks for a manual issue — cheap, explicit column lists. */

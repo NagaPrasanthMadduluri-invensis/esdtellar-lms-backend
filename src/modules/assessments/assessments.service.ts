@@ -437,6 +437,12 @@ export class AssessmentsService {
 
     // Passing can complete the course. Best-effort — never breaks the attempt.
     if (isPassed === 1) await this.onAttemptPassed(scope, userId, courseId);
+    // A custom completion rule (0108) may ask for a min_score below the
+    // assessment's own pass mark, so a graded non-pass can complete such a
+    // course. Default-rule courses are untouched.
+    else if (!pending && (await this.certificates.courseHasCompletionRule(courseId))) {
+      await this.onAttemptPassed(scope, userId, courseId);
+    }
 
     return {
       result: {
@@ -584,7 +590,12 @@ export class AssessmentsService {
 
     // The learner's course can complete now. The grader's scope is the
     // learner's organization: findAttempt is org-scoped on the attempt.
-    if (outcome.is_passed === 1) {
+    // A non-pass only where a custom rule could still be met (0108), as in
+    // submitAttempt.
+    if (
+      outcome.is_passed === 1 ||
+      (await this.certificates.courseHasCompletionRule(Number(attempt.course_id)))
+    ) {
       await this.onAttemptPassed(scope, Number(attempt.user_id), Number(attempt.course_id));
     }
 

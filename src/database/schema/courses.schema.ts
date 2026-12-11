@@ -1,6 +1,7 @@
 import {
   index,
   integer,
+  jsonb,
   pgTable,
   serial,
   text,
@@ -126,6 +127,19 @@ export const courses = pgTable(
      * backfills; a later migration sets NOT NULL once every read/write uses it.
      */
     publicId: uuid('public_id').defaultRandom(),
+    /**
+     * Does completing this course issue a certificate? (0105) 1 by default —
+     * every course did before the column existed. 0 still completes the
+     * course everywhere; only the certificate is skipped.
+     */
+    certificateEnabled: integer('certificate_enabled').notNull().default(1),
+    /** Short strings shown on the learner's course page (0105). Max 10 x 200. */
+    learningObjectives: jsonb('learning_objectives').$type<string[]>().notNull().default([]),
+    /**
+     * Custom completion rule (0108), validated by `common/completion-rule.ts`.
+     * Null = the default rule (all lessons, every active assessment passed).
+     */
+    completionRule: jsonb('completion_rule').$type<Record<string, unknown> | null>(),
     createdAt: timestamp('created_at', { mode: 'string', withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -225,6 +239,18 @@ export const lessons = pgTable(
      * own measured time instead (§10.4).
      */
     durationMinutes: integer('duration_minutes'),
+    /**
+     * The body of a `text` lesson (0106): HTML sanitised on write
+     * (`common/lesson-html.ts`). Null for every other type.
+     */
+    bodyHtml: text('body_html'),
+    /**
+     * How the lesson counts as complete (0107): null = the type's default
+     * (today's behaviour); see `common/lesson-completion.ts`.
+     */
+    completionMethod: text('completion_method'),
+    /** Percent (viewed_percent) or minutes (time_spent); null otherwise. */
+    completionThreshold: integer('completion_threshold'),
     sortOrder: integer('sort_order').notNull().default(0),
     isPreview: integer('is_preview').notNull().default(0),
     isActive: integer('is_active').notNull().default(1),

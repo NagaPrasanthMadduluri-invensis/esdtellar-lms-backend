@@ -14,6 +14,7 @@ import * as QRCode from 'qrcode';
 
 import type { OrgScope } from '@/database/org-scope';
 import { buildCertificateCode } from '@/common/certificate-branding';
+import { normaliseCompletionRule, ruleShortfall } from '@/common/completion-rule';
 import { ActivityService } from '@/modules/activity/activity.service';
 import type { AuthenticatedUser } from '@/common/types/authenticated-request';
 import { NotificationsService } from '@/modules/notifications/notifications.service';
@@ -115,6 +116,30 @@ export class CertificatesService {
     const { totalLessons, completedLessons, hasAssessment, hasPassed } =
       snapshot;
 
+    /*
+     * Custom completion rules (0108). A completion already recorded under a
+     * rule stands whatever the rule says now — a rule change applies to new
+     * completions only. Otherwise a course with a rule is judged by it; a
+     * course without one falls through to the default rule below, unchanged.
+     */
+    const finalScore = hasAssessment ? snapshot.bestScore : null;
+    if (snapshot.ruleCompletionRecorded) {
+      return { complete: true, reason: null, finalScore };
+    }
+    const rule = snapshot.completionRule
+      ? normaliseCompletionRule(snapshot.completionRule)
+      : null;
+    if (rule) {
+      const shortfall = ruleShortfall(rule, {
+        totalLessons,
+        completedLessons,
+        assessments: snapshot.assessments ?? [],
+      });
+      return shortfall
+        ? { complete: false, reason: shortfall, finalScore: null }
+        : { complete: true, reason: null, finalScore };
+    }
+
     if (totalLessons === 0) {
       return { complete: false, reason: 'no_lessons', finalScore: null };
     }
@@ -181,7 +206,9 @@ export class CertificatesService {
         userId,
         courseId,
       );
-      if (existing) return null;
+      // An existing certificate (even a revoked one) still means "issue
+      // nothing", as before — but it no longer returns early: the completion
+      // itself must be recorded below (0108) whatever the certificate state.
 
       const snapshot = await this.repository.getCompletionSnapshot(
         scope,
@@ -204,6 +231,32 @@ export class CertificatesService {
 
       const verdict = this.evaluate(snapshot);
       if (!verdict.complete) return null;
+
+      /*
+       * Record the completion (0108) — once per learner and course. Under a
+       * custom rule this row IS the completion every reader honours; for a
+       * default-rule course it is informational. `firstCompletion` is true
+       * only for the call that inserted it, so the "Course completed"
+       * notification below fires exactly once. A learner who already holds a
+       * certificate (completed before this table existed) is not re-notified.
+       */
+      const firstCompletion =
+        (await this.repository.recordCompletion(
+          scope,
+          userId,
+          courseId,
+          snapshot.completionRule !== null && snapshot.completionRule !== undefined,
+        )) && !existing;
+
+      // Certificate switched off on this course (0105): the course completes
+      // — every reader says so — but nothing is minted. The learner is still
+      // told, once.
+      if (!snapshot.certificateEnabled) {
+        if (firstCompletion) this.notifyCourseCompleted(scope, userId, courseId, snapshot.courseName, verdict.finalScore);
+        return null;
+      }
+
+      if (existing) return null;
 
       // `certificates` is an activity table — it takes the learner's org,
       // which is exactly what `scope` is here: the caller is the learner
@@ -229,20 +282,9 @@ export class CertificatesService {
        * the product uses (§10.11). Putting it on the lesson-complete write
        * would fire on every lesson instead of on the last one.
        */
-      void this.notifications.notify({
-        userIds: [userId],
-        organizationId: scope.organizationId,
-        type: 'course_completed',
-        title: `Course completed: ${snapshot.courseName ?? 'your course'}`,
-        body:
-          verdict.finalScore !== null
-            ? `Final score ${verdict.finalScore}%. Well done.`
-            : 'Well done.',
-        link: '/my-courses',
-        subjectType: 'course',
-        subjectId: courseId,
-        actorName: 'Edstellar',
-      });
+      if (firstCompletion) {
+        this.notifyCourseCompleted(scope, userId, courseId, snapshot.courseName, verdict.finalScore);
+      }
 
       void this.notifications.notify({
         userIds: [userId],
@@ -282,6 +324,35 @@ export class CertificatesService {
       );
       return null;
     }
+  }
+
+  /** Does the course have a custom completion rule (0108)? */
+  async courseHasCompletionRule(courseId: number): Promise<boolean> {
+    return this.repository.courseHasCompletionRule(courseId);
+  }
+
+  /** "Course completed" — fired once per learner and course (see autoIssue). */
+  private notifyCourseCompleted(
+    scope: OrgScope,
+    userId: number,
+    courseId: number,
+    courseName: string | null,
+    finalScore: number | null,
+  ): void {
+    void this.notifications.notify({
+      userIds: [userId],
+      organizationId: scope.organizationId,
+      type: 'course_completed',
+      title: `Course completed: ${courseName ?? 'your course'}`,
+      body:
+        finalScore !== null
+          ? `Final score ${finalScore}%. Well done.`
+          : 'Well done.',
+      link: '/my-courses',
+      subjectType: 'course',
+      subjectId: courseId,
+      actorName: 'Edstellar',
+    });
   }
 
   /**

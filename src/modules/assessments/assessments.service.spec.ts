@@ -276,7 +276,7 @@ function makeGradingService(repoOverrides: Record<string, any> = {}) {
     listOptionsForQuestion: jest.fn().mockResolvedValue([]),
     ...repoOverrides,
   } as any;
-  const certificates = { autoIssue: jest.fn().mockResolvedValue(null) } as any;
+  const certificates = { autoIssue: jest.fn().mockResolvedValue(null), courseHasCompletionRule: jest.fn().mockResolvedValue(false) } as any;
   const journeys = { onCourseProgress: jest.fn().mockResolvedValue(undefined) } as any;
   const competencies = { onCourseCompleted: jest.fn().mockResolvedValue(undefined) } as any;
   const gate = { assertUnlocked: jest.fn().mockResolvedValue(undefined) } as any;

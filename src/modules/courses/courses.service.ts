@@ -13,6 +13,14 @@ import {
   durationRequiredFor,
   isDocumentLike,
 } from '@/common/lesson-content';
+import { hasLessonBody, sanitizeLessonHtml } from '@/common/lesson-html';
+import {
+  CompletionRuleError,
+  normaliseCompletionRule,
+  ruleAssessmentIds,
+  type CompletionRule,
+} from '@/common/completion-rule';
+import { effectiveCompletionMethod, resolveCompletionSettings } from '@/common/lesson-completion';
 
 /** Below this, a course with enrolments is flagged as needing attention. */
 const LOW_COMPLETION_PCT = 40;
@@ -97,6 +105,7 @@ export class CoursesService {
     videoKey?: string | null;
     scormPackageId: number | null;
     durationMinutes: number | null;
+    bodyHtml?: string | null;
   }): void {
     const { contentType, contentUrl, documentKey, durationMinutes } = lesson;
     const type = contentTypeOf(contentType);
@@ -112,6 +121,13 @@ export class CoursesService {
       if (!contentUrl) {
         throw new UnprocessableEntityException(
           'Enter the URL this lesson links to.',
+        );
+      }
+    } else if (contentType === 'text') {
+      // Checked on the SANITISED body: a body that was all <script> is empty.
+      if (!hasLessonBody(lesson.bodyHtml)) {
+        throw new UnprocessableEntityException(
+          'Write the text of this lesson.',
         );
       }
     } else if (contentType === 'video') {
@@ -142,6 +158,22 @@ export class CoursesService {
     }
   }
 
+
+  /**
+   * The completion method + threshold to store (0107), checked against the
+   * lesson's MERGED type so a type change cannot leave an impossible method.
+   */
+  private completionSettings(
+    contentType: string,
+    method: string | null,
+    threshold: number | null,
+  ) {
+    try {
+      return resolveCompletionSettings(contentType, method, threshold);
+    } catch (error) {
+      throw new UnprocessableEntityException((error as Error).message);
+    }
+  }
 
   /* ── Lesson resources ───────────────────────────────────────────────────
      Supporting material alongside a lesson's primary content: the slide deck
@@ -454,11 +486,19 @@ export class CoursesService {
     feedbackTemplateId?: number | null;
     selfEnrol?: number | null;
     archivedAt?: string | null;
+    publicId?: string | null;
+    certificateEnabled?: number | null;
+    learningObjectives?: unknown;
+    completionRule?: unknown;
     createdAt: unknown;
     updatedAt: unknown;
   }) {
     return {
       id: course.id,
+      // The UUID the UI routes by (/admin/courses/<uuid>, 0046). The list
+      // always carried it; create, read and update now do too, so "Add
+      // course" can navigate straight to the new course without a list call.
+      public_id: course.publicId ?? null,
       organization_id: course.organizationId,
       name: course.name,
       description: course.description,
@@ -485,6 +525,13 @@ export class CoursesService {
       // Self-enrolment (0035). Defaults to off, so a course nobody has opened
       // reads as closed rather than as unset.
       self_enrol: Number(course.selfEnrol ?? 0) === 1,
+      // 0105. On unless switched off, as every course was before the flag.
+      certificate_enabled: Number(course.certificateEnabled ?? 1) === 1,
+      learning_objectives: Array.isArray(course.learningObjectives)
+        ? (course.learningObjectives as string[])
+        : [],
+      // 0108. Null = the default rule (every lesson, every active assessment).
+      completion_rule: course.completionRule ?? null,
       archived_at: course.archivedAt ?? null,
       created_at: course.createdAt,
       updated_at: course.updatedAt,
@@ -502,8 +549,42 @@ export class CoursesService {
     };
   }
 
+  /**
+   * Validates a completion rule (0108) for this course: its shape, and that
+   * every assessment it names belongs to the course. 422 otherwise.
+   */
+  private async assertCompletionRule(
+    courseId: number | null,
+    input: unknown,
+  ): Promise<CompletionRule | null> {
+    let rule: CompletionRule | null;
+    try {
+      rule = normaliseCompletionRule(input);
+    } catch (error) {
+      if (error instanceof CompletionRuleError) {
+        throw new UnprocessableEntityException(error.message);
+      }
+      throw error;
+    }
+    const named = ruleAssessmentIds(rule);
+    if (named.length > 0) {
+      const own = new Set(
+        courseId === null ? [] : await this.repository.courseAssessmentIds(courseId),
+      );
+      const foreign = named.filter((id) => !own.has(id));
+      if (foreign.length > 0) {
+        throw new UnprocessableEntityException(
+          `completion_rule names an assessment that is not part of this course: ${foreign.join(', ')}`,
+        );
+      }
+    }
+    return rule;
+  }
+
   /** Content: takes the OWNER's org — `scope.organizationId` for the admin creating it. */
   async create(scope: OrgScope, dto: CourseDto, actor?: AuthenticatedUser) {
+    // A new course has no assessments yet, so a rule can only shape lessons.
+    const completionRule = await this.assertCompletionRule(null, dto.completion_rule ?? null);
     const course = await this.repository.createCourse({
       organizationId: scope.organizationId,
       name: dto.name,
@@ -528,6 +609,9 @@ export class CoursesService {
       feedbackTemplateId: dto.feedback_template_id ?? null,
       // Closed unless the admin says otherwise, matching the column default.
       selfEnrol: dto.self_enrol ?? false,
+      certificateEnabled: dto.certificate_enabled ?? true,
+      learningObjectives: dto.learning_objectives ?? [],
+      completionRule: completionRule as Record<string, unknown> | null,
     });
 
     await this.activity.record(scope, {
@@ -780,7 +864,30 @@ export class CoursesService {
           ? null
           : this.media.assertCourseThumbnail(dto.thumbnail_url);
 
+    /*
+     * Completion rule (0108). Omitted keeps it. A CHANGED rule applies to new
+     * completions only: everyone complete under the current definition is
+     * recorded first, so tightening a rule never takes a completion away
+     * (plan decision 2026-12-11; see migration 0108).
+     */
+    let completionRule = existing.completionRule ?? null;
+    if (dto.completion_rule !== undefined) {
+      const next = await this.assertCompletionRule(courseId, dto.completion_rule);
+      const current = (() => {
+        try {
+          return normaliseCompletionRule(existing.completionRule ?? null);
+        } catch {
+          return null;
+        }
+      })();
+      if (JSON.stringify(next) !== JSON.stringify(current)) {
+        await this.repository.recordCurrentCompletions(courseId);
+      }
+      completionRule = next as Record<string, unknown> | null;
+    }
+
     const course = await this.repository.updateCourse(scope, courseId, {
+      completionRule,
       name: dto.name,
       description: dto.description ?? null,
       thumbnailUrl,
@@ -811,6 +918,16 @@ export class CoursesService {
         dto.self_enrol === undefined
           ? existing.selfEnrol === 1
           : dto.self_enrol,
+      // 0105 — omitted keeps the stored value, never a reset (PUT is a full
+      // replace for the fields it names, and older clients name neither).
+      certificateEnabled:
+        dto.certificate_enabled === undefined
+          ? existing.certificateEnabled === 1
+          : dto.certificate_enabled,
+      learningObjectives:
+        dto.learning_objectives === undefined
+          ? (existing.learningObjectives ?? [])
+          : dto.learning_objectives,
     });
 
     // Only once the row is written, and only for the picture it no longer
@@ -975,6 +1092,12 @@ export class CoursesService {
         // The field the authoring UI actually branches on. Derived here so
         // the browser never has to know that "staged" means a null module.
         staged: r.module_id === null,
+        // 0107: the stored method is null for "the type's default"; this is
+        // what that default resolves to, so the editor can show it.
+        completion_method_effective: effectiveCompletionMethod(
+          String(r.content_type),
+          (r.completion_method as string | null) ?? null,
+        ),
       })),
     };
   }
@@ -1116,13 +1239,19 @@ export class CoursesService {
     const videoKey = contentType === 'video' ? (dto.video_key ?? null) : null;
     if (videoKey) await this.media.verifyUploadedVideo(videoKey);
 
+    // A text lesson's body, sanitised before anything validates or stores it
+    // (0106). Every other type keeps none.
+    const isText = contentType === 'text';
+    const bodyHtml = isText && dto.body_html ? sanitizeLessonHtml(dto.body_html) : null;
+
     this.assertLessonContent({
       contentType,
-      contentUrl: dto.content_url ?? null,
+      contentUrl: isText ? null : (dto.content_url ?? null),
       documentKey,
       videoKey,
       scormPackageId: dto.scorm_package_id ?? null,
       durationMinutes: dto.duration_minutes ?? null,
+      bodyHtml,
     });
 
     // A SCORM package referenced from the body must belong to this
@@ -1134,15 +1263,25 @@ export class CoursesService {
       await this.scorm.assertPackageInScope(scope, dto.scorm_package_id);
     }
 
+    const completion = this.completionSettings(
+      contentType,
+      dto.completion_method ?? null,
+      dto.completion_threshold ?? null,
+    );
+
     const lesson = await this.repository.createLesson({
+      completionMethod: completion.method,
+      completionThreshold: completion.threshold,
       organizationId: scope.organizationId,
       courseId,
       moduleId,
       title: dto.title,
       description: dto.description ?? null,
       contentType,
-      // A lesson is either a URL or a SCORM package, never both.
-      contentUrl: isScorm ? null : (dto.content_url ?? null),
+      // A lesson is either a URL or a SCORM package, never both; a text
+      // lesson is its body.
+      contentUrl: isScorm || isText ? null : (dto.content_url ?? null),
+      bodyHtml,
       scormPackageId: isScorm ? (dto.scorm_package_id ?? null) : null,
       documentKey,
       documentName: documentKey ? (dto.document_name ?? null) : null,
@@ -1181,11 +1320,18 @@ export class CoursesService {
     const isScorm = contentType === 'scorm';
     const isDocument = isDocumentLike(contentType);
 
-    const contentUrl = isScorm
+    const isText = contentType === 'text';
+    const contentUrl = isScorm || isText
       ? null
       : dto.content_url !== undefined
         ? dto.content_url
         : current.contentUrl;
+    // Omitted keeps the stored body; a lesson that is no longer text keeps none.
+    const bodyHtml = !isText
+      ? null
+      : dto.body_html !== undefined
+        ? (dto.body_html ? sanitizeLessonHtml(dto.body_html) : null)
+        : current.bodyHtml;
     const durationMinutes =
       dto.duration_minutes !== undefined
         ? dto.duration_minutes
@@ -1237,6 +1383,7 @@ export class CoursesService {
             : current.scormPackageId)
         : null,
       durationMinutes,
+      bodyHtml,
     });
 
     // Same guard as createLesson: an id arriving in the body is caller-supplied
@@ -1247,12 +1394,47 @@ export class CoursesService {
       await this.scorm.assertPackageInScope(scope, dto.scorm_package_id);
     }
 
+    /*
+     * Completion method (0107). Omitted keeps the stored value — unless the
+     * type changed and the stored method does not fit the new type, in which
+     * case it falls back to the new type's default rather than refusing an
+     * edit the admin did not make. An explicit value is always validated.
+     */
+    let completion: { method: string | null; threshold: number | null };
+    if (dto.completion_method !== undefined) {
+      completion = this.completionSettings(
+        contentType,
+        dto.completion_method,
+        dto.completion_threshold !== undefined
+          ? dto.completion_threshold
+          : current.completionThreshold,
+      );
+    } else {
+      try {
+        completion = resolveCompletionSettings(
+          contentType,
+          current.completionMethod,
+          dto.completion_threshold !== undefined
+            ? dto.completion_threshold
+            : current.completionThreshold,
+        );
+      } catch (error) {
+        if (contentType === current.contentType) {
+          throw new UnprocessableEntityException((error as Error).message);
+        }
+        completion = { method: null, threshold: null };
+      }
+    }
+
     const lesson = await this.repository.updateLesson(scope, lessonId, {
+      completionMethod: completion.method,
+      completionThreshold: completion.threshold,
       title: dto.title ?? current.title,
       description:
         dto.description !== undefined ? dto.description : current.description,
       contentType,
       contentUrl,
+      bodyHtml,
       scormPackageId: isScorm
         ? dto.scorm_package_id !== undefined
           ? dto.scorm_package_id

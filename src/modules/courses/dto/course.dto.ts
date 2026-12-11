@@ -1,10 +1,12 @@
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsBoolean,
   IsIn,
   IsInt,
+  IsObject,
   IsOptional,
   IsString,
   MaxLength,
@@ -19,6 +21,8 @@ import {
 } from '@/common/content-limits';
 import { COURSE_CATEGORIES, RENEWAL_MONTHS } from '@/common/course-taxonomy';
 import { LESSON_CONTENT_KEYS } from '@/common/lesson-content';
+import { TEXT_BODY_MAX_LENGTH } from '@/common/lesson-html';
+import { COMPLETION_METHODS } from '@/common/lesson-completion';
 
 const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
@@ -38,6 +42,19 @@ const nullable = ({ value }: { value: unknown }) => {
 const keepUndefined = ({ value }: { value: unknown }) => {
   if (value === undefined) return undefined;
   return nullable({ value });
+};
+
+export const LEARNING_OBJECTIVES_MAX = 10;
+export const LEARNING_OBJECTIVE_MAX_LENGTH = 200;
+
+/** null clears; strings are trimmed and blanks dropped; anything else is left for the validators. */
+const objectivesList = ({ value }: { value: unknown }) => {
+  if (value === undefined) return undefined;
+  if (value === null) return [];
+  if (!Array.isArray(value)) return value;
+  return value
+    .map((v) => (typeof v === 'string' ? v.trim() : v))
+    .filter((v) => v !== '');
 };
 
 export class CourseDto {
@@ -129,6 +146,42 @@ export class CourseDto {
    * two are additive, which is why this is a flag and not a mode.
    */
   @IsOptional() @IsBoolean() self_enrol?: boolean;
+
+  /**
+   * Does completing the course issue a certificate? (0105)
+   *
+   * Omitted means "leave it alone" on update and `true` on create — the
+   * behaviour of every course before the flag existed. False still completes
+   * the course (hours, points, skills, paths, the notification); only the
+   * certificate is skipped.
+   */
+  @IsOptional() @IsBoolean() certificate_enabled?: boolean;
+
+  /**
+   * Up to ten short objectives shown on the learner's course page (0105).
+   * Trimmed, blanks dropped; `null` or `[]` clears them; omitted leaves them.
+   */
+  @IsOptional()
+  @Transform(objectivesList)
+  @IsArray({ message: 'learning_objectives must be a list of short texts' })
+  @ArrayMaxSize(LEARNING_OBJECTIVES_MAX, {
+    message: `learning_objectives can hold at most ${LEARNING_OBJECTIVES_MAX} items`,
+  })
+  @IsString({ each: true, message: 'each learning objective must be text' })
+  @MaxLength(LEARNING_OBJECTIVE_MAX_LENGTH, {
+    each: true,
+    message: `each learning objective must be at most ${LEARNING_OBJECTIVE_MAX_LENGTH} characters`,
+  })
+  learning_objectives?: string[];
+
+  /**
+   * Custom completion rule (0108), or null for the default rule. Its shape is
+   * validated by the service (`common/completion-rule.ts`), which answers 422
+   * naming what is wrong. Omitted on update leaves it alone.
+   */
+  @IsOptional()
+  @IsObject({ message: 'completion_rule must be an object or null' })
+  completion_rule?: Record<string, unknown> | null;
 }
 
 /** Which courses the admin library is asking for. */
@@ -206,6 +259,34 @@ export class CreateLessonDto {
   @IsOptional() @IsInt() duration_minutes?: number | null;
 
   /**
+   * The body of a `text` lesson (0106). Sanitised by the service before it is
+   * stored; ignored (and cleared) for every other type. On update, omitted
+   * means "leave it alone".
+   */
+  @IsOptional()
+  @Transform(keepUndefined)
+  @IsString({ message: 'body_html must be text' })
+  @MaxLength(TEXT_BODY_MAX_LENGTH, { message: `body_html must be at most ${TEXT_BODY_MAX_LENGTH} characters` })
+  body_html?: string | null;
+
+  /**
+   * How the lesson counts as complete (0107). Null = the type's default
+   * (today's behaviour). Which methods a type allows, and the threshold each
+   * needs, is checked by the service against the merged lesson
+   * (`common/lesson-completion.ts`). On update, omitted means "leave it".
+   */
+  @IsOptional()
+  @IsIn([...COMPLETION_METHODS, null], {
+    message: `completion_method must be one of: ${COMPLETION_METHODS.join(', ')}`,
+  })
+  completion_method?: string | null;
+
+  /** Percent for viewed_percent (1-100), minutes for time_spent (1-600). */
+  @IsOptional()
+  @IsInt({ message: 'completion_threshold must be a whole number' })
+  completion_threshold?: number | null;
+
+  /**
    * The primary document, when this lesson IS a document and it was uploaded.
    * The key comes from `POST /admin/media/document/presign`; the service
    * proves the object exists in storage before recording it. A document that
@@ -254,6 +335,34 @@ export class UpdateLessonDto {
   @IsOptional() @Transform(nullable) content_url?: string | null;
   @IsOptional() @IsInt() scorm_package_id?: number | null;
   @IsOptional() @IsInt() duration_minutes?: number | null;
+
+  /**
+   * The body of a `text` lesson (0106). Sanitised by the service before it is
+   * stored; ignored (and cleared) for every other type. On update, omitted
+   * means "leave it alone".
+   */
+  @IsOptional()
+  @Transform(keepUndefined)
+  @IsString({ message: 'body_html must be text' })
+  @MaxLength(TEXT_BODY_MAX_LENGTH, { message: `body_html must be at most ${TEXT_BODY_MAX_LENGTH} characters` })
+  body_html?: string | null;
+
+  /**
+   * How the lesson counts as complete (0107). Null = the type's default
+   * (today's behaviour). Which methods a type allows, and the threshold each
+   * needs, is checked by the service against the merged lesson
+   * (`common/lesson-completion.ts`). On update, omitted means "leave it".
+   */
+  @IsOptional()
+  @IsIn([...COMPLETION_METHODS, null], {
+    message: `completion_method must be one of: ${COMPLETION_METHODS.join(', ')}`,
+  })
+  completion_method?: string | null;
+
+  /** Percent for viewed_percent (1-100), minutes for time_spent (1-600). */
+  @IsOptional()
+  @IsInt({ message: 'completion_threshold must be a whole number' })
+  completion_threshold?: number | null;
 
   /**
    * The primary document, when this lesson IS a document and it was uploaded.
