@@ -311,6 +311,9 @@ export class CertificatesRepository {
       LEFT JOIN user_assessment_attempts t
         ON t.assessment_id = a.id AND t.user_id = ${userId}
        AND ${orgScope('t', scope)}
+       -- A free-text attempt awaiting review (0111) has a provisional
+       -- percentage: it counts for nothing until graded.
+       AND t.status <> 'pending_review'
       WHERE a.course_id = ${courseId}
       GROUP BY a.id, a.is_active
     `);
@@ -320,6 +323,13 @@ export class CertificatesRepository {
       bestScore: r.best_score === null ? null : Number(r.best_score),
       passed: r.passed === true,
     }));
+  }
+
+  async courseHasCompletionRule(courseId: number): Promise<boolean> {
+    const rows = await this.db.all<{ has: boolean }>(sql`
+      SELECT completion_rule IS NOT NULL AS has FROM courses WHERE id = ${courseId}
+    `);
+    return rows[0]?.has === true;
   }
 
   /**

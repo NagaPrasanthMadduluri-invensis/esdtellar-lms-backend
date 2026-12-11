@@ -321,4 +321,34 @@ describe('course management', () => {
       expect((await agent.get(`/api/learner/courses/${course.id}`).expect(200)).body.enrollment.status).toBe('completed');
     });
   });
+
+  describe('item 6: assessment requirements', () => {
+    type Q = { id: number; options: { id: number; option_text: string }[] };
+    it('a min_score below the pass mark completes on a non-passing attempt; an unmet one does not', async () => {
+      const course = await buildCourse(adminA, { lessons: 1 });
+      const { body: { assessment: a } } = await adminA.post(`/api/admin/courses/${course.id}/assessments`).send({ title: 'Final', passing_score: 80 }).expect(201);
+      await adminA.post(`/api/admin/assessments/${a.id}/questions`).send({ question_text: 'Capital of France?', question_type: 'mcq', options: [{ option_text: 'Paris', is_correct: true }, { option_text: 'Rome' }] }).expect(201);
+      await adminA.post(`/api/admin/assessments/${a.id}/questions`).send({ question_text: 'Sky is blue', question_type: 'truefalse', options: [{ option_text: 'True', is_correct: true }, { option_text: 'False' }] }).expect(201);
+      await adminA.post(`/api/admin/assessments/${a.id}/attach`).expect(200);
+      await adminA.put(`/api/admin/courses/${course.id}`).send({ name: course.name, completion_rule: { assessments: [{ assessment_id: a.id, min_score: 50 }] } }).expect(200);
+      const [{ public_id: pub }] = await dbQuery('SELECT public_id FROM assessments WHERE id = $1', [a.id]);
+
+      const { me, agent } = await freshLearner(app, adminA);
+      await assign(adminA, course.id, [me.id]);
+      await agent.post(`/api/learner/lessons/${course.lessonIds[0]}/complete`).expect((r) => ok(r));
+      expect(await dbQuery('SELECT id FROM certificates WHERE user_id = $1 AND course_id = $2', [me.id, course.id])).toHaveLength(0);
+
+      const view = await agent.get(`/api/learner/assessments/${pub}`).expect(200);
+      const [q1, q2] = view.body.questions as Q[];
+      const opt = (q: Q, t: string) => q.options.find((o) => o.option_text === t)!.id;
+      // 0% — below min_score: nothing.
+      await agent.post(`/api/learner/assessments/${pub}/attempt`).send({ answers: [{ question_id: q1.id, selected_option_id: opt(q1, 'Rome') }, { question_id: q2.id, selected_option_id: opt(q2, 'False') }] }).expect(200);
+      expect(await dbQuery('SELECT id FROM certificates WHERE user_id = $1 AND course_id = $2', [me.id, course.id])).toHaveLength(0);
+      // 50% — fails the assessment's 80% pass mark, meets the rule's 50.
+      const half = await agent.post(`/api/learner/assessments/${pub}/attempt`).send({ answers: [{ question_id: q1.id, selected_option_id: opt(q1, 'Paris') }, { question_id: q2.id, selected_option_id: opt(q2, 'False') }] }).expect(200);
+      expect(half.body.result).toEqual(expect.objectContaining({ percentage: 50, is_passed: false }));
+      expect(await dbQuery('SELECT id FROM certificates WHERE user_id = $1 AND course_id = $2', [me.id, course.id])).toHaveLength(1);
+      expect((await agent.get(`/api/learner/courses/${course.id}`).expect(200)).body.enrollment.status).toBe('completed');
+    });
+  });
 });

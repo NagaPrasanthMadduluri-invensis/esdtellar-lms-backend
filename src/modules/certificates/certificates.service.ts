@@ -326,6 +326,11 @@ export class CertificatesService {
     }
   }
 
+  /** Does the course have a custom completion rule (0108)? */
+  async courseHasCompletionRule(courseId: number): Promise<boolean> {
+    return this.repository.courseHasCompletionRule(courseId);
+  }
+
   /** "Course completed" — fired once per learner and course (see autoIssue). */
   private notifyCourseCompleted(
     scope: OrgScope,
