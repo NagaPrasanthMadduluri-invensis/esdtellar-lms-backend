@@ -1,4 +1,5 @@
 import { DEFAULT_YEARLY_HOURS_GOAL, monthlyGoalFromYearly, yearlyGoal } from '@/common/hours-goal';
+import { DEFAULT_TIME_ZONE } from '@/common/company-profile';
 import { referenceNow } from '@/modules/learning-hours/periods';
 import {
   ConflictException,
@@ -211,12 +212,13 @@ export class OrganizationsService implements OnModuleInit {
 
     const contract = contractState(row.contract_end);
     const seats = await this.seats.usage(scope);
-    const [communityEnabled, leaderboard, defaultLocale, linkedinPageId, storedGoal] = await Promise.all([
+    const [communityEnabled, leaderboard, defaultLocale, linkedinPageId, storedGoal, profile] = await Promise.all([
       this.repository.getCommunityEnabled(scope.organizationId),
       this.repository.getLeaderboardSettings(scope.organizationId),
       this.repository.getDefaultLocale(scope.organizationId),
       this.repository.getLinkedInPageId(scope.organizationId),
       this.repository.getYearlyHoursGoal(scope.organizationId),
+      this.repository.getCompanyProfile(scope.organizationId),
     ]);
 
     return {
@@ -250,6 +252,24 @@ export class OrganizationsService implements OnModuleInit {
         monthly_hours_goal: monthlyGoalFromYearly(storedGoal),
         goal_year: referenceNow().getFullYear(),
         created_at: row.created_at,
+
+        // Company profile (0103). All writable by this tenant.
+        legal_name: profile?.legalName ?? null,
+        company_size: profile?.companySize ?? null,
+        website: profile?.website ?? null,
+        tax_id: profile?.taxId ?? null,
+        registered_address: profile?.registeredAddress ?? null,
+        primary_phone: profile?.primaryPhone ?? null,
+        support_email: profile?.supportEmail ?? null,
+        privacy_email: profile?.privacyEmail ?? null,
+        it_email: profile?.itEmail ?? null,
+        time_zone: profile?.timeZone ?? DEFAULT_TIME_ZONE,
+        date_format: profile?.dateFormat ?? 'd MMM yyyy',
+        week_start: profile?.weekStart ?? 'monday',
+        currency: profile?.currency ?? null,
+        email_accent: profile?.emailAccent ?? null,
+        sign_in_message: profile?.signInMessage ?? null,
+        due_reminders: profile?.dueReminders ?? 'standard',
 
         /** Read-only here. Written only by `@PlatformAdmin()` routes. */
         plan: row.plan,
@@ -314,6 +334,23 @@ export class OrganizationsService implements OnModuleInit {
       defaultLocale: dto.default_locale,
       linkedinPageId: dto.linkedin_page_id,
       yearlyHoursGoal: dto.yearly_hours_goal,
+      // Company profile (0103).
+      legalName: dto.legal_name,
+      companySize: dto.company_size,
+      website: dto.website,
+      taxId: dto.tax_id,
+      registeredAddress: dto.registered_address,
+      primaryPhone: dto.primary_phone,
+      supportEmail: dto.support_email,
+      privacyEmail: dto.privacy_email,
+      itEmail: dto.it_email,
+      timeZone: dto.time_zone,
+      dateFormat: dto.date_format,
+      weekStart: dto.week_start,
+      currency: dto.currency,
+      emailAccent: dto.email_accent,
+      signInMessage: dto.sign_in_message,
+      dueReminders: dto.due_reminders,
     });
     return this.getOwnOrganization(scope);
   }

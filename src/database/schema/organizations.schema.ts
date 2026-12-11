@@ -109,6 +109,25 @@ export const organizations = pgTable(
      * monthly goal in the product is this divided by 12.
      */
     yearlyHoursGoal: integer('yearly_hours_goal'),
+    /* ── Company profile (0103). Tenant-editable; lists in common/company-profile.ts. ── */
+    legalName: text('legal_name'),
+    companySize: text('company_size'),
+    website: text('website'),
+    taxId: text('tax_id'),
+    registeredAddress: text('registered_address'),
+    primaryPhone: text('primary_phone'),
+    /** Where learners write for help. */
+    supportEmail: text('support_email'),
+    /** Who answers data-protection requests. */
+    privacyEmail: text('privacy_email'),
+    itEmail: text('it_email'),
+    timeZone: text('time_zone').notNull().default('Asia/Kolkata'),
+    dateFormat: text('date_format').notNull().default('d MMM yyyy'),
+    weekStart: text('week_start').notNull().default('monday'),
+    currency: text('currency'),
+    emailAccent: text('email_accent'),
+    signInMessage: text('sign_in_message'),
+    dueReminders: text('due_reminders').notNull().default('standard'),
     /** Non-sequential PUBLIC id for URLs (/platform/organizations/:publicId). 0046. */
     publicId: uuid('public_id').defaultRandom(),
     createdAt: timestamp('created_at', { mode: 'string', withTimezone: true })

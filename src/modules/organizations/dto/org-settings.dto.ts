@@ -1,5 +1,15 @@
 import { Transform } from 'class-transformer';
-import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
+import { IsBoolean, IsEmail, IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateBy, ValidateIf } from 'class-validator';
+
+import {
+  COMPANY_SIZES,
+  CURRENCIES,
+  DATE_FORMATS,
+  DUE_REMINDERS,
+  EMAIL_ACCENTS,
+  isTimeZone,
+  WEEK_STARTS,
+} from '@/common/company-profile';
 
 import { YEARLY_HOURS_GOAL_MAX, YEARLY_HOURS_GOAL_MIN } from '@/common/hours-goal';
 
@@ -178,4 +188,79 @@ export class UpdateOrgSettingsDto {
     message: `default_locale must be one of: ${LOCALES.join(', ')}`,
   })
   default_locale?: Locale;
+
+  /* ── Company profile (0103, 2026-12-11) ─────────────────────────────────
+     Every one optional here: which are required is the form's rule, and an
+     organization provisioned without them is still a valid tenant. Free
+     text is trimmed and capped; an empty string clears it (null). The lists
+     come from common/company-profile.ts. */
+
+  @IsOptional() @Transform(nullable) @IsString() @MaxLength(160) legal_name?: string | null;
+
+  @IsOptional() @Transform(nullable)
+  @IsIn(COMPANY_SIZES as unknown as string[], { message: `company_size must be one of: ${COMPANY_SIZES.join(', ')}` })
+  company_size?: string | null;
+
+  /** A web address. `https://` is added when it is left off. */
+  @IsOptional()
+  @Transform(({ value }) => {
+    const v = nullable({ value });
+    return typeof v === 'string' && !/^https?:\/\//i.test(v) ? `https://${v}` : v;
+  })
+  @MaxLength(200)
+  @Matches(/^https?:\/\/[^\s/$.?#][^\s]*\.[^\s]{2,}$/i, { message: 'website must be a web address, like https://example.com' })
+  website?: string | null;
+
+  @IsOptional() @Transform(nullable) @IsString() @MaxLength(40) tax_id?: string | null;
+  @IsOptional() @Transform(nullable) @IsString() @MaxLength(400) registered_address?: string | null;
+
+  /** Digits with an optional leading +, spaces, hyphens, dots and brackets. */
+  @IsOptional() @Transform(nullable) @MaxLength(30)
+  @Matches(/^\+?[0-9][0-9 ().-]{5,28}$/, { message: 'primary_phone must be a phone number, like +91 80 4000 1234' })
+  primary_phone?: string | null;
+
+  @IsOptional() @Transform(nullable) @MaxLength(254)
+  @IsEmail({}, { message: 'support_email must be an email address' })
+  support_email?: string | null;
+
+  @IsOptional() @Transform(nullable) @MaxLength(254)
+  @IsEmail({}, { message: 'privacy_email must be an email address' })
+  privacy_email?: string | null;
+
+  @IsOptional() @Transform(nullable) @MaxLength(254)
+  @IsEmail({}, { message: 'it_email must be an email address' })
+  it_email?: string | null;
+
+  @IsOptional()
+  @ValidateBy({
+    name: 'isTimeZone',
+    validator: { validate: isTimeZone, defaultMessage: () => 'time_zone must be an IANA time zone, like Asia/Kolkata' },
+  })
+  time_zone?: string;
+
+  @IsOptional()
+  @IsIn(DATE_FORMATS as unknown as string[], { message: `date_format must be one of: ${DATE_FORMATS.join(', ')}` })
+  date_format?: string;
+
+  @IsOptional()
+  @IsIn(WEEK_STARTS as unknown as string[], { message: `week_start must be one of: ${WEEK_STARTS.join(', ')}` })
+  week_start?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => {
+    const v = nullable({ value });
+    return typeof v === 'string' ? v.toUpperCase() : v;
+  })
+  @IsIn(CURRENCIES as string[], { message: 'currency must be an ISO 4217 code, like INR' })
+  currency?: string | null;
+
+  @IsOptional() @Transform(nullable)
+  @IsIn(EMAIL_ACCENTS as unknown as string[], { message: `email_accent must be one of: ${EMAIL_ACCENTS.join(', ')}` })
+  email_accent?: string | null;
+
+  @IsOptional() @Transform(nullable) @IsString() @MaxLength(280) sign_in_message?: string | null;
+
+  @IsOptional()
+  @IsIn(DUE_REMINDERS as unknown as string[], { message: `due_reminders must be one of: ${DUE_REMINDERS.join(', ')}` })
+  due_reminders?: string;
 }

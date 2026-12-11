@@ -74,6 +74,32 @@ export class OrganizationsRepository {
     return rows[0]?.v ?? null;
   }
 
+  /** The Company profile details (0103), as stored. */
+  async getCompanyProfile(id: number) {
+    const rows = await this.db
+      .select({
+        legalName: organizations.legalName,
+        companySize: organizations.companySize,
+        website: organizations.website,
+        taxId: organizations.taxId,
+        registeredAddress: organizations.registeredAddress,
+        primaryPhone: organizations.primaryPhone,
+        supportEmail: organizations.supportEmail,
+        privacyEmail: organizations.privacyEmail,
+        itEmail: organizations.itEmail,
+        timeZone: organizations.timeZone,
+        dateFormat: organizations.dateFormat,
+        weekStart: organizations.weekStart,
+        currency: organizations.currency,
+        emailAccent: organizations.emailAccent,
+        signInMessage: organizations.signInMessage,
+        dueReminders: organizations.dueReminders,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, id));
+    return rows[0] ?? null;
+  }
+
   /** The organisation's LinkedIn Company Page ID (0081), or null. */
   async getLinkedInPageId(id: number): Promise<string | null> {
     const rows = await this.db
@@ -319,6 +345,22 @@ export class OrganizationsRepository {
       defaultLocale?: string;
       linkedinPageId?: string | null;
       yearlyHoursGoal?: number | null;
+      legalName?: string | null;
+      companySize?: string | null;
+      website?: string | null;
+      taxId?: string | null;
+      registeredAddress?: string | null;
+      primaryPhone?: string | null;
+      supportEmail?: string | null;
+      privacyEmail?: string | null;
+      itEmail?: string | null;
+      timeZone?: string;
+      dateFormat?: string;
+      weekStart?: string;
+      currency?: string | null;
+      emailAccent?: string | null;
+      signInMessage?: string | null;
+      dueReminders?: string;
     },
   ): Promise<OrganizationRow | null> {
     const values: Record<string, unknown> = {};
@@ -345,6 +387,11 @@ export class OrganizationsRepository {
       'industry', 'region', 'contactName', 'contactEmail', 'contactPhone',
       'contractStart', 'contractEnd', 'contractValue', 'plan', 'billingCycle',
       'notes',
+      // Company profile (0103).
+      'legalName', 'companySize', 'website', 'taxId', 'registeredAddress',
+      'primaryPhone', 'supportEmail', 'privacyEmail', 'itEmail', 'timeZone',
+      'dateFormat', 'weekStart', 'currency', 'emailAccent', 'signInMessage',
+      'dueReminders',
     ] as const) {
       if (input[key] !== undefined) values[key] = input[key];
     }

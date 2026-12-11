@@ -175,6 +175,39 @@ describe('organizations', () => {
       expect(cleared.body.organization.linkedin_page_id).toBeNull();
     });
 
+    it('PATCH /admin/organization stores the Company profile details (0103): defaults, checks, clearing, own org only', async () => {
+      const before = (await O.adminAgent.get('/api/admin/organization').expect(200)).body.organization;
+      expect(before).toEqual(expect.objectContaining({
+        legal_name: null, support_email: null, privacy_email: null,
+        time_zone: 'Asia/Kolkata', date_format: 'd MMM yyyy', week_start: 'monday', due_reminders: 'standard',
+      }));
+      const res = await O.adminAgent.patch('/api/admin/organization').send({
+        legal_name: ' Renamed Private Limited ', company_size: '201-500', website: 'renamed.example.com',
+        tax_id: '29ABCDE1234F1Z5', registered_address: '12 MG Road, Bengaluru 560001',
+        primary_phone: '+91 80 4000 1234', support_email: 'help@renamed.example.com',
+        privacy_email: 'privacy@renamed.example.com', it_email: 'it@renamed.example.com',
+        time_zone: 'Asia/Singapore', date_format: 'dd/MM/yyyy', week_start: 'sunday', currency: 'sgd',
+        email_accent: 'teal', sign_in_message: 'Welcome to Renamed learning.', due_reminders: 'light',
+      }).expect(200);
+      expect(res.body.organization).toEqual(expect.objectContaining({
+        legal_name: 'Renamed Private Limited', company_size: '201-500', website: 'https://renamed.example.com',
+        tax_id: '29ABCDE1234F1Z5', primary_phone: '+91 80 4000 1234', support_email: 'help@renamed.example.com',
+        privacy_email: 'privacy@renamed.example.com', it_email: 'it@renamed.example.com', time_zone: 'Asia/Singapore',
+        date_format: 'dd/MM/yyyy', week_start: 'sunday', currency: 'SGD', email_accent: 'teal', due_reminders: 'light',
+      }));
+      for (const bad of [
+        { company_size: 'huge' }, { website: 'not a site' }, { primary_phone: 'call me' }, { support_email: 'help' },
+        { privacy_email: 'x@' }, { time_zone: 'Mars/Olympus' }, { date_format: 'dd.MM.yy' }, { week_start: 'friday' },
+        { currency: 'ABC1' }, { email_accent: '#ff0000' }, { due_reminders: 'daily' }, { sign_in_message: 'x'.repeat(281) },
+      ]) await O.adminAgent.patch('/api/admin/organization').send(bad).expect(400);
+      // An empty string clears an optional detail.
+      const cleared = await O.adminAgent.patch('/api/admin/organization').send({ legal_name: '', website: '', it_email: '' }).expect(200);
+      expect(cleared.body.organization).toEqual(expect.objectContaining({ legal_name: null, website: null, it_email: null, support_email: 'help@renamed.example.com' }));
+      await learnerA.patch('/api/admin/organization').send({ support_email: 'x@example.com' }).expect(403);
+      const [a] = await dbQuery('SELECT support_email, time_zone FROM organizations WHERE id = $1', [fx.A.id]);
+      expect(a).toEqual({ support_email: null, time_zone: 'Asia/Kolkata' });
+    });
+
     it('PATCH /platform/organizations/:id sets contract fields, omitted fields untouched', async () => {
       const end = new Date(Date.now() + 30 * DAY).toISOString().slice(0, 10);
       const res = await sa.patch(`/api/platform/organizations/${O.publicId}`).send({ contractEnd: end, contractValue: 1234.5, plan: 'growth', notes: 'Signed' }).expect(200);
