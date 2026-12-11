@@ -3,6 +3,7 @@ import { type SQL, and, asc, eq, getTableColumns, inArray, sql } from 'drizzle-o
 
 import { DatabaseService } from '@/database/database.service';
 import { contentScope, orgScope, type OrgScope } from '@/database/org-scope';
+import { courseCompleteSql } from '@/modules/journeys/course-complete.sql';
 import {
   courseModules,
   courses,
@@ -425,6 +426,7 @@ export class CoursesRepository {
     selfEnrol: boolean;
     certificateEnabled: boolean;
     learningObjectives: string[];
+    completionRule: Record<string, unknown> | null;
   }) {
     const [created] = await this.db
       .insert(courses)
@@ -443,6 +445,7 @@ export class CoursesRepository {
         selfEnrol: input.selfEnrol ? 1 : 0,
         certificateEnabled: input.certificateEnabled ? 1 : 0,
         learningObjectives: input.learningObjectives,
+        completionRule: input.completionRule,
       })
       .returning();
     return created;
@@ -465,6 +468,7 @@ export class CoursesRepository {
       selfEnrol: boolean;
       certificateEnabled: boolean;
       learningObjectives: string[];
+      completionRule: Record<string, unknown> | null;
     },
   ) {
     const [updated] = await this.db
@@ -483,11 +487,54 @@ export class CoursesRepository {
         selfEnrol: input.selfEnrol ? 1 : 0,
         certificateEnabled: input.certificateEnabled ? 1 : 0,
         learningObjectives: input.learningObjectives,
+        completionRule: input.completionRule,
         updatedAt: sql`now()`,
       })
       .where(and(eq(courses.id, id), eq(courses.organizationId, scope.organizationId)))
       .returning();
     return updated;
+  }
+
+  /** Ids of the course's assessments (any state) — what a rule may name. */
+  async courseAssessmentIds(courseId: number): Promise<number[]> {
+    const rows = await this.db.all<{ id: number }>(sql`
+      SELECT id FROM assessments WHERE course_id = ${courseId}
+    `);
+    return rows.map((r) => Number(r.id));
+  }
+
+  /**
+   * Before a course's completion rule changes (0108): record everyone who is
+   * complete under the CURRENT definition, so the new rule applies to new
+   * completions only and never revokes one. Dated when they actually
+   * completed (last lesson or first pass, whichever was later), not now; an
+   * existing row keeps its date and is marked `by_rule`. Every tenant's
+   * learners on the course, each row in its own org (activity).
+   */
+  async recordCurrentCompletions(courseId: number): Promise<number> {
+    const rows = await this.db.all<{ n: number }>(sql`
+      WITH done AS (
+        INSERT INTO course_completions (organization_id, user_id, course_id, by_rule, completed_at)
+        SELECT uca.organization_id, uca.user_id, uca.course_id, true,
+               COALESCE(GREATEST(
+                 (SELECT MAX(ulc.completed_at) FROM user_lesson_completions ulc
+                    JOIN lessons l ON l.id = ulc.lesson_id
+                   WHERE l.course_id = uca.course_id AND ulc.user_id = uca.user_id),
+                 (SELECT MIN(t.submitted_at) FROM user_assessment_attempts t
+                    JOIN assessments a ON a.id = t.assessment_id
+                   WHERE a.course_id = uca.course_id AND t.user_id = uca.user_id
+                     AND t.is_passed = 1)
+               ), now())
+        FROM user_course_assignments uca
+        WHERE uca.course_id = ${courseId}
+          AND ${courseCompleteSql(sql`uca.course_id`, sql`uca.user_id`)}
+        ON CONFLICT (organization_id, user_id, course_id)
+          DO UPDATE SET by_rule = true
+        RETURNING 1
+      )
+      SELECT COUNT(*)::int AS n FROM done
+    `);
+    return Number(rows[0]?.n ?? 0);
   }
 
   async deleteCourse(scope: OrgScope, id: number): Promise<void> {

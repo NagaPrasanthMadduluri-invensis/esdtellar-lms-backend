@@ -8,7 +8,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 
 import { createTestApp } from './app';
 import { dbQuery, fixtures, newPerson, signIn, type Agent, type Person } from './helpers';
-import { assign, buildCourse, notificationsOf, ok } from './support/2';
+import { assign, buildCourse, eventually, notificationsOf, ok } from './support/2';
 
 /** A fresh learner in org A, signed in. */
 async function freshLearner(app: NestExpressApplication, admin: Agent): Promise<{ me: Person; agent: Agent }> {
@@ -78,7 +78,7 @@ describe('course management', () => {
       await adminA.post('/api/admin/courses').send({ name: 'Bad', certificate_enabled: 'yes' }).expect(400);
     });
 
-    it('a course with certificate_enabled = false completes without a certificate', async () => {
+    it('a course with certificate_enabled = false completes without a certificate, notified once', async () => {
       const course = await buildCourse(adminA, { lessons: 1, extra: { certificate_enabled: false, learning_objectives: ['Know it'] } });
       const { me, agent } = await freshLearner(app, adminA);
       await assign(adminA, course.id, [me.id]);
@@ -91,6 +91,9 @@ describe('course management', () => {
       expect(await dbQuery('SELECT id FROM certificates WHERE user_id = $1 AND course_id = $2', [me.id, course.id])).toHaveLength(0);
       const d = await agent.get(`/api/learner/courses/${course.id}`).expect(200);
       expect(d.body.enrollment.status).toBe('completed');
+      // Still told once, though no certificate is issued.
+      const n = await eventually(() => notificationsOf(me.id, 'course_completed'), (v) => v.length > 0);
+      expect(n).toHaveLength(1);
       expect(await notificationsOf(me.id, 'certificate_issued')).toHaveLength(0);
     });
   });
@@ -218,6 +221,104 @@ describe('course management', () => {
       // Clearing explicitly.
       const cleared = await adminA.put(`/api/admin/lessons/${manual.body.lesson.id}`).send({ completion_method: null }).expect(200);
       expect(cleared.body.lesson.completionMethod).toBeNull();
+    });
+  });
+
+  describe('item 6: custom course completion rules', () => {
+    const complete = (agent: Agent, lessonId: number) => agent.post(`/api/learner/lessons/${lessonId}/complete`).expect((r) => ok(r));
+    const certs = (userId: number, courseId: number) => dbQuery('SELECT id FROM certificates WHERE user_id = $1 AND course_id = $2', [userId, courseId]);
+
+    it('validates the rule and round-trips it; omitted keeps it', async () => {
+      const course = await buildCourse(adminA, { lessons: 1 });
+      const url = `/api/admin/courses/${course.id}`;
+      const put = await adminA.put(url).send({ name: course.name, completion_rule: { lessons: { percent: 80 }, assessments: [] } }).expect(200);
+      expect(put.body.course.completion_rule).toEqual({ lessons: { percent: 80 }, assessments: [] });
+      const kept = await adminA.put(url).send({ name: course.name }).expect(200);
+      expect(kept.body.course.completion_rule).toEqual({ lessons: { percent: 80 }, assessments: [] });
+      expect((await adminA.get(url).expect(200)).body.course.completion_rule).toEqual({ lessons: { percent: 80 }, assessments: [] });
+
+      await adminA.put(url).send({ name: course.name, completion_rule: { lessons: { percent: 0 } } }).expect(422);
+      await adminA.put(url).send({ name: course.name, completion_rule: { lesson: 'all' } }).expect(422);
+      await adminA.put(url).send({ name: course.name, completion_rule: 'all' }).expect(400);
+      const bad = await adminA.put(url).send({ name: course.name, completion_rule: { assessments: [{ assessment_id: 999999, min_score: 70 }] } });
+      expect(bad.status).toBe(422);
+      expect(bad.body.message).toMatch(/not part of this course/);
+
+      const cleared = await adminA.put(url).send({ name: course.name, completion_rule: null }).expect(200);
+      expect(cleared.body.course.completion_rule).toBeNull();
+    });
+
+    it('with 80% of lessons a learner completes at 80%, and every side effect fires exactly once', async () => {
+      const course = await buildCourse(adminA, { lessons: 5, extra: { completion_rule: { lessons: { percent: 80 } } } });
+      const { me, agent } = await freshLearner(app, adminA);
+      await assign(adminA, course.id, [me.id]);
+      const before = await agent.get('/api/learner/leaderboard').expect(200);
+      const pointsBefore = before.body.me?.allTimePoints ?? 0;
+
+      for (const id of course.lessonIds.slice(0, 3)) await complete(agent, id);
+      expect(await certs(me.id, course.id)).toHaveLength(0);
+      expect((await agent.get(`/api/learner/courses/${course.id}`).expect(200)).body.enrollment.status).toBe('active');
+
+      await complete(agent, course.lessonIds[3]); // 4 of 5 = 80%
+      expect(await certs(me.id, course.id)).toHaveLength(1);
+      const d = await agent.get(`/api/learner/courses/${course.id}`).expect(200);
+      expect(d.body.enrollment).toEqual(expect.objectContaining({ status: 'completed', progress_percentage: 100 }));
+      const list = await agent.get('/api/learner/courses').expect(200);
+      expect(JSON.stringify(list.body)).toContain(course.name);
+
+      // The fifth lesson and a repeat change nothing.
+      await complete(agent, course.lessonIds[4]);
+      await complete(agent, course.lessonIds[4]);
+      expect(await certs(me.id, course.id)).toHaveLength(1);
+      const n = await eventually(() => notificationsOf(me.id, 'course_completed'), (v) => v.length > 0);
+      expect(n).toHaveLength(1);
+      expect(await notificationsOf(me.id, 'certificate_issued')).toHaveLength(1);
+      expect(await dbQuery('SELECT by_rule FROM course_completions WHERE user_id = $1 AND course_id = $2', [me.id, course.id])).toEqual([{ by_rule: true }]);
+      // Course completed (100) + finished early (75), once.
+      const after = await agent.get('/api/learner/leaderboard').expect(200);
+      expect(after.body.me.allTimePoints - pointsBefore).toBe(175);
+    });
+
+    it('a changed rule applies to new completions only: tightening never revokes, loosening completes at the next lesson', async () => {
+      const course = await buildCourse(adminA, { lessons: 5, extra: { completion_rule: { lessons: { percent: 60 } } } });
+      const done = await freshLearner(app, adminA);
+      const midway = await freshLearner(app, adminA);
+      await assign(adminA, course.id, [done.me.id, midway.me.id]);
+      for (const id of course.lessonIds.slice(0, 3)) await complete(done.agent, id); // 60%: complete
+      for (const id of course.lessonIds.slice(0, 2)) await complete(midway.agent, id); // 40%
+      expect(await certs(done.me.id, course.id)).toHaveLength(1);
+
+      // Tighten to every lesson: the completed learner stays completed.
+      await adminA.put(`/api/admin/courses/${course.id}`).send({ name: course.name, completion_rule: { lessons: 'all' } }).expect(200);
+      expect((await done.agent.get(`/api/learner/courses/${course.id}`).expect(200)).body.enrollment.status).toBe('completed');
+      await complete(midway.agent, course.lessonIds[2]); // 60%, but the rule is now all
+      expect(await certs(midway.me.id, course.id)).toHaveLength(0);
+      expect((await midway.agent.get(`/api/learner/courses/${course.id}`).expect(200)).body.enrollment.status).toBe('active');
+
+      // Loosen to 80%: the midway learner completes at their next lesson.
+      await adminA.put(`/api/admin/courses/${course.id}`).send({ name: course.name, completion_rule: { lessons: { percent: 80 } } }).expect(200);
+      await complete(midway.agent, course.lessonIds[3]);
+      expect(await certs(midway.me.id, course.id)).toHaveLength(1);
+
+      // Removing the rule keeps both recorded completions.
+      await adminA.put(`/api/admin/courses/${course.id}`).send({ name: course.name, completion_rule: null }).expect(200);
+      for (const p of [done, midway]) {
+        expect((await p.agent.get(`/api/learner/courses/${course.id}`).expect(200)).body.enrollment.status).toBe('completed');
+      }
+    });
+
+    it('setting a rule on a default-rule course keeps learners already complete under the default rule', async () => {
+      const course = await buildCourse(adminA, { lessons: 2 });
+      const { me, agent } = await freshLearner(app, adminA);
+      await assign(adminA, course.id, [me.id]);
+      for (const id of course.lessonIds) await complete(agent, id);
+      expect(await certs(me.id, course.id)).toHaveLength(1);
+      // A rule demanding a score on an assessment that will be added later.
+      await adminA.put(`/api/admin/courses/${course.id}`).send({ name: course.name, completion_rule: { lessons: 'all', assessments: 'all' } }).expect(200);
+      expect(await dbQuery('SELECT by_rule FROM course_completions WHERE user_id = $1 AND course_id = $2', [me.id, course.id])).toEqual([{ by_rule: true }]);
+      // A new lesson would revoke a default-rule completion; a recorded one stands.
+      await adminA.post(`/api/admin/modules/${course.moduleId}/lessons`).send({ title: 'Late', content_type: 'link', content_url: 'https://example.test/late', duration_minutes: 5 }).expect(201);
+      expect((await agent.get(`/api/learner/courses/${course.id}`).expect(200)).body.enrollment.status).toBe('completed');
     });
   });
 });

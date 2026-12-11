@@ -20,11 +20,26 @@ export function courseStatus({
   pct,
   hasAssessment,
   hasPassed,
+  hasRule = false,
+  ruleCompleted = false,
 }: {
   pct: number;
   hasAssessment: boolean;
   hasPassed: boolean | null;
+  /** The course has a custom completion rule (0108). */
+  hasRule?: boolean;
+  /** A completion under a rule is recorded for this learner (0108). */
+  ruleCompleted?: boolean;
 }): CourseStatus {
+  // A recorded rule completion is final; with a rule and none recorded the
+  // course is not complete, whatever the lesson percentage says (the rule may
+  // ask for a score the default rule would not).
+  if (ruleCompleted) return 'completed';
+  const status = defaultStatus(pct, hasAssessment, hasPassed);
+  return hasRule && status === 'completed' ? 'in-progress' : status;
+}
+
+function defaultStatus(pct: number, hasAssessment: boolean, hasPassed: boolean | null): CourseStatus {
   if (pct >= 100) {
     if (!hasAssessment || hasPassed === true) return 'completed';
     // Lessons done, assessment not yet passed: failed once they have tried

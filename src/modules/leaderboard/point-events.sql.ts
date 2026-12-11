@@ -126,6 +126,14 @@ export function pointEventsSql(scope: OrgScope, userId?: number): SQL {
         LEFT JOIN user_lesson_completions ulc
           ON ulc.lesson_id = l.id AND ulc.user_id = a.user_id
         WHERE ${orgScope('a', scope)} ${forUser('a')}
+          -- A course with a custom completion rule (0108), or a completion
+          -- recorded under one, pays from its recorded completion below.
+          AND c.completion_rule IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM course_completions ccr
+            WHERE ccr.course_id = a.course_id AND ccr.user_id = a.user_id
+              AND ccr.organization_id = a.organization_id AND ccr.by_rule
+          )
         GROUP BY a.user_id, a.course_id, c.name, a.assigned_at, a.due_date, c.xapi_completion_id
         HAVING COUNT(ulc.lesson_id) = COUNT(*)
       ),
@@ -136,6 +144,19 @@ export function pointEventsSql(scope: OrgScope, userId?: number): SQL {
                GREATEST(lessons_done_at, passed_at) AS done_at
         FROM lessons_done
         WHERE NOT has_live OR passed_at IS NOT NULL OR from_xapi
+
+        UNION ALL
+        -- Completed under a custom rule (0108): recorded once, dated then.
+        SELECT cc.user_id, cc.course_id, c.name, a.assigned_at, a.due_date,
+               (c.xapi_completion_id IS NOT NULL), cc.completed_at
+        FROM course_completions cc
+        JOIN user_course_assignments a
+          ON a.user_id = cc.user_id AND a.course_id = cc.course_id
+         AND a.organization_id = cc.organization_id
+        JOIN courses c ON c.id = cc.course_id
+         AND c.session_id IS NULL
+         AND c.external_certification_id IS NULL
+        WHERE cc.by_rule AND ${orgScope('cc', scope)} ${forUser('cc')}
       ),
       best_pass AS (
         SELECT t.user_id, t.assessment_id, MAX(t.percentage) AS best_pct

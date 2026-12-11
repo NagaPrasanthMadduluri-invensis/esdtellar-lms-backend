@@ -5,6 +5,8 @@ import { DatabaseService } from '@/database/database.service';
 import { contentScope, orgScope, type OrgScope } from '@/database/org-scope';
 import { journeyCourses, journeyEnrollments, journeys } from '@/database/schema';
 
+import { courseCompleteSql } from './course-complete.sql';
+
 /** Raw-SQL row shape — snake_case, the same convention every sibling repository uses. */
 export interface JourneySqlRow {
   id: number;
@@ -90,30 +92,9 @@ export class JourneysRepository {
    * statement, never in a loop (§7.1, §7.2).
    */
   private courseCompleteExpr(courseIdExpr: SQL, userIdExpr: SQL): SQL {
-    return sql`(
-      EXISTS (
-        SELECT 1 FROM lessons l
-        JOIN course_modules cm ON cm.id = l.module_id
-        WHERE cm.course_id = ${courseIdExpr} AND l.is_active = 1 AND cm.is_active = 1
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM lessons l
-        JOIN course_modules cm ON cm.id = l.module_id
-        WHERE cm.course_id = ${courseIdExpr} AND l.is_active = 1 AND cm.is_active = 1
-          AND NOT EXISTS (
-            SELECT 1 FROM user_lesson_completions ulc
-            WHERE ulc.lesson_id = l.id AND ulc.user_id = ${userIdExpr}
-          )
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM assessments a
-        WHERE a.course_id = ${courseIdExpr} AND a.is_active = 1
-          AND NOT EXISTS (
-            SELECT 1 FROM user_assessment_attempts uaa
-            WHERE uaa.assessment_id = a.id AND uaa.user_id = ${userIdExpr} AND uaa.is_passed = 1
-          )
-      )
-    )`;
+    // The one shared definition (course-complete.sql.ts), which also honours a
+    // course's custom completion rule (0108). This used to be a verbatim copy.
+    return courseCompleteSql(courseIdExpr, userIdExpr);
   }
 
   /* ── Content: journeys ── */

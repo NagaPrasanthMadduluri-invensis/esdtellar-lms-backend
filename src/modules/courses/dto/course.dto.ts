@@ -6,6 +6,7 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
+  IsObject,
   IsOptional,
   IsString,
   MaxLength,
@@ -172,6 +173,15 @@ export class CourseDto {
     message: `each learning objective must be at most ${LEARNING_OBJECTIVE_MAX_LENGTH} characters`,
   })
   learning_objectives?: string[];
+
+  /**
+   * Custom completion rule (0108), or null for the default rule. Its shape is
+   * validated by the service (`common/completion-rule.ts`), which answers 422
+   * naming what is wrong. Omitted on update leaves it alone.
+   */
+  @IsOptional()
+  @IsObject({ message: 'completion_rule must be an object or null' })
+  completion_rule?: Record<string, unknown> | null;
 }
 
 /** Which courses the admin library is asking for. */

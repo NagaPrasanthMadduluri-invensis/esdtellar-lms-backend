@@ -135,6 +135,11 @@ export const courses = pgTable(
     certificateEnabled: integer('certificate_enabled').notNull().default(1),
     /** Short strings shown on the learner's course page (0105). Max 10 x 200. */
     learningObjectives: jsonb('learning_objectives').$type<string[]>().notNull().default([]),
+    /**
+     * Custom completion rule (0108), validated by `common/completion-rule.ts`.
+     * Null = the default rule (all lessons, every active assessment passed).
+     */
+    completionRule: jsonb('completion_rule').$type<Record<string, unknown> | null>(),
     createdAt: timestamp('created_at', { mode: 'string', withTimezone: true })
       .notNull()
       .defaultNow(),

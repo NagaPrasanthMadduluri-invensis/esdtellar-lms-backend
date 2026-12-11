@@ -1,4 +1,4 @@
-import { index, integer, pgTable, serial, text, timestamp, unique } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, pgTable, serial, text, timestamp, unique } from 'drizzle-orm/pg-core';
 
 import { courses, lessons } from './courses.schema';
 import { journeys } from './journeys.schema';
@@ -143,5 +143,34 @@ export const lessonViews = pgTable(
   (table) => [
     unique('lesson_views_user_lesson_unique').on(table.userId, table.lessonId),
     index('idx_lesson_views_lesson').on(table.lessonId),
+  ],
+);
+
+/**
+ * A learner's course completion, recorded once (0108). See the migration:
+ * the exactly-once guard for "Course completed" when the certificate is off,
+ * and — with `byRule` — the record every completion reader honours for a
+ * course with a custom completion rule, so a rule change never revokes one.
+ */
+export const courseCompletions = pgTable(
+  'course_completions',
+  {
+    id: serial('id').primaryKey(),
+    /** Activity: the learner's org. */
+    organizationId: integer('organization_id').notNull(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => courses.id, { onDelete: 'cascade' }),
+    completedAt: timestamp('completed_at', { mode: 'string', withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    byRule: boolean('by_rule').notNull().default(false),
+  },
+  (table) => [
+    unique('course_completions_org_user_course_unique').on(table.organizationId, table.userId, table.courseId),
+    index('idx_course_completions_course_user').on(table.courseId, table.userId),
   ],
 );

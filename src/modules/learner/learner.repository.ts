@@ -433,6 +433,8 @@ export class LearnerRepository {
       best_score: number | null;
       passing_score: number | null;
       has_passed: number | null;
+      has_completion_rule: boolean;
+      rule_completed: boolean;
       passed_at: string | null;
       assessment_count: number;
       certificate_id: number | null;
@@ -545,6 +547,12 @@ export class LearnerRepository {
         (SELECT MAX(t.is_passed) FROM user_assessment_attempts t
          JOIN assessments a ON a.id = t.assessment_id
          WHERE a.course_id = c.id AND t.user_id = ${userId}) AS has_passed,
+        -- Custom completion rule (0108): such a course is completed by its
+        -- recorded completion, never by the lesson percentage.
+        (c.completion_rule IS NOT NULL) AS has_completion_rule,
+        EXISTS (SELECT 1 FROM course_completions cc
+                 WHERE cc.course_id = c.id AND cc.user_id = ${userId}
+                   AND ${orgScope('cc', scope)} AND cc.by_rule) AS rule_completed,
         -- When the course's assessment was first passed: with the last lesson
         -- done, the later of the two is the day the course was completed
         -- (completion waits for the pass), shown on a completed card.

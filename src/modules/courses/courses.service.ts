@@ -14,6 +14,12 @@ import {
   isDocumentLike,
 } from '@/common/lesson-content';
 import { hasLessonBody, sanitizeLessonHtml } from '@/common/lesson-html';
+import {
+  CompletionRuleError,
+  normaliseCompletionRule,
+  ruleAssessmentIds,
+  type CompletionRule,
+} from '@/common/completion-rule';
 import { effectiveCompletionMethod, resolveCompletionSettings } from '@/common/lesson-completion';
 
 /** Below this, a course with enrolments is flagged as needing attention. */
@@ -483,6 +489,7 @@ export class CoursesService {
     publicId?: string | null;
     certificateEnabled?: number | null;
     learningObjectives?: unknown;
+    completionRule?: unknown;
     createdAt: unknown;
     updatedAt: unknown;
   }) {
@@ -523,6 +530,8 @@ export class CoursesService {
       learning_objectives: Array.isArray(course.learningObjectives)
         ? (course.learningObjectives as string[])
         : [],
+      // 0108. Null = the default rule (every lesson, every active assessment).
+      completion_rule: course.completionRule ?? null,
       archived_at: course.archivedAt ?? null,
       created_at: course.createdAt,
       updated_at: course.updatedAt,
@@ -540,8 +549,42 @@ export class CoursesService {
     };
   }
 
+  /**
+   * Validates a completion rule (0108) for this course: its shape, and that
+   * every assessment it names belongs to the course. 422 otherwise.
+   */
+  private async assertCompletionRule(
+    courseId: number | null,
+    input: unknown,
+  ): Promise<CompletionRule | null> {
+    let rule: CompletionRule | null;
+    try {
+      rule = normaliseCompletionRule(input);
+    } catch (error) {
+      if (error instanceof CompletionRuleError) {
+        throw new UnprocessableEntityException(error.message);
+      }
+      throw error;
+    }
+    const named = ruleAssessmentIds(rule);
+    if (named.length > 0) {
+      const own = new Set(
+        courseId === null ? [] : await this.repository.courseAssessmentIds(courseId),
+      );
+      const foreign = named.filter((id) => !own.has(id));
+      if (foreign.length > 0) {
+        throw new UnprocessableEntityException(
+          `completion_rule names an assessment that is not part of this course: ${foreign.join(', ')}`,
+        );
+      }
+    }
+    return rule;
+  }
+
   /** Content: takes the OWNER's org — `scope.organizationId` for the admin creating it. */
   async create(scope: OrgScope, dto: CourseDto, actor?: AuthenticatedUser) {
+    // A new course has no assessments yet, so a rule can only shape lessons.
+    const completionRule = await this.assertCompletionRule(null, dto.completion_rule ?? null);
     const course = await this.repository.createCourse({
       organizationId: scope.organizationId,
       name: dto.name,
@@ -568,6 +611,7 @@ export class CoursesService {
       selfEnrol: dto.self_enrol ?? false,
       certificateEnabled: dto.certificate_enabled ?? true,
       learningObjectives: dto.learning_objectives ?? [],
+      completionRule: completionRule as Record<string, unknown> | null,
     });
 
     await this.activity.record(scope, {
@@ -820,7 +864,30 @@ export class CoursesService {
           ? null
           : this.media.assertCourseThumbnail(dto.thumbnail_url);
 
+    /*
+     * Completion rule (0108). Omitted keeps it. A CHANGED rule applies to new
+     * completions only: everyone complete under the current definition is
+     * recorded first, so tightening a rule never takes a completion away
+     * (plan decision 2026-12-11; see migration 0108).
+     */
+    let completionRule = existing.completionRule ?? null;
+    if (dto.completion_rule !== undefined) {
+      const next = await this.assertCompletionRule(courseId, dto.completion_rule);
+      const current = (() => {
+        try {
+          return normaliseCompletionRule(existing.completionRule ?? null);
+        } catch {
+          return null;
+        }
+      })();
+      if (JSON.stringify(next) !== JSON.stringify(current)) {
+        await this.repository.recordCurrentCompletions(courseId);
+      }
+      completionRule = next as Record<string, unknown> | null;
+    }
+
     const course = await this.repository.updateCourse(scope, courseId, {
+      completionRule,
       name: dto.name,
       description: dto.description ?? null,
       thumbnailUrl,
