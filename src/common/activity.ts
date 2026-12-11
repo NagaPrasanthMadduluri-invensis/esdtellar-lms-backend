@@ -50,6 +50,10 @@ export const ACTIVITY_TYPES = {
   // Course Catalogue on their own (2026-12-01). Logged so L&D has a lasting
   // record beside the bell notice, which is read once and gone.
   self_enrolled: { label: 'Self-enrolled', group: 'assign' },
+  // Approval-required courses (0112): a learner asks, an admin decides.
+  course_access_requested: { label: 'Course access requested', group: 'assign' },
+  course_access_approved: { label: 'Course access approved', group: 'assign' },
+  course_access_rejected: { label: 'Course access declined', group: 'assign' },
   // Due-date lock (0098): a learner asks for more time, an admin answers.
   due_date_extension_requested: { label: 'More time requested', group: 'assign' },
   due_date_extension_approved: { label: 'More time granted', group: 'assign' },

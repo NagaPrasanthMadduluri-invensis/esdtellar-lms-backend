@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { type SQL, and, asc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 
-import { DatabaseService } from '@/database/database.service';
+import { type AvailabilityRefusal, SEAT_LOCK_NAMESPACE, seatRefusal } from '@/common/course-availability';
+import { type Database, DatabaseService } from '@/database/database.service';
 import { contentScope, orgScope, type OrgScope } from '@/database/org-scope';
 import { courseCompleteSql } from '@/modules/journeys/course-complete.sql';
 import {
@@ -12,6 +13,10 @@ import {
   userCourseAssignments,
   lessonResources,
 } from '@/database/schema';
+
+/** A Drizzle transaction handle. */
+type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
+
 
 /**
  * An `IN (...)` list of integer ids.
@@ -78,6 +83,10 @@ export class CoursesRepository {
         -- disagreed with the roster popup, which was scoped correctly.
         (SELECT COUNT(*) FROM user_course_assignments uca0
          WHERE uca0.course_id = c.id AND ${orgScope('uca0', scope)}) AS enrollments_count,
+        -- Pending enrolment requests (0112), activity, so org-scoped too.
+        (SELECT COUNT(*)::int FROM course_enrolment_requests cer
+         WHERE cer.course_id = c.id AND cer.status = 'pending'
+           AND ${orgScope('cer', scope)}) AS pending_requests_count,
         (SELECT COALESCE(SUM(l.duration_minutes), 0) FROM lessons l
          JOIN course_modules cm ON cm.id = l.module_id
          WHERE cm.course_id = c.id AND l.is_active = 1
@@ -427,6 +436,10 @@ export class CoursesRepository {
     certificateEnabled: boolean;
     learningObjectives: string[];
     completionRule: Record<string, unknown> | null;
+    availableFrom?: string | null;
+    availableUntil?: string | null;
+    enrolmentRequiresApproval?: boolean;
+    seatLimit?: number | null;
   }) {
     const [created] = await this.db
       .insert(courses)
@@ -446,6 +459,10 @@ export class CoursesRepository {
         certificateEnabled: input.certificateEnabled ? 1 : 0,
         learningObjectives: input.learningObjectives,
         completionRule: input.completionRule,
+        availableFrom: input.availableFrom ?? null,
+        availableUntil: input.availableUntil ?? null,
+        enrolmentRequiresApproval: input.enrolmentRequiresApproval ? 1 : 0,
+        seatLimit: input.seatLimit ?? null,
       })
       .returning();
     return created;
@@ -469,6 +486,10 @@ export class CoursesRepository {
       certificateEnabled: boolean;
       learningObjectives: string[];
       completionRule: Record<string, unknown> | null;
+      availableFrom: string | null;
+      availableUntil: string | null;
+      enrolmentRequiresApproval: boolean;
+      seatLimit: number | null;
     },
   ) {
     const [updated] = await this.db
@@ -488,6 +509,10 @@ export class CoursesRepository {
         certificateEnabled: input.certificateEnabled ? 1 : 0,
         learningObjectives: input.learningObjectives,
         completionRule: input.completionRule,
+        availableFrom: input.availableFrom,
+        availableUntil: input.availableUntil,
+        enrolmentRequiresApproval: input.enrolmentRequiresApproval ? 1 : 0,
+        seatLimit: input.seatLimit,
         updatedAt: sql`now()`,
       })
       .where(and(eq(courses.id, id), eq(courses.organizationId, scope.organizationId)))
@@ -946,7 +971,7 @@ export class CoursesRepository {
   }
 
   /**
-   * Assigns many learners in ONE statement.
+   * Assigns many learners in ONE statement, inside the seat check (0112).
    *
    * "Assign all" for a department used to be a client-side loop issuing a
    * request per learner — 20 round trips for 20 people, each able to fail
@@ -954,6 +979,18 @@ export class CoursesRepository {
    * learners are skipped by the UNIQUE(user_id, course_id) conflict rather
    * than by filtering them first, so the caller does not need to know who is
    * already enrolled.
+   *
+   * Seat limit: with `seatLimit` set, the count and the insert run in one
+   * transaction under an advisory lock on the course, so two admins (or two
+   * learners) racing for the last seat cannot both get it. All or nothing:
+   * if the NEW learners do not fit, nothing is written and the `full`
+   * refusal is returned. Every assignment in the org counts, completed ones
+   * included (a completion keeps its seat). Learners already on the course
+   * need no new seat.
+   *
+   * Pending enrolment requests of the learners assigned here are settled as
+   * approved by `decidedBy` in the same transaction: an assignment, however it
+   * was made, answers the request.
    *
    * Activity: takes the ASSIGNED learners' org, which is `scope` here — the
    * admin's own org, already the one every candidate learner was verified
@@ -965,10 +1002,55 @@ export class CoursesRepository {
     courseId: number;
     assignedBy: number;
     dueDate: string | null;
-  }): Promise<number> {
-    if (input.userIds.length === 0) return 0;
+    seatLimit?: number | null;
+    courseName?: string | null;
+    decidedBy?: number;
+  }): Promise<{ inserted: number; refusal: AvailabilityRefusal | null }> {
+    if (input.userIds.length === 0) return { inserted: 0, refusal: null };
 
-    const rows = await this.db
+    return this.db.transaction(async (tx) => {
+      if (input.seatLimit !== null && input.seatLimit !== undefined) {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(${SEAT_LOCK_NAMESPACE}::int, ${input.courseId}::int)`);
+        const counts = await tx.execute(sql`
+          SELECT
+            (SELECT COUNT(*)::int FROM user_course_assignments
+              WHERE course_id = ${input.courseId} AND organization_id = ${input.organizationId}) AS taken,
+            (SELECT COUNT(*)::int FROM users u
+              WHERE u.id IN ${idList(input.userIds)}
+                AND NOT EXISTS (SELECT 1 FROM user_course_assignments a
+                                 WHERE a.user_id = u.id AND a.course_id = ${input.courseId})) AS adding
+        `);
+        const row = (counts.rows[0] ?? {}) as { taken?: number; adding?: number };
+        const refusal = seatRefusal(
+          { seatLimit: input.seatLimit, name: input.courseName ?? null },
+          Number(row.taken ?? 0),
+          Number(row.adding ?? 0),
+        );
+        if (refusal) return { inserted: 0, refusal };
+      }
+
+      const inserted = await this.insertAssignmentRows(tx, input);
+      await this.settlePendingRequests(tx, {
+        organizationId: input.organizationId,
+        courseId: input.courseId,
+        userIds: input.userIds,
+        decidedBy: input.decidedBy ?? input.assignedBy,
+      });
+      return { inserted, refusal: null };
+    });
+  }
+
+  private async insertAssignmentRows(
+    tx: Tx,
+    input: {
+      organizationId: number;
+      userIds: number[];
+      courseId: number;
+      assignedBy: number;
+      dueDate: string | null;
+    },
+  ): Promise<number> {
+    const rows = await tx
       .insert(userCourseAssignments)
       .values(
         input.userIds.map((userId) => ({
@@ -1013,32 +1095,152 @@ export class CoursesRepository {
     return rows.filter((r) => r.inserted).length;
   }
 
+  /** Marks these learners' pending requests for the course approved. */
+  private async settlePendingRequests(
+    tx: Tx,
+    input: { organizationId: number; courseId: number; userIds: number[]; decidedBy: number },
+  ): Promise<void> {
+    await tx.execute(sql`
+      UPDATE course_enrolment_requests
+         SET status = 'approved', decided_at = now(), decided_by = ${input.decidedBy}
+       WHERE organization_id = ${input.organizationId}
+         AND course_id = ${input.courseId}
+         AND user_id IN ${idList(input.userIds)}
+         AND status = 'pending'
+    `);
+  }
+
+  /** One learner; same rules and same seat check as `createAssignments`. */
   async createAssignment(input: {
     organizationId: number;
     userId: number;
     courseId: number;
     assignedBy: number;
     dueDate: string | null;
-  }): Promise<void> {
-    // Same rules as createAssignments above: assigning by hand opens the
-    // course, and a supplied due date is applied while an omitted one leaves
-    // any existing date alone.
-    await this.db
-      .insert(userCourseAssignments)
-      .values({
-        organizationId: input.organizationId,
-        userId: input.userId,
-        courseId: input.courseId,
-        assignedBy: input.assignedBy,
-        dueDate: input.dueDate,
-      })
-      .onConflictDoUpdate({
-        target: [userCourseAssignments.userId, userCourseAssignments.courseId],
-        set: {
-          sourceJourneyId: null,
-          dueDate: sql`COALESCE(EXCLUDED.due_date, ${userCourseAssignments.dueDate})`,
-        },
-      });
+    seatLimit?: number | null;
+    courseName?: string | null;
+    decidedBy?: number;
+  }): Promise<{ inserted: number; refusal: AvailabilityRefusal | null }> {
+    const { userId, ...rest } = input;
+    return this.createAssignments({ ...rest, userIds: [userId] });
+  }
+
+  /* ── Enrolment requests (0112) ── */
+
+  /** How many of these learners do not yet hold the course. */
+  async countWithoutAssignment(courseId: number, userIds: number[]): Promise<number> {
+    if (userIds.length === 0) return 0;
+    const rows = await this.db.all<{ n: number }>(sql`
+      SELECT COUNT(*)::int AS n FROM users u
+       WHERE u.id IN ${idList(userIds)}
+         AND NOT EXISTS (SELECT 1 FROM user_course_assignments a
+                          WHERE a.user_id = u.id AND a.course_id = ${courseId})
+    `);
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  /** Seats taken in this org: every assignment, completed ones included. */
+  async seatsTaken(scope: OrgScope, courseId: number): Promise<number> {
+    return this.enrolledCount(scope, courseId);
+  }
+
+  async pendingRequestCount(scope: OrgScope, courseId: number): Promise<number> {
+    const rows = await this.db.all<{ n: number }>(sql`
+      SELECT COUNT(*)::int AS n FROM course_enrolment_requests r
+       WHERE r.course_id = ${courseId} AND r.status = 'pending' AND ${orgScope('r', scope)}
+    `);
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  async findPendingRequest(scope: OrgScope, userId: number, courseId: number) {
+    const rows = await this.db.all<{ id: number; requested_at: string }>(sql`
+      SELECT r.id, r.requested_at FROM course_enrolment_requests r
+       WHERE r.user_id = ${userId} AND r.course_id = ${courseId}
+         AND r.status = 'pending' AND ${orgScope('r', scope)}
+       LIMIT 1
+    `);
+    return rows[0] ?? null;
+  }
+
+  /**
+   * A pending request, once. The partial unique index makes a second tab or a
+   * double press return the existing row instead of a second one.
+   */
+  async createRequest(
+    scope: OrgScope,
+    userId: number,
+    courseId: number,
+  ): Promise<{ id: number; created: boolean }> {
+    const rows = await this.db.all<{ id: number }>(sql`
+      INSERT INTO course_enrolment_requests (organization_id, course_id, user_id)
+      VALUES (${scope.organizationId}, ${courseId}, ${userId})
+      ON CONFLICT (organization_id, user_id, course_id) WHERE status = 'pending' DO NOTHING
+      RETURNING id
+    `);
+    if (rows[0]) return { id: Number(rows[0].id), created: true };
+    const existing = await this.findPendingRequest(scope, userId, courseId);
+    return { id: Number(existing?.id), created: false };
+  }
+
+  async listRequests(
+    scope: OrgScope,
+    courseId: number,
+    status: 'pending' | 'approved' | 'rejected' | 'all',
+  ) {
+    return this.db.all<{
+      id: number;
+      course_id: number;
+      status: string;
+      requested_at: string;
+      decided_at: string | null;
+      decision_reason: string | null;
+      user_id: number;
+      first_name: string | null;
+      last_name: string | null;
+      email: string;
+      department: string | null;
+      decided_by_id: number | null;
+      decided_by_first_name: string | null;
+      decided_by_last_name: string | null;
+    }>(sql`
+      SELECT r.id, r.course_id, r.status, r.requested_at, r.decided_at, r.decision_reason,
+             u.id AS user_id, u.first_name, u.last_name, u.email, u.department,
+             d.id AS decided_by_id, d.first_name AS decided_by_first_name,
+             d.last_name AS decided_by_last_name
+        FROM course_enrolment_requests r
+        JOIN users u ON u.id = r.user_id
+        LEFT JOIN users d ON d.id = r.decided_by
+       WHERE r.course_id = ${courseId}
+         AND ${orgScope('r', scope)}
+         ${status === 'all' ? sql`` : sql`AND r.status = ${status}`}
+       ORDER BY (r.status = 'pending') DESC, r.requested_at DESC, r.id DESC
+       LIMIT 500
+    `);
+  }
+
+  async findRequest(scope: OrgScope, courseId: number, requestId: number) {
+    const rows = await this.db.all<{ id: number; user_id: number; status: string }>(sql`
+      SELECT r.id, r.user_id, r.status FROM course_enrolment_requests r
+       WHERE r.id = ${requestId} AND r.course_id = ${courseId} AND ${orgScope('r', scope)}
+    `);
+    return rows[0] ?? null;
+  }
+
+  /** Rejects a request that is still pending. False when somebody decided it first. */
+  async rejectRequest(
+    scope: OrgScope,
+    requestId: number,
+    decidedBy: number,
+    reason: string | null,
+  ): Promise<boolean> {
+    const rows = await this.db.all<{ id: number }>(sql`
+      UPDATE course_enrolment_requests r
+         SET status = 'rejected', decided_at = now(), decided_by = ${decidedBy},
+             decision_reason = ${reason}
+       WHERE r.id = ${requestId} AND r.status = 'pending' AND ${orgScope('r', scope)}
+      RETURNING r.id
+    `);
+    return rows.length > 0;
   }
 
   async updateAssignmentDueDate(
