@@ -44,7 +44,60 @@ export interface BuiltReport {
    * quarter or year before, or as many days just before a custom range.
    * Absent for all time.
    */
-  previous?: { range: { from: string; to: string }; label: string; kpis: { label: string; value: string }[] };
+  previous?: {
+    range: { from: string; to: string };
+    label: string;
+    kpis: { label: string; value: string }[];
+    /** The breakdown rows for the period before, when there is a breakdown. */
+    breakdown?: (string | number)[][];
+  };
+  /**
+   * The section's figures per department / location / job level / job role
+   * (Group report "Break down by", 2026-12-11). One row per value, "Not set"
+   * for people without one, and `total` for everyone in the section. Absent
+   * when no breakdown was asked for, and for Trainer delivery, which is
+   * already one row per trainer.
+   */
+  breakdown?: { by: string; label: string; columns: string[]; rows: (string | number)[][]; total: (string | number)[] };
+}
+
+/** What a Group report can be broken down by: the learner attributes the filters use. */
+export const GROUP_BY = [
+  { key: 'department', label: 'Department' },
+  { key: 'location', label: 'Location' },
+  { key: 'job_level', label: 'Job level' },
+  { key: 'job_role', label: 'Job role' },
+] as const;
+
+export type GroupByKey = (typeof GROUP_BY)[number]['key'];
+
+type Attributes = { department: string | null; location: string | null; job_level: string | null; job_role: string | null };
+
+/** Splits rows by one learner attribute, groups in name order and "Not set" last. */
+function splitBy<T extends Attributes>(items: T[], by: GroupByKey): [string, T[]][] {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const key = item[by]?.trim() || 'Not set';
+    groups.set(key, [...(groups.get(key) ?? []), item]);
+  }
+  return [...groups.entries()].sort(([a], [b]) => (a === 'Not set' ? 1 : b === 'Not set' ? -1 : a.localeCompare(b)));
+}
+
+/** A breakdown: one row per group from `figures`, plus the same figures for everyone. */
+function breakdownOf<T extends Attributes>(
+  by: GroupByKey,
+  items: T[],
+  columns: string[],
+  figures: (rows: T[]) => (string | number)[],
+): NonNullable<BuiltReport['breakdown']> {
+  const label = GROUP_BY.find((g) => g.key === by)!.label;
+  return {
+    by,
+    label,
+    columns: [label, ...columns],
+    rows: splitBy(items, by).map(([name, rows]) => [name, ...figures(rows)]),
+    total: ['All', ...figures(items)],
+  };
 }
 
 /** A window's dates for a response; all time has none. */
@@ -121,6 +174,8 @@ export interface ReportSpec {
   range?: { from: string; to: string } | null;
   filter: AudienceFilter;
   userId?: number;
+  /** Group report only: also show each section per department, location, job level or job role. */
+  groupBy?: GroupByKey | null;
 }
 
 export interface ComparisonSpec {
@@ -398,6 +453,7 @@ export class InsightsService {
       types: REPORT_TYPES.map((t) => ({ ...t })),
       windows: REPORT_WINDOWS.map((w) => ({ ...w })),
       dimensions: COMPARISON_DIMENSIONS.map((d) => ({ ...d })),
+      groupBy: GROUP_BY.map((g) => ({ ...g })),
       metrics: COMPARISON_METRICS.map((m) => ({ ...m })),
       filters: {
         departments: of('department'),
@@ -437,11 +493,18 @@ export class InsightsService {
     const before = previousReportWindow(w);
     const reports: BuiltReport[] = [];
     for (const type of spec.types) {
-      const built = await this.buildOne(scope, type, w, spec.filter, spec.userId, full);
+      const built = await this.buildOne(scope, type, w, spec.filter, spec.userId, full, spec.groupBy ?? null);
       if (!built) continue;
       if (before) {
-        const then = await this.buildOne(scope, type, before, spec.filter, spec.userId);
-        if (then) built.previous = { range: { from: before.from, to: before.to }, label: before.label, kpis: then.kpis };
+        const then = await this.buildOne(scope, type, before, spec.filter, spec.userId, false, spec.groupBy ?? null);
+        if (then) {
+          built.previous = {
+            range: { from: before.from, to: before.to },
+            label: before.label,
+            kpis: then.kpis,
+            ...(then.breakdown ? { breakdown: then.breakdown.rows } : {}),
+          };
+        }
       }
       reports.push(built);
     }
@@ -671,6 +734,7 @@ export class InsightsService {
     filter: AudienceFilter,
     userId?: number,
     full = false,
+    groupBy: GroupByKey | null = null,
   ): Promise<BuiltReport | null> {
     if (type === 'completion') {
       const all = await this.repository.assignmentsFiltered(scope, filter, userId);
@@ -705,6 +769,18 @@ export class InsightsService {
           axisLabel: 'Courses',
         },
         totalRows: inWindow.length,
+        ...(groupBy ? {
+          breakdown: breakdownOf(groupBy, inWindow, ['Learners', 'Enrolments', 'Completions', 'Completion rate', 'Avg best score'], (rows) => {
+            const d = rows.filter(isComplete);
+            return [
+              new Set(rows.map((a) => a.user_id)).size,
+              rows.length,
+              d.length,
+              `${percent(d.length, rows.length)}%`,
+              avgLabel(d.map((a) => Number(a.best_score)).filter((n) => !Number.isNaN(n) && n > 0)),
+            ];
+          }),
+        } : {}),
       }, full);
     }
 
@@ -716,6 +792,10 @@ export class InsightsService {
       const rows = learners.map((l) => {
         const m = minutes.get(Number(l.id));
         return {
+          job_role: l.job_role,
+          job_level: l.job_level,
+          attrLocation: l.location,
+          attrDepartment: l.department,
           name: `${l.first_name} ${l.last_name}`,
           department: l.department ?? '—',
           location: l.location ?? '—',
@@ -742,6 +822,17 @@ export class InsightsService {
           axisLabel: 'Hours',
         },
         totalRows: rows.length,
+        ...(groupBy ? {
+          breakdown: breakdownOf(
+            groupBy,
+            rows.map((r) => ({ ...r, department: r.attrDepartment, location: r.attrLocation })),
+            ['Learners', 'Hours in period', 'Avg per learner'],
+            (g) => {
+              const h = g.reduce((a, r) => a + r.windowHours, 0);
+              return [g.length, `${round1(h)}h`, `${g.length ? round1(h / g.length) : 0}h`];
+            },
+          ),
+        } : {}),
       }, full);
     }
 
@@ -781,11 +872,20 @@ export class InsightsService {
           axisLabel: 'Attempts',
         },
         totalRows: inWindow.length,
+        ...(groupBy ? {
+          breakdown: breakdownOf(groupBy, inWindow, ['Attempts', 'Passed', 'Pass rate', 'Avg attempt score'], (g) => {
+            const p = g.filter((a) => Number(a.is_passed) === 1).length;
+            return [g.length, p, `${percent(p, g.length)}%`, avgLabel(g.map((a) => Number(a.percentage)))];
+          }),
+        } : {}),
       }, full);
     }
 
     if (type === 'attendance') {
-      const rows = await this.repository.attendanceBySession(scope, w);
+      const [rows, seats] = await Promise.all([
+        this.repository.attendanceBySession(scope, w, filter),
+        groupBy ? this.repository.attendanceByLearner(scope, w, filter) : Promise.resolve([]),
+      ]);
       // A register nobody took is not 0% attendance (2026-12-11): it is left
       // out of the rate and named, "Upcoming" before the day, "Not marked" after.
       const today = localDay();
@@ -821,11 +921,19 @@ export class InsightsService {
           axisLabel: 'Attendance %',
         },
         totalRows: rows.length,
+        ...(groupBy ? {
+          // Per learner seat: a seat in a session whose register was taken counts towards the rate.
+          breakdown: breakdownOf(groupBy, seats, ['Enrolled', 'Present', 'Attendance rate'], (g) => {
+            const m = g.filter((s) => Number(s.session_marked) === 1);
+            const p = m.filter((s) => Number(s.present) === 1).length;
+            return [g.length, p, m.length ? `${percent(p, m.length)}%` : '—'];
+          }),
+        } : {}),
       }, full);
     }
 
     if (type === 'trainer') {
-      const sessions = await this.repository.attendanceBySession(scope, w);
+      const sessions = await this.repository.attendanceBySession(scope, w, filter);
       // `markedEnrolled` counts only sessions whose register was taken, so the
       // attendance rate is not pulled down by registers nobody took.
       const by = new Map<string, { sessions: number; enrolled: number; present: number; markedEnrolled: number }>();

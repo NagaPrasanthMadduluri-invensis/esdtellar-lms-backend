@@ -197,6 +197,7 @@ export class SpreadsheetService {
       kpis: { label: string; value: string }[];
       columns: string[];
       rows: (string | number)[][];
+      breakdown?: { label: string; columns: string[]; rows: (string | number)[][]; total: (string | number)[] };
     }[];
   }): Buffer {
     const workbook = XLSX.utils.book_new();
@@ -217,6 +218,14 @@ export class SpreadsheetService {
       aoa.push(['SUMMARY']);
       for (const kpi of report.kpis) aoa.push([kpi.label, kpi.value]);
       aoa.push([]);
+
+      if (report.breakdown) {
+        aoa.push([`BY ${report.breakdown.label.toUpperCase()}`]);
+        aoa.push(report.breakdown.columns);
+        for (const row of report.breakdown.rows) aoa.push([...row]);
+        aoa.push([...report.breakdown.total]);
+        aoa.push([]);
+      }
 
       aoa.push(report.columns);
       for (const row of report.rows) aoa.push([...row]);

@@ -131,6 +131,7 @@ export class ReportsController {
         jobRole: dto.job_role ?? null,
         jobLevel: dto.job_level ?? null,
       },
+      groupBy: (dto.group_by ?? null) as never,
     });
   }
 
@@ -191,6 +192,7 @@ export class ReportsController {
           jobRole: dto.job_role ?? null,
           jobLevel: dto.job_level ?? null,
         },
+        groupBy: (dto.group_by ?? null) as never,
       },
       true,
     );

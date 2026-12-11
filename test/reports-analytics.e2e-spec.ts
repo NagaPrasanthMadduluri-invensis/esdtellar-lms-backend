@@ -238,6 +238,33 @@ describe('reports and analytics', () => {
       expectXlsx(await adminA.post('/api/admin/reports/group/export').send({ types: ['hours'], window: 'custom', from, to: today }).buffer(true).parse(binary) as never);
     });
 
+    it('breaks a group report down by department, and counts only the filtered people in sessions (2026-12-11)', async () => {
+      const opts = await adminA.get('/api/admin/reports/options').expect(200);
+      expect(opts.body.groupBy.map((g: { key: string }) => g.key)).toEqual(['department', 'location', 'job_level', 'job_role']);
+      const types = ['completion', 'hours', 'assessment', 'attendance', 'trainer'];
+      const r = await adminA.post('/api/admin/reports/group').send({ types, window: 'all', group_by: 'department' }).expect(200);
+      const [completion, hours, assessment, attendance, trainer] = r.body.reports;
+      expect(completion.breakdown.columns).toEqual(['Department', 'Learners', 'Enrolments', 'Completions', 'Completion rate', 'Avg best score']);
+      expect(completion.breakdown.rows.map((row: string[]) => row[0])).toContain('Engineering');
+      expect(completion.breakdown.total[0]).toBe('All');
+      // The breakdown adds up to the section: enrolments per department sum to the total.
+      const sum = completion.breakdown.rows.reduce((a: number, row: number[]) => a + Number(row[2]), 0);
+      expect(sum).toBe(Number(completion.breakdown.total[2]));
+      expect(hours.breakdown.columns[0]).toBe('Department');
+      expect(assessment.breakdown.columns).toEqual(['Department', 'Attempts', 'Passed', 'Pass rate', 'Avg attempt score']);
+      expect(attendance.breakdown.columns).toEqual(['Department', 'Enrolled', 'Present', 'Attendance rate']);
+      expect(trainer.breakdown).toBeUndefined();
+      // No breakdown unless asked for; an unknown one is refused.
+      const plain = await adminA.post('/api/admin/reports/group').send({ types: ['completion'], window: 'all' }).expect(200);
+      expect(plain.body.reports[0].breakdown).toBeUndefined();
+      await adminA.post('/api/admin/reports/group').send({ types: ['completion'], group_by: 'planet' }).expect(400);
+      // A department nobody is in has no sessions either (sessions used to ignore the filter).
+      const none = await adminA.post('/api/admin/reports/group').send({ types: ['attendance', 'trainer'], window: 'all', department: 'No Such Dept' }).expect(200);
+      expect(none.body.reports[0].rows).toHaveLength(0);
+      expect(none.body.reports[1].rows).toHaveLength(0);
+      expectXlsx(await adminA.post('/api/admin/reports/group/export').send({ types: ['completion', 'attendance'], group_by: 'location' }).buffer(true).parse(binary) as never);
+    });
+
     it('downloads all three reports as .xlsx with the filename readable cross-origin', async () => {
       expectXlsx(await adminA.post('/api/admin/reports/group/export').send({ types: ['completion', 'hours'] }).buffer(true).parse(binary) as never);
       const ind = await adminA.post('/api/admin/reports/individual/export').send({ user_id: learnerId }).buffer(true).parse(binary);

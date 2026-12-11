@@ -350,8 +350,15 @@ export class InsightsRepository {
     `);
   }
 
-  /** Session roster and attendance, per session. Backs two reports. */
-  async attendanceBySession(scope: OrgScope, window: Window): Promise<AttendanceRow[]> {
+  /**
+   * Session roster and attendance, per session. Backs two reports.
+   *
+   * With a filter (2026-12-11) only the filtered learners are counted, and a
+   * session none of them was on is left out: before, a Group report for one
+   * department showed every session in the org.
+   */
+  async attendanceBySession(scope: OrgScope, window: Window, filter: AudienceFilter = {}): Promise<AttendanceRow[]> {
+    const filtered = Boolean(filter.department || filter.location || filter.jobRole || filter.jobLevel);
     return this.db.all<AttendanceRow>(sql`
       SELECT s.id AS session_id, s.title, s.trainer, s.date::text AS date,
              COUNT(DISTINCT sr.user_id)::int AS enrolled,
@@ -360,12 +367,46 @@ export class InsightsRepository {
              END)::int AS present,
              COUNT(DISTINCT sa.user_id)::int AS marked
       FROM sessions s
-      LEFT JOIN session_roster sr ON sr.session_id = s.id
+      LEFT JOIN (session_roster sr JOIN users u ON u.id = sr.user_id AND ${this.audience('u', filter)})
+        ON sr.session_id = s.id
       LEFT JOIN session_attendance sa ON sa.session_id = s.id AND sa.user_id = sr.user_id
       WHERE ${orgScope('s', scope)}
         AND s.date::date BETWEEN ${window.from}::date AND ${window.to}::date
       GROUP BY s.id, s.title, s.trainer, s.date
+      HAVING ${filtered}::boolean = false OR COUNT(DISTINCT sr.user_id) > 0
       ORDER BY s.date DESC
+    `);
+  }
+
+  /**
+   * One row per learner seat in a session in the window: who they are, whether
+   * they were present, and whether that session's register was taken at all.
+   * Backs the attendance breakdown of a Group report (2026-12-11).
+   */
+  async attendanceByLearner(scope: OrgScope, window: Window, filter: AudienceFilter = {}) {
+    return this.db.all<{
+      user_id: number;
+      department: string | null;
+      location: string | null;
+      job_role: string | null;
+      job_level: string | null;
+      present: number;
+      session_marked: number;
+    }>(sql`
+      SELECT sr.user_id, u.department, u.location, u.job_role, u.job_level,
+             (sa.status IN ('present', 'late', 'partial'))::int AS present,
+             EXISTS (
+               SELECT 1 FROM session_attendance x
+                 JOIN session_roster r ON r.session_id = x.session_id AND r.user_id = x.user_id
+                WHERE x.session_id = s.id
+             )::int AS session_marked
+      FROM sessions s
+      JOIN session_roster sr ON sr.session_id = s.id
+      JOIN users u ON u.id = sr.user_id
+      LEFT JOIN session_attendance sa ON sa.session_id = s.id AND sa.user_id = sr.user_id
+      WHERE ${orgScope('s', scope)}
+        AND s.date::date BETWEEN ${window.from}::date AND ${window.to}::date
+        AND ${this.audience('u', filter)}
     `);
   }
 

@@ -15,6 +15,7 @@ import {
 import {
   COMPARISON_DIMENSIONS,
   COMPARISON_METRICS,
+  GROUP_BY,
   REPORT_TYPES,
 } from '../insights.service';
 import { GRANULARITIES, REPORT_WINDOWS } from '../periods.util';
@@ -23,6 +24,7 @@ const TYPE_KEYS = REPORT_TYPES.map((t) => t.key);
 const WINDOW_KEYS = REPORT_WINDOWS.map((w) => w.key);
 const DIMENSION_KEYS = COMPARISON_DIMENSIONS.map((d) => d.key);
 const METRIC_KEYS = COMPARISON_METRICS.map((m) => m.key);
+const GROUP_BY_KEYS = GROUP_BY.map((g) => g.key);
 
 /** Empty string from a `<select>` with no choice made means "no filter". */
 const nullable = ({ value }: { value: unknown }) => {
@@ -102,6 +104,11 @@ export class GroupReportDto extends ReportFilterDto {
 
   @IsOptional() @IsString() @MaxLength(10)
   to?: string;
+
+  /** Also show each section per department, location, job level or job role (2026-12-11). Empty = no breakdown. */
+  @IsOptional() @Transform(nullable)
+  @IsIn(GROUP_BY_KEYS, { message: `group_by must be one of: ${GROUP_BY_KEYS.join(', ')}` })
+  group_by?: string | null;
 }
 
 export class IndividualReportDto {
