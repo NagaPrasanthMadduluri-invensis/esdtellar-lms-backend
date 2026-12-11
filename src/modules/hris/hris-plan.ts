@@ -33,6 +33,8 @@ export interface HubEmployee {
   job_title?: string | null;
   department_id?: string | null;
   location_id?: string | null;
+  /** Direct HR imports only (0120); the Hub sync never sends it. */
+  job_level_id?: string | null;
   manager_id?: string | null;
   employment_status?: string | null;
   remote_was_deleted?: boolean;
@@ -47,11 +49,14 @@ export interface LmsPerson {
   last_name: string;
   department_id: number | null;
   location_id: number | null;
+  job_level_id?: number | null;
   job_role: string | null;
   employee_id: string | null;
   manager_id: number | null;
   is_active: boolean;
   locked: string[];
+  /** The person's portal role; only learners can be deactivated by an import. */
+  role?: string;
 }
 
 /** A department or location as it will be in the LMS. `id` null = to be created. */
@@ -77,6 +82,14 @@ export interface PlanInput {
   emailsElsewhere: Set<string>;
   /** Seats left for new learners; null = no limit. */
   seatsRemaining: number | null;
+  /**
+   * Direct HR imports (0120): job levels, by the same rules as departments.
+   * Absent (the Hub sync), job levels are not touched.
+   */
+  jobLevels?: Map<string, ListRef>;
+  jobLevelNames?: Map<number, string>;
+  /** Fields this import leaves alone (not matched to an HR field). */
+  skip?: Set<string>;
 }
 
 export interface FieldChange {
@@ -95,6 +108,7 @@ export interface PlannedCreate {
   job_role: string | null;
   department: ListRef | null;
   location: ListRef | null;
+  job_level?: ListRef | null;
   manager_hub_id: string | null;
 }
 
@@ -113,6 +127,7 @@ export interface PlannedUpdate {
     email?: string;
     department?: ListRef | null;
     location?: ListRef | null;
+    job_level?: ListRef | null;
     job_role?: string | null;
     employee_id?: string | null;
   };
@@ -204,6 +219,8 @@ export function buildPlan(input: PlanInput): HrisPlan {
   const newDepartments = new Set<string>();
   const newLocations = new Set<string>();
   let seats = input.seatsRemaining;
+  const skip = input.skip ?? new Set<string>();
+  const useJobLevels = input.jobLevels !== undefined && !skip.has('job_level');
 
   for (const e of input.employees) {
     const name = nameOf(e);
@@ -238,6 +255,7 @@ export function buildPlan(input: PlanInput): HrisPlan {
     const lastName = clean(e.last_name);
     const department = e.department_id ? input.departments.get(e.department_id) ?? null : null;
     const location = e.location_id ? input.locations.get(e.location_id) ?? null : null;
+    const jobLevel = useJobLevels && e.job_level_id ? input.jobLevels!.get(e.job_level_id) ?? null : null;
     const jobRole = clean(e.job_title);
     const employeeId = clean(e.employee_number);
 
@@ -265,7 +283,7 @@ export function buildPlan(input: PlanInput): HrisPlan {
         value: PlannedUpdate['set'][K],
         differs: boolean,
       ) => {
-        if (!differs) return;
+        if (!differs || skip.has(field)) return;
         if (locked.has(field)) {
           update.kept.push(field);
           return;
@@ -293,6 +311,11 @@ export function buildPlan(input: PlanInput): HrisPlan {
         const differs = location ? location.id === null || location.id !== person.location_id : person.location_id !== null;
         consider('location', 'location', person.location_id ? input.locationNames.get(person.location_id) ?? null : null, toName, location, differs);
       }
+      if (useJobLevels && (e.job_level_id === null || e.job_level_id === undefined || jobLevel)) {
+        const current = person.job_level_id ?? null;
+        const differs = jobLevel ? jobLevel.id !== current : current !== null;
+        consider('job_level', 'job_level', current ? input.jobLevelNames?.get(current) ?? null : null, jobLevel?.name ?? null, jobLevel, differs);
+      }
       consider('job_role', 'job_role', person.job_role, jobRole, jobRole, jobRole !== (clean(person.job_role)));
       consider('employee_id', 'employee_id', person.employee_id, employeeId, employeeId, employeeId !== (clean(person.employee_id)));
 
@@ -300,7 +323,7 @@ export function buildPlan(input: PlanInput): HrisPlan {
       if (location?.id === null) newLocations.add(location.name);
       if (email) claimedEmails.add(email);
 
-      if (!locked.has('manager')) plan.managers.push({ hub_id: e.id, manager_hub_id: clean(e.manager_id) });
+      if (!locked.has('manager') && !skip.has('manager')) plan.managers.push({ hub_id: e.id, manager_hub_id: clean(e.manager_id) });
 
       if (update.link || update.changes.length > 0 || update.notes.length > 0) plan.update.push(update);
       else plan.unchanged++;
@@ -349,9 +372,10 @@ export function buildPlan(input: PlanInput): HrisPlan {
       job_role: jobRole,
       department,
       location,
+      ...(useJobLevels ? { job_level: jobLevel } : {}),
       manager_hub_id: clean(e.manager_id),
     });
-    plan.managers.push({ hub_id: e.id, manager_hub_id: clean(e.manager_id) });
+    if (!skip.has('manager')) plan.managers.push({ hub_id: e.id, manager_hub_id: clean(e.manager_id) });
   }
 
   // Manager changes, for the preview. A manager who is not (and will not be)

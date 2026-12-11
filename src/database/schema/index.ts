@@ -77,6 +77,7 @@ export * from './xapi.schema';
 
 /** HR sync: one HRIS Hub connection per organization (0092). */
 export * from './hris.schema';
+export * from './hr-integrations.schema';
 
 /** Editable scoring rules, lock and manual point adjustments (0095). */
 export * from './scoring.schema';

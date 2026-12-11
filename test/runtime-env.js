@@ -12,6 +12,8 @@ const COVERAGE_DIR = process.env.E2E_COVERAGE_DIR ? path.resolve(__dirname, '..'
 const FAKE_AI_PORT = Number(process.env.E2E_FAKE_AI_PORT || 3299);
 // The fake HRIS Hub is served by hris.e2e-spec.ts itself on this port.
 const FAKE_HRIS_PORT = Number(process.env.E2E_FAKE_HRIS_PORT || 3298);
+// The fake HR systems (BambooHR, ...) are served by hr-integrations.e2e-spec.ts on this port.
+const FAKE_HR_PORT = Number(process.env.E2E_FAKE_HR_PORT || 3297);
 
 function runtimeEnv(databaseUrl, extra = {}) {
   return {
@@ -41,6 +43,7 @@ function runtimeEnv(databaseUrl, extra = {}) {
     // No R2 in tests: raw xAPI statements go to a file store under uploads/.
     XAPI_STORE_DRIVER: 'file',
     HRIS_HUB_URL: `http://127.0.0.1:${FAKE_HRIS_PORT}`,
+    HR_TEST_BASE_URL: `http://127.0.0.1:${FAKE_HR_PORT}`,
     ...extra,
   };
 }

@@ -117,6 +117,14 @@ export interface AppConfig {
     /** AES key for the stored Hub keys. Falls back to MFA_ENCRYPTION_KEY. */
     encryptionKey: string;
   };
+  /**
+   * Direct HR system imports (0120). Keys are encrypted with
+   * `hris.encryptionKey`. `testBaseUrl` replaces every provider's host and is
+   * honoured ONLY when NODE_ENV is 'test' (the e2e fake HR systems).
+   */
+  hrIntegrations: {
+    testBaseUrl: string;
+  };
   xapi: {
     /** 'r2' keeps raw statements in Cloudflare R2; 'file' on local disk (tests). */
     storeDriver: 'r2' | 'file';
@@ -251,6 +259,8 @@ export interface AppConfig {
     model: string;
     /** The model for the deep Learning report (writer + editor passes). */
     reportModel: string;
+    /** The model for HR import matching suggestions (AI_HR_MODEL). */
+    hrModel: string;
     baseUrl: string;
     timeoutMs: number;
     maxOutputTokens: number;
@@ -365,6 +375,10 @@ export default (): AppConfig => ({
     hubUrl: (process.env.HRIS_HUB_URL ?? '').trim().replace(/\/+$/, ''),
     encryptionKey: process.env.HRIS_ENCRYPTION_KEY || process.env.MFA_ENCRYPTION_KEY || '',
   },
+  hrIntegrations: {
+    testBaseUrl:
+      process.env.NODE_ENV === 'test' ? (process.env.HR_TEST_BASE_URL ?? '').trim().replace(/\/+$/, '') : '',
+  },
   xapi: {
     storeDriver: process.env.XAPI_STORE_DRIVER === 'file' ? 'file' : 'r2',
   },
@@ -438,6 +452,10 @@ export default (): AppConfig => ({
     // Gemini"). ZDR-eligible on OpenRouter; check /api/v1/endpoints/zdr before
     // changing it. Falls back to AI_MODEL when a call fails.
     reportModel: process.env.AI_REPORT_MODEL ?? 'google/gemini-4-argon',
+    // HR import matching suggestions (v2 §10.84, owner 2026-12-11: "use
+    // openrouter middle range model"). Mid-priced, ZDR-eligible, structured
+    // output; checked against /api/v1/endpoints/zdr on 2026-12-11.
+    hrModel: process.env.AI_HR_MODEL ?? 'google/gemini-3.5-flash',
     baseUrl: (process.env.AI_BASE_URL ?? 'https://openrouter.ai/api/v1').replace(
       /\/+$/,
       '',

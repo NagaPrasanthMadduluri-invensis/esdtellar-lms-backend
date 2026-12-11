@@ -18,6 +18,10 @@ export const ACTIVITY_TYPES = {
   user_updated: { label: 'User updated', group: 'users' },
   user_deactivated: { label: 'User deactivated', group: 'users' },
   user_reactivated: { label: 'User reactivated', group: 'users' },
+  // Direct HR system import (0120): connect, disconnect and each import.
+  'hr_connection.connected': { label: 'HR system connected', group: 'users' },
+  'hr_connection.removed': { label: 'HR system disconnected', group: 'users' },
+  'hr_import.completed': { label: 'People imported from HR', group: 'users' },
   /*
    * A platform admin opened a support session inside this tenant.
    *

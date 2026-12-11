@@ -37,6 +37,7 @@ import { AlertsApiWatchModule } from './modules/alerts/alerts-api-watch.module';
 import { HealthModule } from './modules/health/health.module';
 import { XapiModule } from './modules/xapi/xapi.module';
 import { HrisModule } from './modules/hris/hris.module';
+import { HrIntegrationsModule } from './modules/hr-integrations/hr-integrations.module';
 import { DueDateExtensionsModule } from './modules/due-date-extensions/due-date-extensions.module';
 import { ProgressRangeModule } from './modules/progress-range/progress-range.module';
 import { BadgesModule } from './modules/badges/badges.module';
@@ -118,6 +119,7 @@ import { AuditMiddleware } from '@/modules/audit/audit.middleware';
     // 0090: xAPI receive (Learning Record Store, connections, External completions).
     XapiModule,
     HrisModule,
+    HrIntegrationsModule,
     // 0098: due-date lock and "ask for more time".
     DueDateExtensionsModule,
     // 0100: My progress by date range, and sharing it with a manager.

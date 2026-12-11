@@ -12,5 +12,7 @@ export const HRIS_FIELDS = [
   'job_role',
   'employee_id',
   'manager',
+  // Written by direct HR imports only (0120); the Hub sync leaves it alone.
+  'job_level',
 ] as const;
 export type HrisField = (typeof HRIS_FIELDS)[number];
