@@ -6,13 +6,18 @@ import { type Database, DatabaseService } from '@/database/database.service';
 import { contentScope, orgScope, type OrgScope } from '@/database/org-scope';
 import { courseCompleteSql } from '@/modules/journeys/course-complete.sql';
 import {
+  assessmentOptions,
+  assessmentQuestions,
+  assessments,
   courseModules,
+  courseResources,
   courses,
   scormPackages,
   lessons,
   userCourseAssignments,
   lessonResources,
 } from '@/database/schema';
+import { remapRuleAssessments, storedCompletionRule } from '@/common/completion-rule';
 
 /** A Drizzle transaction handle. */
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -552,6 +557,215 @@ export class CoursesRepository {
     await this.db
       .delete(courses)
       .where(and(eq(courses.id, id), eq(courses.organizationId, scope.organizationId)));
+  }
+
+  /* ── Duplicate (brief item 11, 0113, specs/course-duplicate.md) ── */
+
+  /**
+   * Copies a course's CONTENT into a new draft, in ONE transaction: any
+   * failure rolls the whole copy back, so there is never half a course.
+   *
+   * Copied: the course row (as "Copy of <name>", `is_active = 0`, never
+   * archived), its modules, every lesson in order (staged ones stay staged),
+   * lesson resources, course resources, assessments with their placement
+   * remapped onto the copied module / lesson, their questions and options,
+   * and the skill mapping. The completion rule's assessment ids are remapped
+   * onto the copied assessments.
+   *
+   * NOT copied: anything about people — assignments, enrolment requests,
+   * progress, lesson views, attempts, certificates, completions, feedback.
+   *
+   * Stored files are SHARED, not copied: the new rows carry the same keys,
+   * the same thumbnail path and the same SCORM package id. Every delete
+   * checks references first (MediaService.discardObject, 0113).
+   *
+   * The source's content rows are read `FOR SHARE` first. A concurrent delete
+   * of one of them waits until this commits, and then its reference check
+   * sees the copy; one that committed earlier is simply not copied. Either
+   * way no object is removed while a copied row still names it.
+   *
+   * Content rows take the caller's org: the caller has already been refused
+   * a course outside it (platform-owned).
+   */
+  async duplicateCourse(
+    scope: OrgScope,
+    sourceId: number,
+    name: string,
+  ): Promise<typeof courses.$inferSelect | null> {
+    const orgId = scope.organizationId;
+    return this.db.transaction(async (tx) => {
+      const locked = await tx.execute(sql`
+        SELECT id FROM courses WHERE id = ${sourceId} AND organization_id = ${orgId} FOR SHARE`);
+      if (locked.rows.length === 0) return null;
+      await tx.execute(sql`SELECT id FROM lessons WHERE course_id = ${sourceId} FOR SHARE`);
+      await tx.execute(sql`
+        SELECT lr.id FROM lesson_resources lr JOIN lessons l ON l.id = lr.lesson_id
+         WHERE l.course_id = ${sourceId} FOR SHARE OF lr`);
+      await tx.execute(sql`SELECT id FROM course_resources WHERE course_id = ${sourceId} FOR SHARE`);
+
+      const [src] = await tx.select().from(courses).where(eq(courses.id, sourceId)).limit(1);
+      if (!src) return null;
+
+      const {
+        id: _id, publicId: _publicId, createdAt: _createdAt, updatedAt: _updatedAt,
+        archivedAt: _archivedAt, sessionId: _sessionId,
+        externalCertificationId: _ext, xapiCompletionId: _xapi,
+        ...courseFields
+      } = src;
+      const [created] = await tx
+        .insert(courses)
+        .values({
+          ...courseFields,
+          organizationId: orgId,
+          name,
+          // Always a draft: nobody sees the copy until an admin publishes it.
+          isActive: 0,
+          // Remapped below, once the copied assessments exist.
+          completionRule: null,
+        })
+        .returning();
+
+      // Modules, in order.
+      const moduleIds = new Map<number, number>();
+      const srcModules = await tx
+        .select()
+        .from(courseModules)
+        .where(eq(courseModules.courseId, sourceId))
+        .orderBy(asc(courseModules.sortOrder), asc(courseModules.id));
+      for (const m of srcModules) {
+        const { id, createdAt: _c, ...fields } = m;
+        const [row] = await tx
+          .insert(courseModules)
+          .values({ ...fields, organizationId: orgId, courseId: created.id })
+          .returning({ id: courseModules.id });
+        moduleIds.set(id, row.id);
+      }
+
+      // Lessons — every column, so body_html, completion_method/threshold,
+      // the stored keys and the SCORM package id come along — then each
+      // lesson's resources.
+      const lessonIds = new Map<number, number>();
+      const srcLessons = await tx
+        .select()
+        .from(lessons)
+        .where(eq(lessons.courseId, sourceId))
+        .orderBy(asc(lessons.sortOrder), asc(lessons.id));
+      for (const l of srcLessons) {
+        const { id, publicId: _p, createdAt: _c, ...fields } = l;
+        const [row] = await tx
+          .insert(lessons)
+          .values({
+            ...fields,
+            organizationId: orgId,
+            courseId: created.id,
+            moduleId: l.moduleId === null ? null : (moduleIds.get(l.moduleId) ?? null),
+          })
+          .returning({ id: lessons.id });
+        lessonIds.set(id, row.id);
+      }
+      if (lessonIds.size > 0) {
+        const srcResources = await tx
+          .select()
+          .from(lessonResources)
+          .where(inArray(lessonResources.lessonId, [...lessonIds.keys()]))
+          .orderBy(asc(lessonResources.id));
+        if (srcResources.length > 0) {
+          await tx.insert(lessonResources).values(
+            srcResources.map(({ id: _i, createdAt: _c, ...fields }) => ({
+              ...fields,
+              organizationId: orgId,
+              lessonId: lessonIds.get(fields.lessonId) as number,
+            })),
+          );
+        }
+      }
+
+      // Course-wide files.
+      const srcCourseResources = await tx
+        .select()
+        .from(courseResources)
+        .where(eq(courseResources.courseId, sourceId))
+        .orderBy(asc(courseResources.sortOrder), asc(courseResources.id));
+      if (srcCourseResources.length > 0) {
+        await tx.insert(courseResources).values(
+          srcCourseResources.map(({ id: _i, createdAt: _c, ...fields }) => ({
+            ...fields,
+            organizationId: orgId,
+            courseId: created.id,
+          })),
+        );
+      }
+
+      // Assessments with their placement, then questions and options.
+      const assessmentIds = new Map<number, number>();
+      const srcAssessments = await tx
+        .select()
+        .from(assessments)
+        .where(eq(assessments.courseId, sourceId))
+        .orderBy(asc(assessments.id));
+      for (const a of srcAssessments) {
+        const { id, publicId: _p, createdAt: _c, ...fields } = a;
+        const moduleId = a.moduleId === null ? null : (moduleIds.get(a.moduleId) ?? null);
+        const lessonId = a.lessonId === null ? null : (lessonIds.get(a.lessonId) ?? null);
+        // A placement whose target is gone reads as unattached, the same
+        // rule deleteModule / deleteLesson apply.
+        const linkType =
+          (a.linkType === 'module' && moduleId === null) || (a.linkType === 'lesson' && lessonId === null)
+            ? 'none'
+            : a.linkType;
+        const [row] = await tx
+          .insert(assessments)
+          .values({ ...fields, organizationId: orgId, courseId: created.id, moduleId, lessonId, linkType })
+          .returning({ id: assessments.id });
+        assessmentIds.set(id, row.id);
+
+        const questions = await tx
+          .select()
+          .from(assessmentQuestions)
+          .where(eq(assessmentQuestions.assessmentId, id))
+          .orderBy(asc(assessmentQuestions.sortOrder), asc(assessmentQuestions.id));
+        for (const q of questions) {
+          const { id: questionId, ...qFields } = q;
+          const [qRow] = await tx
+            .insert(assessmentQuestions)
+            .values({ ...qFields, organizationId: orgId, assessmentId: row.id })
+            .returning({ id: assessmentQuestions.id });
+          const options = await tx
+            .select()
+            .from(assessmentOptions)
+            .where(eq(assessmentOptions.questionId, questionId))
+            .orderBy(asc(assessmentOptions.id));
+          if (options.length > 0) {
+            await tx.insert(assessmentOptions).values(
+              options.map(({ id: _i, ...oFields }) => ({
+                ...oFields,
+                organizationId: orgId,
+                questionId: qRow.id,
+              })),
+            );
+          }
+        }
+      }
+
+      // The skill mapping (0070).
+      await tx.execute(sql`
+        INSERT INTO course_skills (course_id, skill_id, level)
+        SELECT ${created.id}, skill_id, level FROM course_skills
+         WHERE course_id = ${sourceId}
+         ORDER BY id`);
+
+      // The completion rule, pointed at the copied assessments.
+      const rule = remapRuleAssessments(storedCompletionRule(src.completionRule), assessmentIds);
+      if (rule) {
+        const [withRule] = await tx
+          .update(courses)
+          .set({ completionRule: rule as unknown as Record<string, unknown> })
+          .where(eq(courses.id, created.id))
+          .returning();
+        return withRule;
+      }
+      return created;
+    });
   }
 
   /* ── Modules ── */

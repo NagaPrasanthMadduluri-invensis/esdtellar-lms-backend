@@ -42,6 +42,8 @@ export const ACTIVITY_TYPES = {
   course_updated: { label: 'Course updated', group: 'content' },
   course_published: { label: 'Course published', group: 'content' },
   course_deleted: { label: 'Course deleted', group: 'content' },
+  // A course copied into a new draft (brief item 11).
+  course_duplicated: { label: 'Course duplicated', group: 'content' },
   assessment_created: { label: 'Assessment created', group: 'content' },
 
   learning_assigned: { label: 'Learning assigned', group: 'assign' },

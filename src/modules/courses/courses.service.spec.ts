@@ -141,3 +141,27 @@ describe('course availability (0112)', () => {
     expect(repository.createRequest).not.toHaveBeenCalled();
   });
 });
+
+describe('CoursesService.duplicate', () => {
+  it('404s an id outside the org and copies nothing', async () => {
+    const { service, repository } = make(null);
+    (repository as Record<string, unknown>).duplicateCourse = jest.fn();
+    await expect(service.duplicate(scope, 3)).rejects.toBeInstanceOf(NotFoundException);
+    expect((repository as unknown as { duplicateCourse: jest.Mock }).duplicateCourse).not.toHaveBeenCalled();
+  });
+
+  it('refuses platform content, a session training and companion courses with 422', async () => {
+    for (const c of [
+      { ...own, organizationId: 1 },
+      { ...own, sessionId: 9 },
+      { ...own, externalCertificationId: 4 },
+      { ...own, xapiCompletionId: 6 },
+    ]) {
+      const { service, repository } = make(c);
+      const duplicateCourse = jest.fn();
+      (repository as Record<string, unknown>).duplicateCourse = duplicateCourse;
+      await expect(service.duplicate(scope, 3)).rejects.toBeInstanceOf(UnprocessableEntityException);
+      expect(duplicateCourse).not.toHaveBeenCalled();
+    }
+  });
+});

@@ -1148,6 +1148,51 @@ export class CoursesService {
     return { message: 'Course deleted' };
   }
 
+  /**
+   * Duplicate a course (brief item 11, specs/course-duplicate.md): a new
+   * DRAFT named "Copy of <name>" with the same structure and content, built
+   * in one transaction by the repository. Learners and their activity are
+   * never copied; stored files are shared and reference-checked on delete.
+   *
+   * Refused (422) with the same rules as editing, because the copy would carry
+   * content this org may not author from:
+   *   - a platform-owned course this org cannot edit (its files and content
+   *     belong to the platform; an org gets it by assignment, not by copy);
+   *   - a live session's training (generated from its session; a copy would
+   *     be a course with a `session` lesson and no session behind it);
+   *   - an external certification's or an xAPI completion's companion course
+   *     (one learner's record, not a library entry).
+   * An archived course may be duplicated; the copy is not archived.
+   */
+  async duplicate(scope: OrgScope, courseId: number, actor?: AuthenticatedUser) {
+    const source = await this.repository.findById(scope, courseId);
+    if (!source) throw new NotFoundException('Course not found');
+    this.assertNotGlobalContent(scope, source.organizationId, 'course');
+    this.assertNotSessionTraining(source.sessionId);
+    this.assertNotExternalCertification(source.externalCertificationId);
+    if (source.xapiCompletionId) {
+      throw new UnprocessableEntityException(
+        'This is an external completion a learner\'s other system reported, not a ' +
+          'course in your library. It cannot be duplicated.',
+      );
+    }
+
+    const name = `Copy of ${source.name}`;
+    const created = await this.repository.duplicateCourse(scope, courseId, name);
+    // Deleted between the read and the transaction.
+    if (!created) throw new NotFoundException('Course not found');
+
+    await this.activity.record(scope, {
+      type: 'course_duplicated',
+      detail: `Duplicated "${source.name}" as "${name}"`,
+      actor: actor ?? null,
+      subjectType: 'course',
+      subjectId: created.id,
+    });
+
+    return this.get(scope, created.id);
+  }
+
   /* ── Modules ── */
 
   /**

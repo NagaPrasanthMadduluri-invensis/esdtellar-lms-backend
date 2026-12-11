@@ -164,3 +164,24 @@ export function storedCompletionRule(raw: unknown): CompletionRule | null {
     return null;
   }
 }
+
+/**
+ * A rule for a duplicated course (0113): each named assessment is replaced
+ * by its copy. A requirement whose assessment has no copy (it was deleted
+ * from the original) is dropped; it no longer gated the original either.
+ */
+export function remapRuleAssessments(
+  rule: CompletionRule | null,
+  copies: ReadonlyMap<number, number>,
+): CompletionRule | null {
+  if (!rule) return null;
+  if (!Array.isArray(rule.assessments)) return { ...rule };
+  return {
+    lessons: rule.lessons,
+    assessments: rule.assessments.flatMap((req) => {
+      const id = copies.get(req.assessment_id);
+      if (id === undefined) return [];
+      return [req.min_score === undefined ? { assessment_id: id } : { assessment_id: id, min_score: req.min_score }];
+    }),
+  };
+}
