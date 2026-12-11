@@ -151,3 +151,16 @@ export function ruleShortfall(rule: CompletionRule, f: RuleFacts): RuleShortfall
   }
   return null;
 }
+
+/**
+ * A rule as STORED on `courses.completion_rule`, for readers: a value that no
+ * longer validates reads as the default rule (null) rather than failing the
+ * screen.
+ */
+export function storedCompletionRule(raw: unknown): CompletionRule | null {
+  try {
+    return normaliseCompletionRule(raw ?? null);
+  } catch {
+    return null;
+  }
+}

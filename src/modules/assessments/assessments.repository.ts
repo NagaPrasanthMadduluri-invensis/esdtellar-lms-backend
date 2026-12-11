@@ -565,9 +565,13 @@ export class AssessmentsRepository {
       best_score: number | null;
       total_lessons: number;
       completed_lessons: number;
+      completion_rule: unknown;
     }>(sql`
       SELECT a.id, a.title, a.description, a.passing_score,
              a.course_id, c.name AS course_name,
+             -- The course's completion rule (0108): its lesson share is what
+             -- unlocks the course's assessments, as on the course page.
+             c.completion_rule,
              (SELECT COUNT(*) FROM assessment_questions
               WHERE assessment_id = a.id) AS questions_count,
              (SELECT COUNT(*) FROM user_assessment_attempts
