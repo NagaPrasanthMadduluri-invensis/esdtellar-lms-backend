@@ -1,8 +1,19 @@
 import {
+  ConflictException,
   Injectable,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+
+import {
+  type AvailabilityRefusal,
+  availabilityError,
+  seatRefusal,
+  seatsLeft,
+  windowRefusal,
+  windowState,
+} from '@/common/course-availability';
+import { localDay } from '@/tz';
 
 import type { OrgScope } from '@/database/org-scope';
 import { ScormService } from '../scorm/scorm.service';
@@ -31,6 +42,8 @@ import { CoursesRepository } from './courses.repository';
 import { NotificationsService } from '@/modules/notifications/notifications.service';
 import { actorLabel } from '@/common/notifications';
 import type {
+  ApproveEnrolmentRequestDto,
+  RejectEnrolmentRequestDto,
   BulkCourseActionDto,
   CourseDto,
   BulkAssignmentDto,
@@ -366,6 +379,10 @@ export class CoursesService {
         lessons_count: lessonsCount,
         assessments_count: Number(row.assessments_count ?? 0),
         is_active: Number(row.is_active) === 1,
+        // Availability (0112): the raw columns ride on `c.*`; the flag is a
+        // boolean here as on the single-course read.
+        enrolment_requires_approval: Number(row.enrolment_requires_approval ?? 0) === 1,
+        pending_requests_count: Number(row.pending_requests_count ?? 0),
         is_mandatory: Number(row.is_mandatory ?? 0) === 1,
         mandatory: isMandatory({
           isMandatory: Number(row.is_mandatory ?? 0),
@@ -490,6 +507,10 @@ export class CoursesService {
     certificateEnabled?: number | null;
     learningObjectives?: unknown;
     completionRule?: unknown;
+    availableFrom?: string | null;
+    availableUntil?: string | null;
+    enrolmentRequiresApproval?: number | null;
+    seatLimit?: number | null;
     createdAt: unknown;
     updatedAt: unknown;
   }) {
@@ -532,6 +553,11 @@ export class CoursesService {
         : [],
       // 0108. Null = the default rule (every lesson, every active assessment).
       completion_rule: course.completionRule ?? null,
+      // Availability (0112). The window is enrolment-only; see the spec.
+      available_from: course.availableFrom ?? null,
+      available_until: course.availableUntil ?? null,
+      enrolment_requires_approval: Number(course.enrolmentRequiresApproval ?? 0) === 1,
+      seat_limit: course.seatLimit ?? null,
       archived_at: course.archivedAt ?? null,
       created_at: course.createdAt,
       updated_at: course.updatedAt,
@@ -541,10 +567,20 @@ export class CoursesService {
   async get(scope: OrgScope, courseId: number) {
     const course = await this.repository.findById(scope, courseId);
     if (!course) throw new NotFoundException('Course not found');
+    const [enrolled, pending] = await Promise.all([
+      this.repository.enrolledCount(scope, courseId),
+      this.repository.pendingRequestCount(scope, courseId),
+    ]);
     return {
       course: {
         ...this.shape(course),
-        enrolled_count: await this.repository.enrolledCount(scope, courseId),
+        enrolled_count: enrolled,
+        // Availability (0112), derived here so the builder never recomputes
+        // "open" or "seats left" with a second definition.
+        availability: windowState(course, localDay()),
+        seats_taken: enrolled,
+        seats_left: seatsLeft(course.seatLimit, enrolled),
+        pending_requests_count: pending,
       },
     };
   }
@@ -581,11 +617,48 @@ export class CoursesService {
     return rule;
   }
 
+  /**
+   * The four availability fields as they will be stored (0112): omitted
+   * keeps the stored value (or the default on create), null clears. 422 for
+   * a window that ends before it starts.
+   */
+  private assertAvailability(
+    dto: CourseDto,
+    existing: {
+      availableFrom: string | null;
+      availableUntil: string | null;
+      enrolmentRequiresApproval: number;
+      seatLimit: number | null;
+    } | null,
+  ) {
+    const next = {
+      availableFrom:
+        dto.available_from === undefined ? (existing?.availableFrom ?? null) : dto.available_from,
+      availableUntil:
+        dto.available_until === undefined ? (existing?.availableUntil ?? null) : dto.available_until,
+      enrolmentRequiresApproval:
+        dto.enrolment_requires_approval === undefined
+          ? Number(existing?.enrolmentRequiresApproval ?? 0) === 1
+          : dto.enrolment_requires_approval,
+      seatLimit: dto.seat_limit === undefined ? (existing?.seatLimit ?? null) : dto.seat_limit,
+    };
+    const error = availabilityError(next);
+    if (error) throw new UnprocessableEntityException(error);
+    return next;
+  }
+
+  /** The 409 every enrolment path answers with: `{ message, code }`. */
+  private refuse(refusal: AvailabilityRefusal): never {
+    throw new ConflictException({ message: refusal.message, code: refusal.code });
+  }
+
   /** Content: takes the OWNER's org — `scope.organizationId` for the admin creating it. */
   async create(scope: OrgScope, dto: CourseDto, actor?: AuthenticatedUser) {
     // A new course has no assessments yet, so a rule can only shape lessons.
     const completionRule = await this.assertCompletionRule(null, dto.completion_rule ?? null);
+    const availability = this.assertAvailability(dto, null);
     const course = await this.repository.createCourse({
+      ...availability,
       organizationId: scope.organizationId,
       name: dto.name,
       description: dto.description ?? null,
@@ -624,7 +697,7 @@ export class CoursesService {
 
     // Tell the learners who can now act on it. Best-effort (§8.4) — a bell
     // that did not ring must never fail a course create.
-    if (this.isOpenToLearners(course)) {
+    if (this.isListedInCatalogue(course)) {
       void this.announceOpenCourse(scope, course);
     }
 
@@ -667,13 +740,58 @@ export class CoursesService {
     const existing = await this.repository.findAssignment(scope, userId, courseId);
     if (existing) return { enrolled: true, already: true, course_id: courseId };
 
-    await this.repository.createAssignment({
+    // Availability (0112): outside the window, a 409 the catalogue can show.
+    const closed = windowRefusal(course, localDay());
+    if (closed) this.refuse(closed);
+
+    /*
+     * Approval required: a pending request, not an assignment. A second press
+     * returns the same request. A full course takes no requests — the
+     * catalogue shows "Full", and a request that could never be approved is
+     * a promise the course cannot keep. The seat is only taken on approval.
+     */
+    if (Number(course.enrolmentRequiresApproval ?? 0) === 1) {
+      const pending = await this.repository.findPendingRequest(scope, userId, courseId);
+      if (pending) {
+        return {
+          enrolled: false,
+          already: true,
+          course_id: courseId,
+          request: { id: Number(pending.id), status: 'pending' as const },
+        };
+      }
+      const full = seatRefusal(course, await this.repository.seatsTaken(scope, courseId), 1);
+      if (full) this.refuse(full);
+      const request = await this.repository.createRequest(scope, userId, courseId);
+      if (request.created) {
+        void this.notifyAccessRequested(scope, course, user);
+        void this.activity.record(scope, {
+          type: 'course_access_requested',
+          title: `Requested access to "${course.name}"`,
+          detail: 'From the Course Catalogue',
+          actor: user,
+          subjectType: 'course',
+          subjectId: courseId,
+        });
+      }
+      return {
+        enrolled: false,
+        already: !request.created,
+        course_id: courseId,
+        request: { id: request.id, status: 'pending' as const },
+      };
+    }
+
+    const result = await this.repository.createAssignment({
       organizationId: scope.organizationId,
       userId,
       courseId,
       assignedBy: userId,
       dueDate: null,
+      seatLimit: course.seatLimit,
+      courseName: course.name,
     });
+    if (result.refusal) this.refuse(result.refusal);
 
     // Both channels are best-effort (§8.4) and must not fail the enrolment.
     void this.notifySelfEnrolCourse(scope, course, user);
@@ -688,6 +806,37 @@ export class CoursesService {
     });
 
     return { enrolled: true, already: false, course_id: courseId };
+  }
+
+  /**
+   * "<Learner> asked to join <course>" to the admins who can approve it (those
+   * holding `assign_learning`). Never throws; always `void`-ed (§8.4).
+   */
+  private async notifyAccessRequested(
+    scope: OrgScope,
+    course: { id: number; name: string; publicId?: string | null },
+    user: AuthenticatedUser,
+  ): Promise<void> {
+    const learnerName = `${user.firstName ?? ''} ${user.lastName ?? ''}`.trim() || 'A learner';
+    let approvers: number[];
+    try {
+      approvers = await this.notifications.adminsWithPermission(scope.organizationId, 'assign_learning');
+    } catch {
+      return;
+    }
+    await this.notifications.notify({
+      userIds: approvers,
+      organizationId: scope.organizationId,
+      type: 'course_access_requested',
+      title: `${learnerName} asked to join "${course.name}"`,
+      subjectName: course.name,
+      body: `${learnerName} requested access to "${course.name}" from the catalogue. `
+        + 'Approve or decline it from the course\'s enrolment requests.',
+      link: `/admin/courses/${course.publicId ?? course.id}`,
+      subjectType: 'course',
+      subjectId: course.id,
+      actorName: learnerName,
+    });
   }
 
   /**
@@ -782,6 +931,24 @@ export class CoursesService {
   }
 
   /**
+   * Open to learners AND inside its enrolment window today (0112) — exactly
+   * what the catalogue lists. The announcement asks this, so nobody is told
+   * to join a course the catalogue hides. A course whose window opens later
+   * is not announced when the day comes (there is no scheduler for it): see
+   * the spec's known limits.
+   */
+  private isListedInCatalogue(course: {
+    selfEnrol?: number | null;
+    isActive: number;
+    archivedAt?: string | null;
+    sessionId: number | null;
+    availableFrom?: string | null;
+    availableUntil?: string | null;
+  }): boolean {
+    return this.isOpenToLearners(course) && windowState(course, localDay()) === 'open';
+  }
+
+  /**
    * "<Course> is now open to join" to every active learner who does not
    * already have it.
    *
@@ -791,7 +958,12 @@ export class CoursesService {
    */
   private async announceOpenCourse(
     scope: OrgScope,
-    course: { id: number; name: string; category: string | null },
+    course: {
+      id: number;
+      name: string;
+      category: string | null;
+      enrolmentRequiresApproval?: number | null;
+    },
   ): Promise<void> {
     /*
      * The same panel the assignment email uses, with the opposite first
@@ -802,7 +974,12 @@ export class CoursesService {
      */
     const f = await this.repository.courseEmailFacts(scope, course.id);
     const facts: Array<{ label: string; value: string }> = [
-      { label: 'How to get it', value: 'Add it yourself from the Course Catalogue' },
+      {
+        label: 'How to get it',
+        value: Number(course.enrolmentRequiresApproval ?? 0) === 1
+          ? 'Request access from the Course Catalogue; your L&D team approves it'
+          : 'Add it yourself from the Course Catalogue',
+      },
     ];
     if (course.category) facts.push({ label: 'Category', value: course.category });
     if (f.lessonCount > 0) {
@@ -886,7 +1063,9 @@ export class CoursesService {
       completionRule = next as Record<string, unknown> | null;
     }
 
+    const availability = this.assertAvailability(dto, existing);
     const course = await this.repository.updateCourse(scope, courseId, {
+      ...availability,
       completionRule,
       name: dto.name,
       description: dto.description ?? null,
@@ -949,7 +1128,7 @@ export class CoursesService {
      * publishing a draft that already had it on. Both are the moment a
      * learner can first act.
      */
-    if (!this.isOpenToLearners(existing) && this.isOpenToLearners(course)) {
+    if (!this.isListedInCatalogue(existing) && this.isListedInCatalogue(course)) {
       void this.announceOpenCourse(scope, course);
     }
 
@@ -1544,7 +1723,8 @@ export class CoursesService {
   ) {
     // A foreign course id must 404 rather than create activity rows that
     // point at another org's course under this org's organization_id (§5.3).
-    this.assertAssignable(await this.repository.findById(scope, courseId));
+    const target = await this.repository.findById(scope, courseId);
+    this.assertAssignable(target);
 
     // user_ids are caller-supplied; narrow them to this org so a foreign id
     // is a 404 rather than a constraint violation surfacing as a 500.
@@ -1556,13 +1736,30 @@ export class CoursesService {
       throw new NotFoundException('One or more learners were not found');
     }
 
-    const assigned = await this.repository.createAssignments({
+    /*
+     * Availability (0112). The window only refuses when somebody NEW would be
+     * enrolled: re-running an assignment to move the due date of people who
+     * already hold the course stays possible after it closes. The seat check
+     * runs inside the insert's transaction, all or nothing. An admin
+     * assignment is itself the approval: never held pending, and it settles
+     * the learners' pending requests as approved.
+     */
+    const closed = windowRefusal(target!, localDay());
+    if (closed && (await this.repository.countWithoutAssignment(courseId, inScope)) > 0) {
+      this.refuse(closed);
+    }
+
+    const result = await this.repository.createAssignments({
       organizationId: scope.organizationId,
       userIds: inScope,
       courseId,
       assignedBy: adminId,
       dueDate: dto.due_date ?? null,
+      seatLimit: target!.seatLimit,
+      courseName: target!.name,
     });
+    if (result.refusal) this.refuse(result.refusal);
+    const assigned = result.inserted;
 
     // ONE row for the whole action, never one per learner (§7.1 in spirit —
     // and the panel would otherwise be fifteen identical lines).
@@ -1660,7 +1857,8 @@ export class CoursesService {
   ) {
     // A foreign course id must 404 rather than create an activity row that
     // points at another org's course under this org's organization_id (§5.3).
-    this.assertAssignable(await this.repository.findById(scope, courseId));
+    const target = await this.repository.findById(scope, courseId);
+    this.assertAssignable(target);
 
     const learner = await this.repository.findLearner(scope, dto.user_id);
     if (!learner) throw new NotFoundException('Learner not found');
@@ -1682,15 +1880,187 @@ export class CoursesService {
       return { created: false, body: { message: 'Assignment updated' } };
     }
 
-    await this.repository.createAssignment({
+    // Availability (0112): the window and the seat limit bind an admin too.
+    // Approval does not — the admin assigning IS the approval.
+    const closed = windowRefusal(target!, localDay());
+    if (closed) this.refuse(closed);
+
+    const result = await this.repository.createAssignment({
       organizationId: scope.organizationId,
       userId: dto.user_id,
       courseId,
       assignedBy: adminId,
       dueDate: dto.due_date ?? null,
+      seatLimit: target!.seatLimit,
+      courseName: target!.name,
     });
+    if (result.refusal) this.refuse(result.refusal);
 
     return { created: true, body: { message: 'User assigned successfully' } };
+  }
+
+  /* ── Enrolment requests (0112) ── */
+
+  async listEnrolmentRequests(
+    scope: OrgScope,
+    courseId: number,
+    status: 'pending' | 'approved' | 'rejected' | 'all' = 'pending',
+  ) {
+    const course = await this.repository.findById(scope, courseId);
+    if (!course) throw new NotFoundException('Course not found');
+    const [rows, taken] = await Promise.all([
+      this.repository.listRequests(scope, courseId, status),
+      this.repository.seatsTaken(scope, courseId),
+    ]);
+    return {
+      course: {
+        id: course.id,
+        public_id: course.publicId ?? null,
+        name: course.name,
+        enrolment_requires_approval: Number(course.enrolmentRequiresApproval ?? 0) === 1,
+        availability: windowState(course, localDay()),
+        seat_limit: course.seatLimit ?? null,
+        seats_taken: taken,
+        seats_left: seatsLeft(course.seatLimit, taken),
+      },
+      requests: rows.map((r) => ({
+        id: Number(r.id),
+        course_id: Number(r.course_id),
+        status: r.status,
+        requested_at: r.requested_at,
+        decided_at: r.decided_at,
+        reason: r.decision_reason,
+        user: {
+          id: Number(r.user_id),
+          first_name: r.first_name,
+          last_name: r.last_name,
+          email: r.email,
+          department: r.department,
+        },
+        decided_by: r.decided_by_id
+          ? {
+              id: Number(r.decided_by_id),
+              name: `${r.decided_by_first_name ?? ''} ${r.decided_by_last_name ?? ''}`.trim(),
+            }
+          : null,
+      })),
+    };
+  }
+
+  /** A pending request of this course in this org, or 404 / 409. */
+  private async pendingRequestOr404(scope: OrgScope, courseId: number, requestId: number) {
+    const request = await this.repository.findRequest(scope, courseId, requestId);
+    if (!request) throw new NotFoundException('Enrolment request not found');
+    if (request.status !== 'pending') {
+      throw new ConflictException({
+        message: `This request was already ${request.status}.`,
+        code: 'already_decided',
+      });
+    }
+    return request;
+  }
+
+  /**
+   * Approve: enrol the learner. The window and seat limit apply exactly as
+   * they do to an admin assignment (409 `not_open_yet` / `closed` / `full`,
+   * and the request stays pending so it can be approved once there is room).
+   * The assignment is the learner's own catalogue choice, so `assigned_by` is
+   * the learner (it reads as a self-enrolment everywhere) and the request
+   * records who approved it. No due date unless the approver sends one.
+   */
+  async approveEnrolmentRequest(
+    scope: OrgScope,
+    courseId: number,
+    requestId: number,
+    dto: ApproveEnrolmentRequestDto,
+    admin: AuthenticatedUser,
+  ) {
+    const request = await this.pendingRequestOr404(scope, courseId, requestId);
+    const course = await this.repository.findById(scope, courseId);
+    this.assertAssignable(course);
+    const learnerId = Number(request.user_id);
+    if (!(await this.repository.findLearner(scope, learnerId))) {
+      throw new NotFoundException('Learner not found');
+    }
+    const closed = windowRefusal(course!, localDay());
+    if (closed) this.refuse(closed);
+
+    const result = await this.repository.createAssignment({
+      organizationId: scope.organizationId,
+      userId: learnerId,
+      courseId,
+      assignedBy: learnerId,
+      dueDate: dto.due_date ?? null,
+      seatLimit: course!.seatLimit,
+      courseName: course!.name,
+      decidedBy: admin.userId,
+    });
+    if (result.refusal) this.refuse(result.refusal);
+
+    void this.notifications.notify({
+      userIds: [learnerId],
+      organizationId: scope.organizationId,
+      type: 'course_access_approved',
+      title: `You can start "${course!.name}"`,
+      subjectName: course!.name,
+      body: `Your request to join "${course!.name}" was approved. It is in My Courses now.`,
+      facts: dto.due_date ? [{ label: 'Due by', value: dto.due_date }] : [],
+      link: '/my-courses',
+      subjectType: 'course',
+      subjectId: courseId,
+      actorName: actorLabel(admin),
+    });
+    void this.activity.record(scope, {
+      type: 'course_access_approved',
+      detail: `Approved a request to join "${course!.name}"`,
+      actor: admin,
+      subjectType: 'course',
+      subjectId: courseId,
+    });
+
+    return { request: { id: requestId, status: 'approved' as const }, enrolled: result.inserted > 0 };
+  }
+
+  async rejectEnrolmentRequest(
+    scope: OrgScope,
+    courseId: number,
+    requestId: number,
+    dto: RejectEnrolmentRequestDto,
+    admin: AuthenticatedUser,
+  ) {
+    const request = await this.pendingRequestOr404(scope, courseId, requestId);
+    const course = await this.repository.findById(scope, courseId);
+    if (!course) throw new NotFoundException('Course not found');
+    const reason = dto.reason?.trim() || null;
+    const done = await this.repository.rejectRequest(scope, requestId, admin.userId, reason);
+    if (!done) {
+      throw new ConflictException({ message: 'This request was already decided.', code: 'already_decided' });
+    }
+
+    void this.notifications.notify({
+      userIds: [Number(request.user_id)],
+      organizationId: scope.organizationId,
+      type: 'course_access_rejected',
+      title: `Your request to join "${course.name}" was not approved`,
+      subjectName: course.name,
+      body: reason
+        ? `Your request to join "${course.name}" was not approved. Reason: ${reason}`
+        : `Your request to join "${course.name}" was not approved. Ask your L&D team if you have questions.`,
+      facts: reason ? [{ label: 'Reason', value: reason }] : [],
+      link: '/catalogue',
+      subjectType: 'course',
+      subjectId: courseId,
+      actorName: actorLabel(admin),
+    });
+    void this.activity.record(scope, {
+      type: 'course_access_rejected',
+      detail: `Declined a request to join "${course.name}"`,
+      actor: admin,
+      subjectType: 'course',
+      subjectId: courseId,
+    });
+
+    return { request: { id: requestId, status: 'rejected' as const } };
   }
 
   async removeAssignment(scope: OrgScope, assignmentId: number) {

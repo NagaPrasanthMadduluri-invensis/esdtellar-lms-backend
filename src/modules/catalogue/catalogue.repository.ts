@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
+import { indiaTodaySql } from '@/database/india-time';
 import { orgScope, type OrgScope } from '@/database/org-scope';
 
 /**
@@ -43,6 +44,15 @@ export interface CatalogueCourseRow {
   skills: string | null;
   rating_avg: string | null;
   rating_count: number;
+  /** Availability (0112). */
+  available_from: string | null;
+  available_until: string | null;
+  enrolment_requires_approval: number;
+  seat_limit: number | null;
+  /** 1 when this learner has a request waiting for an admin. */
+  has_pending_request: number;
+  /** This learner's latest DECIDED request: 'rejected' | 'approved' | null. */
+  last_request_status: string | null;
 }
 
 export interface CatalogueSessionRow {
@@ -100,6 +110,20 @@ export class CatalogueRepository {
              c.category,
              c.is_mandatory,
              c.tags,
+             c.available_from,
+             c.available_until,
+             c.enrolment_requires_approval,
+             c.seat_limit,
+             -- This learner's own requests (0112): activity, own org.
+             (SELECT COUNT(*)::int FROM course_enrolment_requests rq
+               WHERE rq.course_id = c.id AND rq.user_id = ${userId}
+                 AND rq.status = 'pending' AND ${orgScope('rq', scope)}
+             ) AS has_pending_request,
+             (SELECT rq.status FROM course_enrolment_requests rq
+               WHERE rq.course_id = c.id AND rq.user_id = ${userId}
+                 AND rq.status <> 'pending' AND ${orgScope('rq', scope)}
+               ORDER BY rq.decided_at DESC NULLS LAST, rq.id DESC LIMIT 1
+             ) AS last_request_status,
              (SELECT COUNT(*)::int FROM lessons l
                JOIN course_modules cm ON cm.id = l.module_id
               WHERE cm.course_id = c.id AND l.is_active = 1 AND cm.is_active = 1
@@ -151,6 +175,10 @@ export class CatalogueRepository {
          AND c.session_id IS NULL
          AND c.external_certification_id IS NULL AND c.xapi_completion_id IS NULL
          AND c.organization_id IN (${scope.organizationId}, ${scope.platformOrganizationId})
+         -- Availability (0112): outside its enrolment window a course is not
+         -- offered. India days, both ends inclusive.
+         AND (c.available_from IS NULL OR c.available_from <= ${indiaTodaySql()})
+         AND (c.available_until IS NULL OR c.available_until >= ${indiaTodaySql()})
        ORDER BY c.name
     `);
   }

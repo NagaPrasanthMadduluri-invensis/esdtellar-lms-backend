@@ -33,6 +33,9 @@ import {
   BulkCourseActionDto,
   CourseListQueryDto,
   LinkLessonDto,
+  EnrolmentRequestListQueryDto,
+  ApproveEnrolmentRequestDto,
+  RejectEnrolmentRequestDto,
 } from './dto/course.dto';
 
 @Controller('admin/courses')
@@ -197,6 +200,50 @@ export class CoursesController {
   ) {
     const courseId = await this.publicId.resolveIdOrThrow('courses', courseIdParam);
     return this.courses.createAssignments(scope, courseId, dto, admin.userId, admin);
+  }
+
+  /*
+   * Enrolment requests (0112, specs/course-availability.md): learners asking
+   * to join a course that needs approval. `assign_learning`, because
+   * approving one enrols somebody — the same capability as assigning.
+   */
+  @Get(':courseId/enrolment-requests')
+  @Permissions('assign_learning')
+  async listEnrolmentRequests(
+    @Param('courseId') courseIdParam: string,
+    @Query() query: EnrolmentRequestListQueryDto,
+    @CurrentScope() scope: OrgScope,
+  ) {
+    const courseId = await this.publicId.resolveIdOrThrow('courses', courseIdParam);
+    return this.courses.listEnrolmentRequests(scope, courseId, query.status ?? 'pending');
+  }
+
+  @Post(':courseId/enrolment-requests/:requestId/approve')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('assign_learning')
+  async approveEnrolmentRequest(
+    @Param('courseId') courseIdParam: string,
+    @Param('requestId', ParseIntPipe) requestId: number,
+    @Body() dto: ApproveEnrolmentRequestDto,
+    @CurrentUser() admin: AuthenticatedUser,
+    @CurrentScope() scope: OrgScope,
+  ) {
+    const courseId = await this.publicId.resolveIdOrThrow('courses', courseIdParam);
+    return this.courses.approveEnrolmentRequest(scope, courseId, requestId, dto, admin);
+  }
+
+  @Post(':courseId/enrolment-requests/:requestId/reject')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('assign_learning')
+  async rejectEnrolmentRequest(
+    @Param('courseId') courseIdParam: string,
+    @Param('requestId', ParseIntPipe) requestId: number,
+    @Body() dto: RejectEnrolmentRequestDto,
+    @CurrentUser() admin: AuthenticatedUser,
+    @CurrentScope() scope: OrgScope,
+  ) {
+    const courseId = await this.publicId.resolveIdOrThrow('courses', courseIdParam);
+    return this.courses.rejectEnrolmentRequest(scope, courseId, requestId, dto, admin);
   }
 
   @Post(':courseId/assignments')

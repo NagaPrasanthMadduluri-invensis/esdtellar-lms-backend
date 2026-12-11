@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -521,15 +522,24 @@ export class JourneysService {
 
     if (targetCount === 0) return { assigned: 0, skipped: 0 };
 
-    // Two set-based statements, no `await` inside a loop (§7.1, acceptance 3).
-    const enrolled = await this.repository.enrollLearners(
+    // Set-based statements, no `await` inside a loop (§7.1, acceptance 3),
+    // in one transaction inside course availability (0112): a member course
+    // that is outside its window or has too few seats for the NEW learners
+    // refuses the whole path with a 409 `{ message, code }`.
+    const { enrolled, refusal } = await this.repository.assignWithinAvailability(
       scope,
       journeyId,
       match,
       adminId,
       dueDate,
+      localDay(),
     );
-    await this.repository.assignJourneyCourses(scope, journeyId, match, adminId, dueDate);
+    if (refusal) {
+      throw new ConflictException({
+        message: `This learning path cannot be assigned: ${refusal.message}`,
+        code: refusal.code,
+      });
+    }
 
     // After both writes, so nobody is told about a path whose courses are not
     // yet in their My Courses. Never awaited for its result: telling somebody

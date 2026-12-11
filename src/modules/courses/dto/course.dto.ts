@@ -10,6 +10,7 @@ import {
   IsOptional,
   IsString,
   MaxLength,
+  Max,
   Min,
   Matches,
   MinLength,
@@ -19,6 +20,7 @@ import {
   DESCRIPTION_MAX_LENGTH,
   DESCRIPTION_TOO_LONG,
 } from '@/common/content-limits';
+import { SEAT_LIMIT_MAX } from '@/common/course-availability';
 import { COURSE_CATEGORIES, RENEWAL_MONTHS } from '@/common/course-taxonomy';
 import { LESSON_CONTENT_KEYS } from '@/common/lesson-content';
 import { TEXT_BODY_MAX_LENGTH } from '@/common/lesson-html';
@@ -182,6 +184,65 @@ export class CourseDto {
   @IsOptional()
   @IsObject({ message: 'completion_rule must be an object or null' })
   completion_rule?: Record<string, unknown> | null;
+
+  /*
+   * Availability (0112, specs/course-availability.md). Each one: omitted on
+   * update keeps the stored value, null (or '') clears it. The service
+   * checks the window order and answers 422.
+   */
+  /** First India day a learner may enrol (inclusive). */
+  @IsOptional()
+  @Transform(keepUndefined)
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, {
+    message: 'available_from must be a date (YYYY-MM-DD)',
+  })
+  available_from?: string | null;
+
+  /** Last India day a learner may enrol (inclusive). */
+  @IsOptional()
+  @Transform(keepUndefined)
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, {
+    message: 'available_until must be a date (YYYY-MM-DD)',
+  })
+  available_until?: string | null;
+
+  /** A catalogue enrolment becomes a request an admin approves. */
+  @IsOptional() @IsBoolean() enrolment_requires_approval?: boolean;
+
+  /** Null = no limit. Completed learners keep their seats. */
+  @IsOptional()
+  @IsInt({ message: 'seat_limit must be a whole number' })
+  @Min(1, { message: 'seat_limit must be at least 1' })
+  @Max(SEAT_LIMIT_MAX, { message: `seat_limit can be at most ${SEAT_LIMIT_MAX}` })
+  seat_limit?: number | null;
+}
+
+/** GET /admin/courses/:id/enrolment-requests — which requests to list. */
+export class EnrolmentRequestListQueryDto {
+  @IsOptional()
+  @IsIn(['pending', 'approved', 'rejected', 'all'], {
+    message: 'status must be pending, approved, rejected or all',
+  })
+  status?: 'pending' | 'approved' | 'rejected' | 'all';
+}
+
+/** POST .../enrolment-requests/:id/approve — an optional due date for the new assignment. */
+export class ApproveEnrolmentRequestDto {
+  @IsOptional()
+  @Transform(keepUndefined)
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, {
+    message: 'due_date must be a date (YYYY-MM-DD)',
+  })
+  due_date?: string | null;
+}
+
+/** POST .../enrolment-requests/:id/reject — an optional reason the learner is shown. */
+export class RejectEnrolmentRequestDto {
+  @IsOptional()
+  @Transform(keepUndefined)
+  @IsString({ message: 'reason must be text' })
+  @MaxLength(500, { message: 'reason can be at most 500 characters' })
+  reason?: string | null;
 }
 
 /** Which courses the admin library is asking for. */

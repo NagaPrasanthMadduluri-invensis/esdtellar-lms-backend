@@ -215,6 +215,26 @@ export const NOTIFICATION_TYPES = {
     aspiration: 'It is in My Courses now. Your progress and hours count from here.',
   },
 
+  /* A request to join an approval-required course was decided (0112).
+     Transactional: a decision addressed to the one learner who asked. */
+  course_access_approved: {
+    label: 'Course access approved',
+    group: 'learning',
+    icon: 'CheckCircle2',
+    audience: ['learner'],
+    email: 'transactional',
+    cta: 'Start learning',
+    aspiration: 'It is in My Courses now. Your progress and hours count from here.',
+  },
+  course_access_rejected: {
+    label: 'Course access not approved',
+    group: 'learning',
+    icon: 'BookOpen',
+    audience: ['learner'],
+    email: 'transactional',
+    cta: 'Browse the catalogue',
+  },
+
   /* ── Recognition ── */
   badge_earned: {
     label: 'Badge earned',
@@ -478,6 +498,18 @@ export const NOTIFICATION_TYPES = {
     audience: ['admin'],
     email: 'none',
     cta: 'View sessions',
+  },
+
+  /* A learner asked to join a course that needs approval (0112). Sent to the
+     admins who hold `assign_learning`, the people who can approve it.
+     Transactional: it is an obligation to decide, like a data request. */
+  course_access_requested: {
+    label: 'Course access requested',
+    group: 'people',
+    icon: 'UserPlus',
+    audience: ['admin'],
+    email: 'transactional',
+    cta: 'Review the request',
   },
 
   /* Data-subject requests (0056). A learner asks to correct or delete their
