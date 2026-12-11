@@ -81,8 +81,8 @@ export class HrisRepository {
   /** Everyone in the organization, in the shape the plan compares against. */
   async people(organizationId: number): Promise<LmsPerson[]> {
     const rows = await this.db.all<Omit<LmsPerson, 'is_active' | 'locked'> & { is_active: number; locked: string[] | null }>(sql`
-      SELECT id, hub_id, email, first_name, last_name, department_id, location_id,
-             job_role, employee_id, manager_id, is_active, hris_locked_fields AS locked
+      SELECT id, hub_id, email, first_name, last_name, department_id, location_id, job_level_id,
+             job_role, employee_id, manager_id, is_active, role, hris_locked_fields AS locked
         FROM users
        WHERE organization_id = ${organizationId}
     `);
@@ -157,6 +157,8 @@ export class HrisRepository {
       jobRole: string | null;
       department: { id: number; name: string } | null;
       location: { id: number; name: string } | null;
+      /** Direct HR imports only (0120). */
+      jobLevel?: { id: number; name: string } | null;
       roleId: number;
       role: string;
       hubId: string;
@@ -167,12 +169,13 @@ export class HrisRepository {
       INSERT INTO users
         (organization_id, first_name, last_name, email, password, role, role_id,
          employee_id, job_role, department, department_id, location, location_id,
-         hub_id, remote_id, welcome_pending_since)
+         job_level, job_level_id, hub_id, remote_id, welcome_pending_since)
       VALUES
         (${organizationId}, ${input.firstName}, ${input.lastName}, ${input.email}, ${input.passwordHash},
          ${input.role}, ${input.roleId}, ${input.employeeId}, ${input.jobRole},
          ${input.department?.name ?? null}, ${input.department?.id ?? null},
          ${input.location?.name ?? null}, ${input.location?.id ?? null},
+         ${input.jobLevel?.name ?? null}, ${input.jobLevel?.id ?? null},
          ${input.hubId}, ${input.remoteId}, now())
       RETURNING id
     `);
@@ -191,6 +194,7 @@ export class HrisRepository {
       email?: string;
       department?: { id: number; name: string } | null;
       location?: { id: number; name: string } | null;
+      jobLevel?: { id: number; name: string } | null;
       jobRole?: string | null;
       employeeId?: string | null;
     },
@@ -204,6 +208,9 @@ export class HrisRepository {
     }
     if (input.location !== undefined) {
       sets.push(sql`location = ${input.location?.name ?? null}`, sql`location_id = ${input.location?.id ?? null}`);
+    }
+    if (input.jobLevel !== undefined) {
+      sets.push(sql`job_level = ${input.jobLevel?.name ?? null}`, sql`job_level_id = ${input.jobLevel?.id ?? null}`);
     }
     if (input.jobRole !== undefined) sets.push(sql`job_role = ${input.jobRole}`);
     if (input.employeeId !== undefined) sets.push(sql`employee_id = ${input.employeeId}`);

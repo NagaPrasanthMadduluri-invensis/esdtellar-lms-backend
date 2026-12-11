@@ -712,12 +712,13 @@ export class UsersRepository {
       email: string;
       department_id: number | null;
       location_id: number | null;
+      job_level_id: number | null;
       job_role: string | null;
       manager_id: number | null;
       hris_locked_fields: string[];
     }>(sql`
       SELECT hub_id, first_name, last_name, email, department_id, location_id,
-             job_role, manager_id, hris_locked_fields
+             job_level_id, job_role, manager_id, hris_locked_fields
         FROM users
        WHERE id = ${id} AND organization_id = ${scope.organizationId}
     `);

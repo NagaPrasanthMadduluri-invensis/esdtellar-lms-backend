@@ -433,6 +433,9 @@ export class UsersService {
       if (norm(before.email).toLowerCase() !== norm(dto.email).toLowerCase()) changed.push('email');
       if (before.department_id !== (workforce.department?.id ?? null)) changed.push('department');
       if (before.location_id !== (workforce.location?.id ?? null)) changed.push('location');
+      // Only HR imports that match job levels write them (0120); locking it on
+      // a Hub-synced person is harmless, the Hub sync never reads the lock.
+      if (before.job_level_id !== (workforce.jobLevel?.id ?? null)) changed.push('job_level');
       if (norm(before.job_role) !== norm(dto.job_role)) changed.push('job_role');
       if (before.manager_id !== managerId) changed.push('manager');
       const added = changed.filter((f) => !locks.includes(f));

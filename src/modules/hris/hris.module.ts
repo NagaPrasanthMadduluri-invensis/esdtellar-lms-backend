@@ -11,12 +11,14 @@ import { HrisService } from './hris.service';
 import { PlatformHrisController } from './platform-hris.controller';
 
 /**
- * HR sync from the HRIS Hub (specs/hris-sync.md). One-way imports: nothing
- * imports this module. AuthModule for the welcome email (PasswordResetService).
+ * HR sync from the HRIS Hub (specs/hris-sync.md). AuthModule for the welcome
+ * email (PasswordResetService). Exports the plan's writer and repository for
+ * the direct HR import (modules/hr-integrations, 0120).
  */
 @Module({
   imports: [AuthModule, OrganizationsModule, RolesModule, SeatsModule],
   controllers: [PlatformHrisController],
   providers: [HrisService, HrisRepository, HrisHubClient],
+  exports: [HrisService, HrisRepository],
 })
 export class HrisModule {}

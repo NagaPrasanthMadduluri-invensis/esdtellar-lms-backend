@@ -122,6 +122,20 @@ export class HrisService {
 
   private async apply(organizationId: number) {
     const { plan, people } = await this.plan(organizationId, true);
+    const result = await this.applyPlan(organizationId, plan, people);
+    const summary = { ...planCounts(plan), ...result.counts };
+    await this.repository.saveSyncResult(organizationId, summary);
+    return { summary, failed: result.failed, plan: this.shown(plan) };
+  }
+
+  /**
+   * Write a plan: updates and first-time links, new learners (each owed a
+   * welcome email), then managers once everyone exists. Shared with the
+   * direct HR import (modules/hr-integrations, 0120), which builds its plan
+   * from its own HR read. Every department, location and job level in the
+   * plan must already have an id.
+   */
+  async applyPlan(organizationId: number, plan: HrisPlan, people: { id: number; hub_id: string | null }[]) {
     const scope = await this.organizations.scopeFor(organizationId);
     const failed: { name: string; email: string | null; reason: string }[] = [];
 
@@ -141,6 +155,7 @@ export class HrisService {
           email: u.set.email,
           department: u.set.department === undefined ? undefined : this.materialized(u.set.department),
           location: u.set.location === undefined ? undefined : this.materialized(u.set.location),
+          jobLevel: u.set.job_level === undefined ? undefined : this.materialized(u.set.job_level),
           jobRole: u.set.job_role,
           employeeId: u.set.employee_id,
         });
@@ -170,6 +185,7 @@ export class HrisService {
             jobRole: c.job_role,
             department: this.materialized(c.department),
             location: this.materialized(c.location),
+            jobLevel: c.job_level === undefined ? undefined : this.materialized(c.job_level),
             roleId: learnerRole.id,
             role: learnerRole.portal,
             hubId: c.hub_id,
@@ -203,15 +219,10 @@ export class HrisService {
     // 4. Welcome emails. Never throws (§8.4); the accounts are committed.
     const welcomeQueued = welcome.length > 0 ? await this.passwordReset.sendWelcomeMany(welcome) : 0;
 
-    const summary = {
-      ...planCounts(plan),
-      created: welcome.length,
-      updated,
-      failed: failed.length,
-      welcome_emails_queued: welcomeQueued,
+    return {
+      counts: { created: welcome.length, updated, failed: failed.length, welcome_emails_queued: welcomeQueued },
+      failed,
     };
-    await this.repository.saveSyncResult(organizationId, summary);
-    return { summary, failed, plan: this.shown(plan) };
   }
 
   /**
@@ -313,7 +324,7 @@ export class HrisService {
   }
 
   /** The plan as the screen shows it: no internal fields, lists capped. */
-  private shown(plan: HrisPlan) {
+  shown(plan: HrisPlan) {
     return {
       create: plan.create.slice(0, LIST_CAP).map((c) => ({
         name: `${c.first_name} ${c.last_name}`,
