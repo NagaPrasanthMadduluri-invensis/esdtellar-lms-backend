@@ -2,7 +2,7 @@
 
 > Status: **BUILT** (2026-12-01), not deployed. Ledger: BACKEND_STRUCTURE §10.71.
 > Migrations: `0079_department_and_location_ids.sql`, `0080_user_hris_ids.sql`,
-> `0103_job_level_ids.sql` (job levels, section 5).
+> `0104_job_level_ids.sql` (job levels, section 5).
 
 ## 0. Decisions (owner, 2026-12-01)
 
@@ -64,7 +64,7 @@
 ## 5. Job levels by id (owner, 2026-12-11)
 
 Department, location and job level are all stored by id, ready for the HRMS
-integration. Job levels get exactly the 0079 treatment (`0103_job_level_ids.sql`).
+integration. Job levels get exactly the 0079 treatment (`0104_job_level_ids.sql`).
 
 - **`organization_job_levels`** (existing, 0031): gains `public_id`, `hub_id`,
   `remote_id`; unique `(organization_id, id)`, `public_id`, and
