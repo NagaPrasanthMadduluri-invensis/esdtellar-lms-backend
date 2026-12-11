@@ -454,11 +454,16 @@ export class CoursesService {
     feedbackTemplateId?: number | null;
     selfEnrol?: number | null;
     archivedAt?: string | null;
+    publicId?: string | null;
     createdAt: unknown;
     updatedAt: unknown;
   }) {
     return {
       id: course.id,
+      // The UUID the UI routes by (/admin/courses/<uuid>, 0046). The list
+      // always carried it; create, read and update now do too, so "Add
+      // course" can navigate straight to the new course without a list call.
+      public_id: course.publicId ?? null,
       organization_id: course.organizationId,
       name: course.name,
       description: course.description,
