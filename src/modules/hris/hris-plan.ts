@@ -90,6 +90,12 @@ export interface PlanInput {
   jobLevelNames?: Map<number, string>;
   /** Fields this import leaves alone (not matched to an HR field). */
   skip?: Set<string>;
+  /**
+   * Direct HR imports: a new person needs a job role too (owner, 2026-12-11:
+   * "make the job role mandatory"). Existing people are never blocked by it.
+   * Absent (the Hub sync), only name and email are needed.
+   */
+  requireJobRole?: boolean;
 }
 
 export interface FieldChange {
@@ -148,6 +154,8 @@ export interface HrisPlan {
   create: PlannedCreate[];
   update: PlannedUpdate[];
   unchanged: number;
+  /** Who is already up to date (names for the review screen). */
+  unchanged_people: PersonRef[];
   skipped_pending: PersonRef[];
   leavers: PersonRef[];
   no_seat: PersonRef[];
@@ -193,6 +201,7 @@ export function buildPlan(input: PlanInput): HrisPlan {
     create: [],
     update: [],
     unchanged: 0,
+    unchanged_people: [],
     skipped_pending: [],
     leavers: [],
     no_seat: [],
@@ -326,7 +335,10 @@ export function buildPlan(input: PlanInput): HrisPlan {
       if (!locked.has('manager') && !skip.has('manager')) plan.managers.push({ hub_id: e.id, manager_hub_id: clean(e.manager_id) });
 
       if (update.link || update.changes.length > 0 || update.notes.length > 0) plan.update.push(update);
-      else plan.unchanged++;
+      else {
+        plan.unchanged++;
+        plan.unchanged_people.push({ name: update.name, email: update.email, user_id: update.user_id, ...(update.kept.length ? { reason: `Kept your edits to ${update.kept.join(', ').replaceAll('_', ' ')}.` } : {}) });
+      }
       continue;
     }
 
@@ -337,6 +349,10 @@ export function buildPlan(input: PlanInput): HrisPlan {
     }
     if (!firstName || !lastName) {
       plan.problems.push({ name, email, reason: 'First or last name is missing in HR.' });
+      continue;
+    }
+    if (input.requireJobRole && !jobRole) {
+      plan.problems.push({ name, email, reason: 'No job role in HR. Spectra needs one: fill it in the HR system, then read the employees again.' });
       continue;
     }
     if (claimedEmails.has(email)) {

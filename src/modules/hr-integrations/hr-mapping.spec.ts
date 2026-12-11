@@ -12,8 +12,8 @@ const lists = {
 const rec = (id: string, data: Record<string, unknown>): HrRecord => ({ id, data });
 
 const people: HrRecord[] = [
-  rec('1', { firstName: 'Asha', lastName: 'Rao', workEmail: 'asha@acme.test', department: 'engineering', location: 'Pune', status: 'Active', supervisorEId: '2' }),
-  rec('2', { firstName: 'Bina', lastName: 'Boss', workEmail: 'bina@acme.test', department: 'Engg Ops', location: 'Pune', status: 'Active' }),
+  rec('1', { firstName: 'Asha', lastName: 'Rao', workEmail: 'asha@acme.test', department: 'engineering', location: 'Pune', jobTitle: 'Engineer', status: 'Active', supervisorEId: '2' }),
+  rec('2', { firstName: 'Bina', lastName: 'Boss', workEmail: 'bina@acme.test', department: 'Engg Ops', location: 'Pune', jobTitle: 'Head', status: 'Active' }),
   rec('3', { firstName: 'Old', lastName: 'Timer', workEmail: 'old@acme.test', department: 'Closed Dept', status: 'Inactive' }),
 ];
 
@@ -54,7 +54,7 @@ describe('HR field and value matching (0120)', () => {
     expect(asha).toEqual(expect.objectContaining({ id: 'bamboohr:1', department_id: '1', location_id: '10', manager_id: 'bamboohr:2', employment_status: 'ACTIVE', job_level_id: null }));
     expect(a.employees.find((e) => e.remote_id === '3')!.employment_status).toBe('INACTIVE');
     // Not matched to an HR field: left alone by the import.
-    expect(a.skipped).toEqual(expect.arrayContaining(['employee_id', 'job_level', 'job_role']));
+    expect(a.skipped).toEqual(expect.arrayContaining(['employee_id', 'job_level']));
   });
 
   it('a saved match to an entry that is no longer active counts as unmatched', () => {
@@ -64,7 +64,7 @@ describe('HR field and value matching (0120)', () => {
   });
 
   it('asks about an employment status it does not know', () => {
-    const odd = [...people, rec('4', { firstName: 'C', lastName: 'D', workEmail: 'c@acme.test', status: 'Sabbatical' })];
+    const odd = [...people, rec('4', { firstName: 'C', lastName: 'D', workEmail: 'c@acme.test', jobTitle: 'Analyst', status: 'Sabbatical' })];
     const paths = new Set(catalogue(odd).map((c) => c.path));
     const a = analyse({ provider: bamboohr, records: odd, fields: fieldMatches(bamboohr, paths, {}), values: { department: { 'engg ops': 1 } }, lists });
     expect(a.problems).toEqual([expect.objectContaining({ field: 'status', value: 'Sabbatical', count: 1 })]);
@@ -103,5 +103,48 @@ describe('HR field and value matching (0120)', () => {
     expect(cleanSubdomain('evil.com#', 'bamboohr.com')).toBeNull();
     expect(cleanSubdomain('a b', 'workable.com')).toBeNull();
     expect(cleanSubdomain('', 'workable.com')).toBeNull();
+  });
+});
+
+describe('data check: what is wrong with the HR data, and what to do (owner 2026-12-11)', () => {
+  // Shaped like the real Breathe sandbox: department and job title empty, location as {id, name}.
+  const person = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    data: { first_name: 'A', last_name: 'B', email: `${id}@x.test`, status: 'Current employee', 'location.id': 7, 'location.name': 'Pune', ...extra },
+  });
+  const records = [person('1'), person('2', { email: undefined }), person('3', { status: 'Former employee' })];
+  for (const r of records) for (const k of Object.keys(r.data)) if (r.data[k as keyof typeof r.data] === undefined) delete (r.data as Record<string, unknown>)[k];
+  const check = (choices: Record<string, string | null> = {}) => {
+    const fields = fieldMatches(breathe, new Set(catalogue(records).map((c) => c.path)), choices);
+    const a = analyse({ provider: breathe, records, fields, values: {}, lists: { department: [], location: [{ id: 1, name: 'Pune' }], job_level: [] } });
+    return Object.fromEntries(a.health.map((h) => [h.key, h]));
+  };
+
+  it('says which fields Spectra needs, and counts only the people being imported', () => {
+    const h = check();
+    expect(h.first_name).toEqual(expect.objectContaining({ required: true, state: 'ok', people: 2, filled: 2 }));
+    expect(h.email).toEqual(expect.objectContaining({ required: true, state: 'partly', filled: 1, message: '1 person of 2 has no work email.' }));
+    expect(h.email.action).toContain('left out of the import');
+    expect(h.location).toEqual(expect.objectContaining({ state: 'ok', from: 'location.name' }));
+  });
+
+  it('tells empty-in-HR apart from not-stored-at-all, with the next step', () => {
+    const h = check();
+    expect(h.department).toEqual(expect.objectContaining({ required: false, state: 'not_filled', message: "Breathe HR has a department field, but it's empty for all 2 people." }));
+    const fields = fieldMatches(breathe, new Set(catalogue(records).map((c) => c.path)), {});
+    const blocked = analyse({ provider: breathe, records, fields, values: {}, lists: { department: [], location: [{ id: 1, name: 'Pune' }], job_level: [] } });
+    expect(blocked.ready).toBe(false);
+    expect(blocked.problems.map((p) => p.message)).toContain("Spectra needs job role, and it's empty in Breathe HR for everyone. Fill it in Breathe HR, then select Read again.");
+    expect(h.department.action).toContain('Read again');
+    // Job role is mandatory (owner 2026-12-11): empty in HR blocks the import, with the reason.
+    expect(h.job_role).toEqual(expect.objectContaining({ required: true, state: 'not_filled' }));
+    expect(h.job_role.action).toContain('nobody can be imported');
+    expect(h.job_level).toEqual(expect.objectContaining({ state: 'not_in_system', message: "Breathe HR doesn't store job level." }));
+  });
+
+  it('catches an internal ID chosen where a name is needed', () => {
+    const h = check({ location: 'location.id' });
+    expect(h.location.state).toBe('id_chosen');
+    expect(h.location.action).toBe('Choose "location.name" for Location instead.');
   });
 });

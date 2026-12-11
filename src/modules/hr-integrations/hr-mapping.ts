@@ -23,18 +23,21 @@ export interface LmsField {
   required: boolean;
   list?: ListKey;
   hint?: string;
+  /** What Spectra uses it for, shown in the data check. */
+  use?: string;
 }
 
 export const LMS_FIELDS: LmsField[] = [
-  { key: 'first_name', label: 'First name', required: true },
-  { key: 'last_name', label: 'Last name', required: true },
-  { key: 'email', label: 'Work email', required: true, hint: 'Used to sign in, and to find people who are already here.' },
-  { key: 'employee_id', label: 'Employee ID', required: false },
-  { key: 'department', label: 'Department', required: false, list: 'department' },
-  { key: 'location', label: 'Location', required: false, list: 'location' },
-  { key: 'job_level', label: 'Job level', required: false, list: 'job_level' },
-  { key: 'job_role', label: 'Job role', required: false },
-  { key: 'manager', label: 'Manager', required: false, hint: 'The HR field that holds the manager\'s HR employee ID.' },
+  { key: 'first_name', label: 'First name', required: true, use: 'Spectra needs it to create the account.' },
+  { key: 'last_name', label: 'Last name', required: true, use: 'Spectra needs it to create the account.' },
+  { key: 'email', label: 'Work email', required: true, hint: 'Used to sign in, and to find people who are already here.', use: 'Spectra needs it to sign in and to send the welcome email.' },
+  { key: 'employee_id', label: 'Employee ID', required: false, use: 'Shown in user lists and exports.' },
+  { key: 'department', label: 'Department', required: false, list: 'department', use: 'Used for reports, assigning courses by department, and learning paths.' },
+  { key: 'location', label: 'Location', required: false, list: 'location', use: 'Used for reports and assigning courses by location.' },
+  { key: 'job_level', label: 'Job level', required: false, list: 'job_level', use: 'Used for reports and level-based learning paths.' },
+  // Mandatory for imports (owner, 2026-12-11: "make the job role mandatory").
+  { key: 'job_role', label: 'Job role', required: true, use: 'Spectra needs it: courses, learning paths and suggestions are given by role.' },
+  { key: 'manager', label: 'Manager', required: false, hint: 'The HR field that holds the manager\'s HR employee ID.', use: 'Lets managers see and support their team\'s learning.' },
   { key: 'status', label: 'Employment status', required: false, hint: 'Tells current staff from leavers and future starters. Not matched: everyone counts as current.' },
 ];
 export const LMS_FIELD_KEYS = LMS_FIELDS.map((f) => f.key);
@@ -187,6 +190,39 @@ export interface MatchProblem {
   count?: number;
 }
 
+/**
+ * The data check (owner, 2026-12-11): for every Spectra field, whether Spectra
+ * needs it, how many of the people being imported have it in the HR system,
+ * what is wrong and what to do next. Information only: it never blocks the
+ * import on its own (missing mandatory values are already counted as people
+ * who can't be imported).
+ */
+export type FieldHealthState =
+  | 'ok' //            everyone has it
+  | 'partly' //        some people have it
+  | 'empty' //         a field is chosen, but nobody being imported has a value
+  | 'not_filled' //    the HR system has the field, but it is empty for everyone
+  | 'not_in_system' // the HR system doesn't store it at all
+  | 'not_chosen' //    left as "Don't import" (or not found) while the HR system has candidates
+  | 'id_chosen'; //    an internal ID number chosen for a list field that has a name next to it
+
+export interface FieldHealth {
+  key: string;
+  label: string;
+  required: boolean;
+  use: string;
+  from: string | null;
+  /** People who would be imported (not left, not yet started). */
+  people: number;
+  /** Of those, how many have a value. */
+  filled: number;
+  state: FieldHealthState;
+  /** One plain sentence: what is wrong, or that it's fine. */
+  message: string;
+  /** The next step, or null when nothing is needed. */
+  action: string | null;
+}
+
 export interface Analysis {
   values: {
     department: ValueRow<ListEntry>[];
@@ -200,6 +236,7 @@ export interface Analysis {
   employees: HubEmployee[];
   /** Fields matched to "Don't import": the import leaves them alone. */
   skipped: string[];
+  health: FieldHealth[];
 }
 
 const LIST_LABEL: Record<ListKey, { one: string; where: string }> = {
@@ -227,9 +264,18 @@ export function analyse(input: {
   const from = new Map(input.fields.map((f) => [f.key, f.from]));
   const problems: MatchProblem[] = [];
 
+  const present = new Set<string>();
+  for (const r of records) for (const k of Object.keys(r.data)) present.add(k);
   for (const f of LMS_FIELDS) {
     if (f.required && !from.get(f.key)) {
-      problems.push({ field: f.key, message: `Choose the HR field that holds ${f.label.toLowerCase()}.` });
+      const known = provider.template[f.key] ?? [];
+      const emptyInHr = records.length > 0 && known.length > 0 && !known.some((p) => present.has(p));
+      problems.push({
+        field: f.key,
+        message: emptyInHr
+          ? `Spectra needs ${f.label.toLowerCase()}, and it's empty in ${provider.name} for everyone. Fill it in ${provider.name}, then select Read again.`
+          : `Choose the HR field that holds ${f.label.toLowerCase()}.`,
+      });
     }
   }
 
@@ -312,6 +358,8 @@ export function analyse(input: {
     listMatch[key] = matches;
   }
 
+  const health = fieldHealth(provider, records.length ? imported : records, from);
+
   // An optional field with no HR field is left alone by the import (never cleared).
   const skipped = LMS_FIELDS.filter((f) => !f.required && !from.get(f.key)).map((f) => f.key);
   const ready = problems.length === 0 && records.length > 0;
@@ -351,5 +399,73 @@ export function analyse(input: {
     ready: problems.length === 0,
     employees,
     skipped,
+    health,
   };
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** The data check for every Spectra field (see FieldHealth). */
+export function fieldHealth(provider: HrProvider, people: HrRecord[], from: Map<string, string | null>): FieldHealth[] {
+  const hr = provider.name;
+  const n = people.length;
+  const present = new Set<string>();
+  for (const r of people) for (const k of Object.keys(r.data)) present.add(k);
+  const inProfile = (label: string) => `In ${hr}, open each person's profile and fill in ${label}, then select Read again here.`;
+
+  return LMS_FIELDS.map((f) => {
+    const path = from.get(f.key) ?? null;
+    const label = f.label.toLowerCase();
+    const base = { key: f.key, label: f.label, required: f.required, use: f.use ?? f.hint ?? '', from: path, people: n };
+    const known = provider.template[f.key] ?? [];
+
+    const emptyInHr = known.length > 0 && !known.some((p) => present.has(p));
+    if (!path && emptyInHr) {
+      return {
+        ...base, filled: 0, state: 'not_filled' as const,
+        message: `${hr} has a ${label} field, but it's empty for all ${plural(n, 'person', 'people')}.`,
+        action: f.required ? `${inProfile(label)} Spectra needs it: nobody can be imported until it's filled.` : inProfile(label),
+      };
+    }
+    if (!path) {
+      if (f.required) {
+        return { ...base, filled: 0, state: 'not_chosen' as const, message: `Spectra needs ${label}, and no ${hr} field is chosen for it.`, action: `Choose the ${hr} field that holds ${label} in the table below.` };
+      }
+      if (f.key === 'status') {
+        return { ...base, filled: 0, state: 'not_chosen' as const, message: 'No employment status is chosen, so everyone counts as a current employee.', action: `Choose ${hr}'s status field if some people have left or haven't started yet.` };
+      }
+      if (known.length === 0) {
+        return { ...base, filled: 0, state: 'not_in_system' as const, message: `${hr} doesn't store ${label}.`, action: f.list ? `Set it in Spectra for each person, or leave it out. Optional.` : 'Optional: nothing to do.' };
+      }
+      return { ...base, filled: 0, state: 'not_chosen' as const, message: `No ${hr} field is chosen for ${label}.`, action: `Choose one in the table below, or leave it out. Optional.` };
+    }
+
+    const filled = people.filter((r) => {
+      const v = r.data[path];
+      return v !== null && v !== undefined && String(v).trim() !== '';
+    }).length;
+
+    if (f.list && /\.id$/i.test(path) && present.has(path.replace(/\.id$/i, '.name'))) {
+      const better = path.replace(/\.id$/i, '.name');
+      return { ...base, filled, state: 'id_chosen' as const, message: `"${path}" is ${hr}'s internal ID number, which can't match your ${label} names.`, action: `Choose "${better}" for ${f.label} instead.` };
+    }
+    if (n === 0 || filled === n) {
+      return { ...base, filled, state: 'ok' as const, message: n ? `All ${plural(n, 'person', 'people')} have it.` : 'Nobody to import yet.', action: null };
+    }
+    const missing = n - filled;
+    if (filled === 0) {
+      return {
+        ...base, filled, state: 'empty' as const,
+        message: `"${path}" is empty for all ${plural(n, 'person', 'people')}.`,
+        action: f.required ? `${inProfile(label)} Without it nobody can be imported.` : `${inProfile(label)} Or choose another field.`,
+      };
+    }
+    return {
+      ...base, filled, state: 'partly' as const,
+      message: `${plural(missing, 'person', 'people')} of ${n} ${missing === 1 ? 'has' : 'have'} no ${label}.`,
+      action: f.required
+        ? `${inProfile(label)} Until then ${missing === 1 ? 'that person is' : 'those people are'} left out of the import.`
+        : `${inProfile(label)} Optional: they're imported without it.`,
+    };
+  });
 }

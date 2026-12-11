@@ -274,6 +274,7 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
       lists,
       statuses: HR_STATUSES.map((s) => ({ value: s, label: STATUS_LABELS[s] })),
       problems: result.problems,
+      health: result.health,
       ready: result.ready,
       ai_available: this.ai.isEnabled(),
     };
@@ -460,6 +461,7 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
       emailsElsewhere,
       seatsRemaining: scopeSeats.remaining,
       skip: new Set(result.skipped),
+      requireJobRole: true,
     });
     return { plan, people, provider };
   }
@@ -469,6 +471,11 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
     const roles = new Map(people.map((p) => [p.id, p.role]));
     return {
       ...shown,
+      // Already in Spectra: first linked by work email this time, or re-synced
+      // from an earlier import; and those already up to date (by name).
+      linked_count: plan.update.filter((u) => u.link).length,
+      resynced_count: plan.update.filter((u) => !u.link).length,
+      unchanged_people: plan.unchanged_people.slice(0, LIST_CAP),
       leavers: plan.leavers.slice(0, LIST_CAP).map((l) => ({
         ...l,
         can_deactivate: !!l.user_id && roles.get(l.user_id) === 'learner',
