@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { courseCompleteSql, courseCompletedAtSql } from '@/modules/journeys/course-complete.sql';
 import { sql, type SQL } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
@@ -385,13 +386,16 @@ export class SurveysRepository {
              c.feedback_enabled,
              c.feedback_template_id,
              c.session_id,
+             -- The course's completion (course-complete.sql.ts), else the
+             -- last lesson.
+             COALESCE(${courseCompletedAtSql(sql`c.id`, sql`${userId}::int`)},
              (SELECT MAX(ulc.completed_at)
                 FROM user_lesson_completions ulc
                 JOIN lessons l ON l.id = ulc.lesson_id
                 JOIN course_modules cm ON cm.id = l.module_id
                WHERE cm.course_id = c.id
                  AND ulc.user_id = ${userId}
-                 AND ${orgScope('ulc', scope)}) AS completed_at,
+                 AND ${orgScope('ulc', scope)})) AS completed_at,
              -- created_at, because the answer is an upsert (§10.24) and this
              -- table keeps no second stamp: it is when they first answered.
              (SELECT cf.created_at FROM course_feedback cf
@@ -417,8 +421,9 @@ export class SurveysRepository {
          c.is_active = 1
          AND c.archived_at IS NULL
          AND c.feedback_enabled = 1
-         -- Finished: has lessons, and none of them outstanding.
-         AND EXISTS (
+         -- Finished: COMPLETED by the one definition (course-complete.sql.ts:
+         -- certificate on or off, an 80% rule at 80%), or every lesson done.
+         AND (${courseCompleteSql(sql`c.id`, sql`${userId}::int`)} OR (EXISTS (
            SELECT 1 FROM lessons l
              JOIN course_modules cm ON cm.id = l.module_id
             WHERE cm.course_id = c.id AND l.is_active = 1 AND cm.is_active = 1
@@ -432,7 +437,7 @@ export class SurveysRepository {
                  WHERE ulc.lesson_id = l.id AND ulc.user_id = ${userId}
                    AND ${orgScope('ulc', scope)}
               )
-         )
+         )))
          ))
        ORDER BY completed_at DESC NULLS LAST, c.name
     `);

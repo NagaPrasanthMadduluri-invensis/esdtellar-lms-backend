@@ -4,6 +4,11 @@ import { sql, type SQL } from 'drizzle-orm';
 import { DatabaseService } from '@/database/database.service';
 import { indiaDaySql, indiaTruncSql } from '@/database/india-time';
 import { orgScope, type OrgScope } from '@/database/org-scope';
+import {
+  courseCompleteSql,
+  courseCompletedAtSql,
+  courseCompletionsSql,
+} from '@/modules/journeys/course-complete.sql';
 
 /**
  * Queries behind the admin Analytics page and the Reports builder.
@@ -46,6 +51,9 @@ export interface CompletionFilterRow {
   completed_lessons: number;
   last_completed_at: string | null;
   best_score: number | null;
+  /** Completed by the one definition (course-complete.sql.ts), and when. */
+  is_complete: boolean;
+  completed_at: string | null;
 }
 
 export interface AttemptFilterRow {
@@ -191,31 +199,19 @@ export class InsightsRepository {
   /**
    * COURSE completions per period — not lesson completions.
    *
-   * A course counts in the period its LAST lesson was finished, which is the
-   * only date at which the course became complete. Counting lesson rows
-   * instead would make a 20-lesson course twenty times more significant than a
-   * 1-lesson one on a chart labelled "completions".
+   * A course counts in the period it was COMPLETED, by the one definition
+   * (course-complete.sql.ts): its recorded completion — with or without a
+   * certificate, under any completion rule — or, not yet recorded, the moment
+   * it met the default rule. Counting lesson rows instead would make a
+   * 20-lesson course twenty times more significant than a 1-lesson one on a
+   * chart labelled "completions".
    */
   async courseCompletionsByPeriod(scope: OrgScope, unit: TruncUnit): Promise<PeriodCountRow[]> {
     const u = truncUnit(unit);
     return this.db.all<PeriodCountRow>(sql`
-      WITH per_course AS (
-        SELECT uca.user_id,
-               uca.course_id,
-               COUNT(DISTINCT l.id) AS total,
-               COUNT(DISTINCT ulc.lesson_id) AS done,
-               MAX(ulc.completed_at) AS finished_at
-        FROM user_course_assignments uca
-        JOIN course_modules cm ON cm.course_id = uca.course_id
-        JOIN lessons l ON l.module_id = cm.id
-        LEFT JOIN user_lesson_completions ulc
-          ON ulc.lesson_id = l.id AND ulc.user_id = uca.user_id
-        WHERE ${orgScope('uca', scope)}
-        GROUP BY uca.user_id, uca.course_id
-      )
-      SELECT ${indiaTruncSql(u, sql`finished_at`)}::text AS period, COUNT(*)::int AS n
-      FROM per_course
-      WHERE total > 0 AND done >= total AND finished_at IS NOT NULL
+      SELECT ${indiaTruncSql(u, sql`done.completed_at`)}::text AS period, COUNT(*)::int AS n
+      FROM ${courseCompletionsSql(scope.organizationId)} done
+      WHERE done.completed_at IS NOT NULL
       GROUP BY 1 ORDER BY 1
     `);
   }
@@ -316,7 +312,9 @@ export class InsightsRepository {
                WHERE cm.course_id = c.id) AS last_completed_at,
              (SELECT MAX(t.percentage) FROM user_assessment_attempts t
                 JOIN assessments a ON a.id = t.assessment_id
-               WHERE t.user_id = u.id AND a.course_id = c.id) AS best_score
+               WHERE t.user_id = u.id AND a.course_id = c.id) AS best_score,
+             ${courseCompleteSql(sql`uca.course_id`, sql`uca.user_id`)} AS is_complete,
+             ${courseCompletedAtSql(sql`uca.course_id`, sql`uca.user_id`)} AS completed_at
       FROM user_course_assignments uca
       JOIN users u ON u.id = uca.user_id
       JOIN courses c ON c.id = uca.course_id
@@ -510,7 +508,8 @@ export class InsightsRepository {
                   JOIN assessments a ON a.id = t.assessment_id
                  WHERE t.user_id = u.id AND a.course_id = c.id) AS best_score,
                (SELECT MIN(a.passing_score) FROM assessments a
-                 WHERE a.course_id = c.id) AS passing_score
+                 WHERE a.course_id = c.id) AS passing_score,
+               ${courseCompleteSql(sql`uca.course_id`, sql`uca.user_id`)} AS is_complete
         FROM user_course_assignments uca
         JOIN users u ON u.id = uca.user_id
         JOIN courses c ON c.id = uca.course_id
@@ -518,6 +517,8 @@ export class InsightsRepository {
       )
       SELECT * FROM progress
       WHERE total_lessons > 0
+        -- A completed course (course-complete.sql.ts) needs no chasing.
+        AND NOT is_complete
         AND (
           completed_lessons = 0
           OR (completed_lessons < total_lessons

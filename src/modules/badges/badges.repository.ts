@@ -5,6 +5,7 @@ import { DatabaseService } from '@/database/database.service';
 import { indiaDaySql } from '@/database/india-time';
 import { orgScope, type OrgScope } from '@/database/org-scope';
 import { finishedEarlySql } from '@/modules/leaderboard/point-events.sql';
+import { courseCompletedAtSql } from '@/modules/journeys/course-complete.sql';
 
 /**
  * Every number a catalogue badge's `threshold` (`common/badges.ts`) is
@@ -38,30 +39,19 @@ export class BadgesRepository {
 
   /**
    * ONE round trip, the same correlated-subquery idiom as
-   * `CertificatesRepository.getCompletionSnapshot()`. `course_stats` mirrors
-   * exactly the completeness test `LearnerRepository.assignedCourses()` /
-   * `LearnerService`'s own `isComplete` already use (total active lessons > 0
-   * AND every one of them done) — a second, looser definition here would
-   * award a badge the achievements page itself would not show as complete.
+   * `CertificatesRepository.getCompletionSnapshot()`. `course_stats` uses the
+   * ONE completion definition (course-complete.sql.ts) every other screen
+   * uses — a second, looser definition here would award a badge the
+   * achievements page itself would not show as complete.
    */
   async getStats(scope: OrgScope, userId: number): Promise<BadgeStatsRow> {
     const rows = await this.db.all<BadgeStatsRow>(sql`
       WITH course_stats AS (
+        -- Completed, and when, by the ONE definition (course-complete.sql.ts):
+        -- a recorded completion (certificate on or off, any completion rule)
+        -- or the default rule met. NULL = not completed.
         SELECT a.course_id, a.user_id, a.assigned_at, a.due_date,
-          (SELECT COUNT(*) FROM lessons l
-             JOIN course_modules cm ON cm.id = l.module_id
-            WHERE cm.course_id = a.course_id
-              AND l.is_active = 1 AND cm.is_active = 1) AS total_lessons,
-          (SELECT COUNT(*) FROM user_lesson_completions ulc
-             JOIN lessons l ON l.id = ulc.lesson_id
-             JOIN course_modules cm ON cm.id = l.module_id
-            WHERE cm.course_id = a.course_id AND ulc.user_id = a.user_id
-              AND l.is_active = 1 AND cm.is_active = 1) AS completed_lessons,
-          (SELECT MAX(ulc.completed_at) FROM user_lesson_completions ulc
-             JOIN lessons l ON l.id = ulc.lesson_id
-             JOIN course_modules cm ON cm.id = l.module_id
-            WHERE cm.course_id = a.course_id
-              AND ulc.user_id = a.user_id) AS last_activity
+          ${courseCompletedAtSql(sql`a.course_id`, sql`a.user_id`)} AS completed_at
         FROM user_course_assignments a
         JOIN courses c ON c.id = a.course_id
         -- Scoped on the ASSIGNMENT, not the course. An assignment is activity
@@ -75,15 +65,12 @@ export class BadgesRepository {
       )
       SELECT
         (SELECT COUNT(*) FROM course_stats
-           WHERE total_lessons > 0
-             AND completed_lessons >= total_lessons) AS completed_courses,
+           WHERE completed_at IS NOT NULL) AS completed_courses,
         -- Same test as LearnerService (finishedEarly): the stored due date,
         -- or the old assigned_at + DUE_DAYS window before the cutover.
         (SELECT COUNT(*) FROM course_stats
-           WHERE total_lessons > 0
-             AND completed_lessons >= total_lessons
-             AND last_activity IS NOT NULL
-             AND ${finishedEarlySql(sql`last_activity`, sql`assigned_at`, sql`due_date`)}
+           WHERE completed_at IS NOT NULL
+             AND ${finishedEarlySql(sql`completed_at`, sql`assigned_at`, sql`due_date`)}
         ) AS completed_before_due,
         -- Attempts are activity too: the org predicate on the attempt IS the
         -- whole scope, and the courses join it used to need has gone with it.

@@ -553,7 +553,7 @@ export class InsightsService {
     };
 
     const inWindow = assignments.filter((a) =>
-      within(a.last_completed_at ?? a.assigned_at, w),
+      within(activityAt(a), w),
     );
     const completed = inWindow.filter((a) => isComplete(a));
     const scored = attempts.filter((a) => within(a.submitted_at, w));
@@ -575,7 +575,7 @@ export class InsightsService {
         `${percent(a.completed_lessons, a.total_lessons)}%`,
         statusOf(a),
         a.best_score === null ? '—' : `${Math.round(Number(a.best_score))}%`,
-        indiaDayOf(a.last_completed_at ?? a.assigned_at) ?? '—',
+        indiaDayOf(activityAt(a)) ?? '—',
       ]),
       totalRows: inWindow.length,
     };
@@ -660,7 +660,7 @@ export class InsightsService {
         for (const item of spec.items) {
           const mine = members.get(item)!;
           const assigned = assignments.filter(
-            (a) => mine.has(Number(a.user_id)) && within(a.last_completed_at ?? a.assigned_at, win),
+            (a) => mine.has(Number(a.user_id)) && within(activityAt(a), win),
           );
           let value: number | null = 0;
           if (metricKey === 'completion') {
@@ -738,7 +738,7 @@ export class InsightsService {
   ): Promise<BuiltReport | null> {
     if (type === 'completion') {
       const all = await this.repository.assignmentsFiltered(scope, filter, userId);
-      const inWindow = all.filter((a) => within(a.last_completed_at ?? a.assigned_at, w));
+      const inWindow = all.filter((a) => within(activityAt(a), w));
       const done = inWindow.filter(isComplete);
       const scores = done.map((a) => Number(a.best_score)).filter((n) => !Number.isNaN(n) && n > 0);
       return cap({
@@ -760,7 +760,7 @@ export class InsightsService {
             a.location ?? '—',
             a.course_name,
             `${percent(a.completed_lessons, a.total_lessons)}%`,
-            isComplete(a) && a.last_completed_at ? (indiaDayOf(a.last_completed_at) ?? '—') : '—',
+            isComplete(a) && a.completed_at ? (indiaDayOf(String(a.completed_at)) ?? '—') : '—',
             a.best_score === null ? '—' : `${Math.round(Number(a.best_score))}%`,
           ]),
         chart: {
@@ -1069,8 +1069,20 @@ function isMarked(r: { marked?: number | string | null }): boolean {
   return Number(r.marked ?? 0) > 0;
 }
 
+/**
+ * Completed by the ONE definition (course-complete.sql.ts): a recorded
+ * completion — with or without a certificate, under any completion rule — or
+ * the default rule met. Never a lesson percentage of its own.
+ */
 function isComplete(a: CompletionFilterRow): boolean {
-  return Number(a.total_lessons) > 0 && Number(a.completed_lessons) >= Number(a.total_lessons);
+  return a.is_complete === true;
+}
+
+/** An assignment's latest activity: its completion or last lesson, else when assigned. */
+function activityAt(a: CompletionFilterRow): string {
+  const stamps = [a.completed_at, a.last_completed_at].filter((d): d is string => !!d).map(String);
+  if (stamps.length === 0) return String(a.assigned_at);
+  return stamps.reduce((x, y) => (new Date(x) >= new Date(y) ? x : y));
 }
 
 function statusOf(a: CompletionFilterRow): string {

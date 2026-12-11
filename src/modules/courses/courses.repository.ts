@@ -102,40 +102,26 @@ export class CoursesRepository {
          FROM user_assessment_attempts uaa
          JOIN assessments a ON a.id = uaa.assessment_id
          WHERE a.course_id = c.id AND ${orgScope('uaa', scope)}) AS avg_score,
+        -- Completed by the ONE definition (course-complete.sql.ts): a recorded
+        -- completion (certificate on or off, any completion rule) or the
+        -- default rule met.
         (SELECT COUNT(*) FROM user_course_assignments uca
          WHERE uca.course_id = c.id
            AND ${orgScope('uca', scope)}
-           AND (SELECT COUNT(*) FROM lessons l2
-                JOIN course_modules cm2 ON cm2.id = l2.module_id
-                WHERE cm2.course_id = c.id AND l2.is_active = 1) > 0
-           AND (SELECT COUNT(*) FROM user_lesson_completions ulc
-                JOIN lessons l3 ON l3.id = ulc.lesson_id
-                JOIN course_modules cm3 ON cm3.id = l3.module_id
-                WHERE cm3.course_id = c.id AND ulc.user_id = uca.user_id
-                  AND l3.is_active = 1 AND cm3.is_active = 1)
-             >= (SELECT COUNT(*) FROM lessons l4
-                 JOIN course_modules cm4 ON cm4.id = l4.module_id
-                 WHERE cm4.course_id = c.id AND l4.is_active = 1)
+           AND ${courseCompleteSql(sql`uca.course_id`, sql`uca.user_id`)}
         ) AS completed_enrollments,
-        -- Started but not finished. Counted rather than estimated: the
+        -- Started but not completed. Counted rather than estimated: the
         -- reference mock derives "in progress" as 65% of the remainder, which
         -- is a made-up number sitting next to two real ones on the same bar.
         (SELECT COUNT(*) FROM user_course_assignments uca
           WHERE uca.course_id = c.id
             AND ${orgScope('uca', scope)}
-            AND (SELECT COUNT(*) FROM user_lesson_completions ulc
+            AND EXISTS (SELECT 1 FROM user_lesson_completions ulc
                   JOIN lessons l5 ON l5.id = ulc.lesson_id
                   JOIN course_modules cm5 ON cm5.id = l5.module_id
                  WHERE cm5.course_id = c.id AND ulc.user_id = uca.user_id
-                   AND l5.is_active = 1 AND cm5.is_active = 1) > 0
-            AND (SELECT COUNT(*) FROM user_lesson_completions ulc
-                  JOIN lessons l6 ON l6.id = ulc.lesson_id
-                  JOIN course_modules cm6 ON cm6.id = l6.module_id
-                 WHERE cm6.course_id = c.id AND ulc.user_id = uca.user_id
-                   AND l6.is_active = 1 AND cm6.is_active = 1)
-              < (SELECT COUNT(*) FROM lessons l7
-                  JOIN course_modules cm7 ON cm7.id = l7.module_id
-                 WHERE cm7.course_id = c.id AND l7.is_active = 1 AND cm7.is_active = 1)
+                   AND l5.is_active = 1 AND cm5.is_active = 1)
+            AND NOT ${courseCompleteSql(sql`uca.course_id`, sql`uca.user_id`)}
         ) AS in_progress_enrollments
       FROM courses c
       WHERE ${contentScope('c', scope)}

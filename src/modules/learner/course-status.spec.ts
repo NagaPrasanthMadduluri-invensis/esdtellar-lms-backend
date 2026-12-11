@@ -129,7 +129,7 @@ describe('courseProgressPct: the final assessment is one more step (owner, 2026-
 
 describe('courseStatus with a custom completion rule (0108)', () => {
   it('a recorded rule completion is completed whatever the percentage', () => {
-    expect(courseStatus({ pct: 80, hasAssessment: false, hasPassed: null, hasRule: true, ruleCompleted: true })).toBe('completed');
+    expect(courseStatus({ pct: 80, hasAssessment: false, hasPassed: null, hasRule: true, completionRecorded: true })).toBe('completed');
   });
   it('a course with a rule and no recorded completion is not completed at 100%', () => {
     expect(courseStatus({ pct: 100, hasAssessment: false, hasPassed: null, hasRule: true })).toBe('in-progress');

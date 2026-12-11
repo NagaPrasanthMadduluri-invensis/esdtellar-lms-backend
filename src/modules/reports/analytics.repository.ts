@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 import { DatabaseService } from '@/database/database.service';
 import { indiaDayOfMonthSql, indiaMonthSql, indiaTodaySql } from '@/database/india-time';
 import { orgScope, type OrgScope } from '@/database/org-scope';
+import { courseCompleteSql, courseCompletionsSql } from '@/modules/journeys/course-complete.sql';
 
 /**
  * One row per learner, carrying every aggregate the analytics endpoints need.
@@ -26,6 +27,9 @@ export interface LearnerStatsRow {
   attempt_count: number;
   completed_lessons: number;
   assigned_lessons: number;
+  /** Assigned courses, and how many are completed (course-complete.sql.ts). */
+  assigned_courses: number;
+  completed_courses: number;
   all_time_minutes: number;
   this_month_minutes: number;
   last_month_minutes: number;
@@ -60,6 +64,13 @@ export class AnalyticsRepository {
               JOIN course_modules cm ON cm.course_id = uca.course_id
               JOIN lessons l ON l.module_id = cm.id
               WHERE uca.user_id = u.id) AS assigned_lessons,
+             (SELECT COUNT(*) FROM user_course_assignments uca
+              WHERE uca.user_id = u.id AND ${orgScope('uca', scope)}) AS assigned_courses,
+             -- Completed by the ONE definition: a recorded completion (with
+             -- or without a certificate, under any rule) or the default rule.
+             (SELECT COUNT(*) FROM user_course_assignments uca
+              WHERE uca.user_id = u.id AND ${orgScope('uca', scope)}
+                AND ${courseCompleteSql(sql`uca.course_id`, sql`uca.user_id`)}) AS completed_courses,
              (SELECT COALESCE(SUM(l.duration_minutes), 0)
               FROM user_lesson_completions c
               JOIN lessons l ON l.id = c.lesson_id
@@ -92,8 +103,10 @@ export class AnalyticsRepository {
       best_score: number | null;
       has_passed: number | null;
       attempt_count: number;
+      is_complete: boolean;
     }>(sql`
       SELECT uca.user_id, uca.course_id, c.name AS course_name, uca.assigned_at,
+             ${courseCompleteSql(sql`uca.course_id`, sql`uca.user_id`)} AS is_complete,
              (SELECT COUNT(*)
               FROM lessons l
               JOIN course_modules cm ON cm.id = l.module_id
@@ -147,21 +160,10 @@ export class AnalyticsRepository {
            AND organization_id = ${scope.organizationId}) AS total_users,
         (SELECT COUNT(*) FROM user_course_assignments
          WHERE organization_id = ${scope.organizationId}) AS total_assigned,
+        -- Completed assignments by the one definition (course-complete.sql.ts).
         (SELECT COUNT(*) FROM user_course_assignments uca
          WHERE uca.organization_id = ${scope.organizationId}
-           AND (SELECT COUNT(*) FROM lessons l
-                JOIN course_modules cm ON cm.id = l.module_id
-                WHERE cm.course_id = uca.course_id
-                  AND l.is_active = 1 AND cm.is_active = 1) > 0
-           AND (SELECT COUNT(*) FROM lessons l
-                JOIN course_modules cm ON cm.id = l.module_id
-                WHERE cm.course_id = uca.course_id
-                  AND l.is_active = 1 AND cm.is_active = 1)
-             = (SELECT COUNT(*) FROM user_lesson_completions ulc
-                JOIN lessons l ON l.id = ulc.lesson_id
-                JOIN course_modules cm ON cm.id = l.module_id
-                WHERE cm.course_id = uca.course_id
-                  AND ulc.user_id = uca.user_id)) AS total_completed
+           AND ${courseCompleteSql(sql`uca.course_id`, sql`uca.user_id`)}) AS total_completed
     `);
     return rows[0];
   }
@@ -212,7 +214,6 @@ export class AnalyticsRepository {
     return Number(rows[0]?.n ?? 0);
   }
 
-  /** Assignments due within two days whose lessons are not all complete. */
   /**
    * Certificates this organization has issued. Revoked ones are excluded — a
    * revoked certificate is not an award, and counting it would let the
@@ -226,20 +227,14 @@ export class AnalyticsRepository {
     return Number(rows[0]?.n ?? 0);
   }
 
+  /** Assignments due within two days that are not completed. */
   async overdueCourseCount(scope: OrgScope): Promise<number> {
     const rows = await this.db.all<{ n: number }>(sql`
       SELECT COUNT(*) AS n FROM user_course_assignments uca
       WHERE uca.due_date IS NOT NULL
         AND uca.due_date::date <= ${indiaTodaySql()} + 2
         AND ${orgScope('uca', scope)}
-        AND (SELECT COUNT(*) FROM user_lesson_completions ulc
-             JOIN lessons l ON l.id = ulc.lesson_id
-             JOIN course_modules cm ON cm.id = l.module_id
-             WHERE cm.course_id = uca.course_id AND ulc.user_id = uca.user_id)
-          < (SELECT COUNT(*) FROM lessons l2
-             JOIN course_modules cm2 ON cm2.id = l2.module_id
-             WHERE cm2.course_id = uca.course_id
-               AND l2.is_active = 1 AND cm2.is_active = 1)
+        AND NOT ${courseCompleteSql(sql`uca.course_id`, sql`uca.user_id`)}
     `);
     return Number(rows[0]?.n ?? 0);
   }
@@ -285,29 +280,13 @@ export class AnalyticsRepository {
     `);
   }
 
+  /** Learners completing a course in each week of the month (course-complete.sql.ts). */
   async weeklyCompletions(scope: OrgScope, month: string) {
     return this.db.all<{ week: string; cnt: number }>(sql`
-      SELECT ${this.weekCase('sub.last_completion')} AS week,
+      SELECT ${this.weekCase('sub.completed_at')} AS week,
              COUNT(DISTINCT sub.user_id) AS cnt
-      FROM (
-        SELECT uca.user_id, uca.course_id,
-               MAX(ulc.completed_at) AS last_completion,
-               COUNT(ulc.id) AS done_count
-        FROM user_course_assignments uca
-        JOIN course_modules cm ON cm.course_id = uca.course_id AND cm.is_active = 1
-        JOIN lessons l ON l.module_id = cm.id AND l.is_active = 1
-        JOIN user_lesson_completions ulc
-          ON ulc.lesson_id = l.id AND ulc.user_id = uca.user_id
-        WHERE ${orgScope('uca', scope)}
-        GROUP BY uca.user_id, uca.course_id
-        HAVING COUNT(ulc.id) = (
-          SELECT COUNT(*) FROM lessons l2
-          JOIN course_modules cm2 ON cm2.id = l2.module_id
-          WHERE cm2.course_id = uca.course_id
-            AND l2.is_active = 1 AND cm2.is_active = 1
-        )
-      ) sub
-      WHERE ${indiaMonthSql(sql`sub.last_completion`)} = ${month}
+      FROM ${courseCompletionsSql(scope.organizationId)} sub
+      WHERE ${indiaMonthSql(sql`sub.completed_at`)} = ${month}
       GROUP BY week
     `);
   }

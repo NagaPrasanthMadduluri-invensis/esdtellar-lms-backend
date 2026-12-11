@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
 import { indiaDayStartSql, indiaTodaySql } from '@/database/india-time';
+import { courseCompleteSql } from '@/modules/journeys/course-complete.sql';
 
 export interface DueSoonRow {
   user_id: number;
@@ -89,16 +90,9 @@ export class RemindersRepository {
              JOIN course_modules cm ON cm.id = l.module_id
             WHERE cm.course_id = c.id AND l.is_active = 1 AND cm.is_active = 1
          )
-         -- ...and at least one of them is still outstanding.
-         AND EXISTS (
-           SELECT 1 FROM lessons l
-             JOIN course_modules cm ON cm.id = l.module_id
-            WHERE cm.course_id = c.id AND l.is_active = 1 AND cm.is_active = 1
-              AND NOT EXISTS (
-                SELECT 1 FROM user_lesson_completions ulc
-                 WHERE ulc.lesson_id = l.id AND ulc.user_id = a.user_id
-              )
-         )
+         -- ...and the course is not completed yet (course-complete.sql.ts: a
+         -- recorded completion, certificate on or off, any rule, or the default rule).
+         AND NOT ${courseCompleteSql(sql`a.course_id`, sql`a.user_id`)}
        ORDER BY a.user_id, a.due_date
     `);
   }
@@ -186,15 +180,8 @@ export class RemindersRepository {
              JOIN course_modules cm ON cm.id = l.module_id
             WHERE cm.course_id = c.id AND l.is_active = 1 AND cm.is_active = 1
          )
-         AND EXISTS (
-           SELECT 1 FROM lessons l
-             JOIN course_modules cm ON cm.id = l.module_id
-            WHERE cm.course_id = c.id AND l.is_active = 1 AND cm.is_active = 1
-              AND NOT EXISTS (
-                SELECT 1 FROM user_lesson_completions ulc
-                 WHERE ulc.lesson_id = l.id AND ulc.user_id = a.user_id
-              )
-         )
+         -- Not completed (course-complete.sql.ts).
+         AND NOT ${courseCompleteSql(sql`a.course_id`, sql`a.user_id`)}
          -- Once per DUE DATE (0098): a new date from "more time" re-arms it.
          AND NOT EXISTS (
            SELECT 1 FROM notifications n

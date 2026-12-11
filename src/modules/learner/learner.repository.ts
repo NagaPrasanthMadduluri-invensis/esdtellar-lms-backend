@@ -1,4 +1,5 @@
 import { extensionSummarySql, overdueLockedSql } from '@/modules/due-date-extensions/overdue-lock.sql';
+import { courseCompleteSql, courseCompletedAtSql } from '@/modules/journeys/course-complete.sql';
 import { Injectable } from '@nestjs/common';
 import { and, eq, sql } from 'drizzle-orm';
 
@@ -93,25 +94,12 @@ export class LearnerRepository {
       SELECT u.id, u.first_name, u.last_name, u.department, u.job_role,
              (SELECT COUNT(*) FROM user_course_assignments a
                WHERE a.user_id = u.id) AS assigned,
-             -- A course is complete when every active lesson in it is. There is
-             -- no status column on the assignment: completion is DERIVED, the
-             -- same way assignedCourses derives it, so the team view and the
-             -- learner's own My Courses cannot disagree.
+             -- Completed by the ONE definition (course-complete.sql.ts), the
+             -- same as the learner's own My Courses: a recorded completion
+             -- (certificate on or off, any completion rule) or the default rule.
              (SELECT COUNT(*) FROM user_course_assignments a
                WHERE a.user_id = u.id
-                 AND (SELECT COUNT(*) FROM lessons l
-                        JOIN course_modules cm ON cm.id = l.module_id
-                       WHERE cm.course_id = a.course_id
-                         AND l.is_active = 1 AND cm.is_active = 1) > 0
-                 AND (SELECT COUNT(*) FROM lessons l
-                        JOIN course_modules cm ON cm.id = l.module_id
-                       WHERE cm.course_id = a.course_id
-                         AND l.is_active = 1 AND cm.is_active = 1)
-                     = (SELECT COUNT(*) FROM user_lesson_completions ulc
-                          JOIN lessons l ON l.id = ulc.lesson_id
-                          JOIN course_modules cm ON cm.id = l.module_id
-                         WHERE cm.course_id = a.course_id AND ulc.user_id = u.id
-                           AND l.is_active = 1 AND cm.is_active = 1)
+                 AND ${courseCompleteSql(sql`a.course_id`, sql`u.id`)}
              ) AS completed,
              -- Lesson counts, so "progress" here means what it means on the
              -- learner's own course cards. Course completion alone said 0% for
@@ -434,7 +422,8 @@ export class LearnerRepository {
       passing_score: number | null;
       has_passed: number | null;
       has_completion_rule: boolean;
-      rule_completed: boolean;
+      completion_recorded: boolean;
+      course_completed_at: string | null;
       passed_at: string | null;
       assessment_count: number;
       certificate_id: number | null;
@@ -547,12 +536,16 @@ export class LearnerRepository {
         (SELECT MAX(t.is_passed) FROM user_assessment_attempts t
          JOIN assessments a ON a.id = t.assessment_id
          WHERE a.course_id = c.id AND t.user_id = ${userId}) AS has_passed,
-        -- Custom completion rule (0108): such a course is completed by its
-        -- recorded completion, never by the lesson percentage.
+        -- Custom completion rule (0108): such a course is completed only by
+        -- its recorded completion, never by the lesson percentage.
         (c.completion_rule IS NOT NULL) AS has_completion_rule,
+        -- A recorded completion (course-complete.sql.ts) is final for EVERY
+        -- course, with or without a certificate or a rule.
         EXISTS (SELECT 1 FROM course_completions cc
                  WHERE cc.course_id = c.id AND cc.user_id = ${userId}
-                   AND ${orgScope('cc', scope)} AND cc.by_rule) AS rule_completed,
+                   AND ${orgScope('cc', scope)}) AS completion_recorded,
+        -- When it was completed by the ONE definition, NULL if it is not.
+        ${courseCompletedAtSql(sql`c.id`, sql`${userId}::int`)} AS course_completed_at,
         -- When the course's assessment was first passed: with the last lesson
         -- done, the later of the two is the day the course was completed
         -- (completion waits for the pass), shown on a completed card.

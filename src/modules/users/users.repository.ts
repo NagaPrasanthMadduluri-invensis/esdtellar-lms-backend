@@ -5,6 +5,39 @@ import type { RolePortal } from '@/common/permissions';
 import { DatabaseService } from '@/database/database.service';
 import { contentScope, orgScope, type OrgScope } from '@/database/org-scope';
 import { users } from '@/database/schema';
+import { courseCompleteSql } from '@/modules/journeys/course-complete.sql';
+
+/**
+ * Courses assigned to `u` that are COMPLETED by the one definition
+ * (course-complete.sql.ts): a recorded completion — with or without a
+ * certificate, under any completion rule — or the default rule met.
+ */
+const completedCoursesSql = sql`(SELECT COUNT(DISTINCT uca.course_id) FROM user_course_assignments uca
+              WHERE uca.user_id = u.id
+                AND ${courseCompleteSql(sql`uca.course_id`, sql`uca.user_id`)})`;
+
+/**
+ * A learner's progress status, shared by the Users list rows, the directory
+ * chip and its filter so the three never disagree:
+ *   completed   every assigned course completed (course-complete.sql.ts)
+ *   failed      tried an assessment and never passed one
+ *   in-progress anything done (a lesson, a completed course, an attempt)
+ *   not-started nothing yet
+ */
+export function progressStatusOf(row: {
+  assigned_courses: number | string;
+  completed_courses: number | string;
+  completed_lessons: number | string;
+  attempt_count: number | string;
+  has_passed: number | string | null;
+}): 'completed' | 'failed' | 'in-progress' | 'not-started' {
+  const assigned = Number(row.assigned_courses);
+  const done = Number(row.completed_courses);
+  if (assigned > 0 && done >= assigned) return 'completed';
+  if (Number(row.attempt_count) > 0 && Number(row.has_passed) !== 1) return 'failed';
+  if (Number(row.completed_lessons) > 0 || done > 0 || Number(row.attempt_count) > 0) return 'in-progress';
+  return 'not-started';
+}
 
 export interface LearnerListRow {
   id: number;
@@ -46,6 +79,8 @@ export interface DirectoryRow extends EmployeeAggregateRow {
 export interface EmployeeAggregateRow extends LearnerListRow {
   total_lessons: number;
   completed_lessons: number;
+  /** Assigned courses completed by the one definition (course-complete.sql.ts). */
+  completed_courses: number;
   best_score: number | null;
   has_passed: number | null;
   attempt_count: number;
@@ -136,6 +171,7 @@ export class UsersRepository {
              u.location, u.job_role, u.job_level, u.is_active, u.created_at,
              (SELECT COUNT(DISTINCT uca.course_id) FROM user_course_assignments uca
               WHERE uca.user_id = u.id) AS assigned_courses,
+             ${completedCoursesSql} AS completed_courses,
              (SELECT COUNT(*)
               FROM lessons l
               JOIN course_modules cm ON cm.id = l.module_id
@@ -218,16 +254,17 @@ export class UsersRepository {
 
   /**
    * The derived-status filter, applied on the OUTER query's computed columns
-   * (`has_passed`, `attempt_count`, `completed_lessons`). It mirrors
-   * `UsersService.directory`'s own mapping exactly, so the filter and the chip
+   * (`assigned_courses`, `completed_courses`, `has_passed`, `attempt_count`,
+   * `completed_lessons`). It mirrors `progressStatusOf` exactly, so the filter and the chip
    * a row shows can never disagree. `1 = 1` when no progress filter is set.
    */
   private progressCondition(progress?: DirectoryQuery['progress']): SQL {
     if (!progress) return sql`1 = 1`;
+    // The SQL twin of progressStatusOf().
     return sql`(CASE
-      WHEN q.has_passed = 1 THEN 'completed'
-      WHEN q.attempt_count > 0 THEN 'failed'
-      WHEN q.completed_lessons > 0 THEN 'in-progress'
+      WHEN q.assigned_courses > 0 AND q.completed_courses >= q.assigned_courses THEN 'completed'
+      WHEN q.attempt_count > 0 AND COALESCE(q.has_passed, 0) <> 1 THEN 'failed'
+      WHEN q.completed_lessons > 0 OR q.completed_courses > 0 OR q.attempt_count > 0 THEN 'in-progress'
       ELSE 'not-started' END) = ${progress}`;
   }
 
@@ -273,6 +310,7 @@ export class UsersRepository {
                WHERE d.manager_id = u.id AND d.is_active = 1) AS reports_count,
              (SELECT COUNT(DISTINCT uca.course_id) FROM user_course_assignments uca
               WHERE uca.user_id = u.id) AS assigned_courses,
+             ${completedCoursesSql} AS completed_courses,
              (SELECT COUNT(*)
               FROM lessons l
               JOIN course_modules cm ON cm.id = l.module_id
@@ -786,8 +824,10 @@ export class UsersRepository {
       assigned_at: string;
       course_name: string;
       description: string | null;
+      is_complete: boolean;
     }>(sql`
-      SELECT uca.course_id, uca.assigned_at, c.name AS course_name, c.description
+      SELECT uca.course_id, uca.assigned_at, c.name AS course_name, c.description,
+             ${courseCompleteSql(sql`uca.course_id`, sql`uca.user_id`)} AS is_complete
       FROM user_course_assignments uca
       JOIN courses c ON c.id = uca.course_id AND c.is_active = 1
       WHERE uca.user_id = ${userId}
