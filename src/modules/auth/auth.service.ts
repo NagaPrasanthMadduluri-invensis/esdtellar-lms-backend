@@ -536,7 +536,7 @@ export class AuthService {
     if (!profile) throw new NotFoundException('User not found');
 
     let location: OptionRef | null | undefined;
-    let jobLevel: string | null | undefined;
+    let jobLevel: OptionRef | null | undefined;
     try {
       location =
         dto.location === undefined

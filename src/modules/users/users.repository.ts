@@ -600,7 +600,8 @@ export class UsersRepository {
       department: { id: number; name: string } | null;
       location: { id: number; name: string } | null;
       jobRole: string | null;
-      jobLevel: string | null;
+      /** The list entry: id is the link, name its copy (0103). */
+      jobLevel: { id: number; name: string } | null;
       managerId?: number | null;
       roleId: number;
       role: RolePortal;
@@ -632,7 +633,8 @@ export class UsersRepository {
         location: input.location?.name ?? null,
         locationId: input.location?.id ?? null,
         jobRole: input.jobRole,
-        jobLevel: input.jobLevel,
+        jobLevel: input.jobLevel?.name ?? null,
+        jobLevelId: input.jobLevel?.id ?? null,
         managerId: input.managerId ?? null,
         welcomePendingSince: input.welcomePending ? new Date() : null,
       })
@@ -657,7 +659,8 @@ export class UsersRepository {
       department: { id: number; name: string } | null;
       location: { id: number; name: string } | null;
       jobRole: string | null;
-      jobLevel: string | null;
+      /** The list entry: id is the link, name its copy (0103). */
+      jobLevel: { id: number; name: string } | null;
       managerId: number | null;
     },
   ) {
@@ -672,7 +675,8 @@ export class UsersRepository {
         location: input.location?.name ?? null,
         locationId: input.location?.id ?? null,
         jobRole: input.jobRole,
-        jobLevel: input.jobLevel,
+        jobLevel: input.jobLevel?.name ?? null,
+        jobLevelId: input.jobLevel?.id ?? null,
         managerId: input.managerId,
       })
       .where(
@@ -689,6 +693,7 @@ export class UsersRepository {
         location_id: users.locationId,
         job_role: users.jobRole,
         job_level: users.jobLevel,
+        job_level_id: users.jobLevelId,
         manager_id: users.managerId,
         is_active: users.isActive,
       });

@@ -107,25 +107,65 @@ export class OrgOptionsRepository {
     `);
   }
 
-  /** Same shape, same reasoning — see `replaceLocations`. */
+  /**
+   * Replace an organization's job levels with exactly this set, by id, in
+   * rank order (the array index is the `sort_order` pickers sort by).
+   *
+   * The same shape as `replaceDepartments` (0103): absent = deactivated,
+   * never deleted; an entry with its id and a new name is a RENAME of that
+   * record, and the name copy on `users.job_level` is rewritten for every
+   * member in the same transaction, so every report that groups by the name
+   * stays in step.
+   *
+   * The service has already checked that every id belongs to this
+   * organization and that no two entries collide on a name.
+   */
   async replaceJobLevels(
     organizationId: number,
-    names: string[],
+    items: { id: number | null; name: string }[],
   ): Promise<void> {
-    await this.db.run(sql`
-      UPDATE organization_job_levels SET is_active = 0
-       WHERE organization_id = ${organizationId}
-    `);
-    if (names.length === 0) return;
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`
+        UPDATE organization_job_levels SET is_active = 0
+         WHERE organization_id = ${organizationId}
+      `);
 
-    const values = names.map((name, i) => sql`(${organizationId}, ${name}, ${i}, 1)`);
-    await this.db.run(sql`
-      INSERT INTO organization_job_levels
-        (organization_id, name, sort_order, is_active)
-      VALUES ${sql.join(values, sql`, `)}
-      ON CONFLICT (organization_id, lower(name)) DO UPDATE
-        SET is_active = 1, sort_order = EXCLUDED.sort_order
-    `);
+      const ranked = items.map((it, i) => ({ ...it, sort: i }));
+
+      const kept = ranked.filter((it) => it.id !== null);
+      if (kept.length > 0) {
+        // One statement for every kept or renamed entry (§7.1).
+        const rows = kept.map((it) => sql`(${it.id}::int, ${it.name}::text, ${it.sort}::int)`);
+        await tx.execute(sql`
+          UPDATE organization_job_levels j
+             SET name = v.name, sort_order = v.sort, is_active = 1
+            FROM (VALUES ${sql.join(rows, sql`, `)}) AS v (id, name, sort)
+           WHERE j.id = v.id AND j.organization_id = ${organizationId}
+        `);
+      }
+
+      const added = ranked.filter((it) => it.id === null);
+      if (added.length > 0) {
+        const rows = added.map((it) => sql`(${organizationId}, ${it.name}, ${it.sort}, 1)`);
+        await tx.execute(sql`
+          INSERT INTO organization_job_levels (organization_id, name, sort_order, is_active)
+          VALUES ${sql.join(rows, sql`, `)}
+          ON CONFLICT (organization_id, lower(name)) DO UPDATE
+            SET is_active = 1, sort_order = EXCLUDED.sort_order
+        `);
+      }
+
+      // Renames reach the name copy on every member, in this transaction.
+      await tx.execute(sql`
+        UPDATE users u
+           SET job_level = j.name
+          FROM organization_job_levels j
+         WHERE u.organization_id = ${organizationId}
+           AND j.organization_id = u.organization_id
+           AND j.id = u.job_level_id
+           AND u.job_level IS DISTINCT FROM j.name
+      `);
+    });
   }
 
   /**
