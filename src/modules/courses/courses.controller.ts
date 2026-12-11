@@ -156,6 +156,24 @@ export class CoursesController {
     return this.courses.remove(scope, courseId);
   }
 
+  /**
+   * Duplicate a course into a new draft (brief item 11). `manage_courses`,
+   * the permission creating a course needs. 201 with the new course
+   * (`course.public_id` included); 422 for a platform course, a session's
+   * training or an external certification's / completion's course.
+   */
+  @Post(':courseId/duplicate')
+  @HttpCode(HttpStatus.CREATED)
+  @Permissions('manage_courses')
+  async duplicate(
+    @Param('courseId') courseIdParam: string,
+    @CurrentScope() scope: OrgScope,
+    @CurrentUser() admin: AuthenticatedUser,
+  ) {
+    const courseId = await this.publicId.resolveIdOrThrow('courses', courseIdParam);
+    return this.courses.duplicate(scope, courseId, admin);
+  }
+
   @Get(':courseId/modules')
   @CrossPortal(...CONTENT_READERS)
   async listModules(

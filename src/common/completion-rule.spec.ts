@@ -2,6 +2,7 @@ import {
   CompletionRuleError,
   lessonsRequired,
   normaliseCompletionRule,
+  remapRuleAssessments,
   ruleAssessmentIds,
   ruleShortfall,
   type RuleFacts,
@@ -65,5 +66,21 @@ describe('ruleShortfall', () => {
     // A listed assessment that was deleted no longer gates.
     expect(ruleShortfall(rule, facts({ ...done, assessments: [a2] }))).toBeNull();
     expect(ruleAssessmentIds(rule)).toEqual([1, 2]);
+  });
+});
+
+describe('remapRuleAssessments', () => {
+  const copies = new Map([[1, 101], [2, 102]]);
+  it('points each requirement at the copy, keeping min_score', () => {
+    expect(remapRuleAssessments({ lessons: { percent: 80 }, assessments: [{ assessment_id: 1, min_score: 70 }, { assessment_id: 2 }] }, copies))
+      .toEqual({ lessons: { percent: 80 }, assessments: [{ assessment_id: 101, min_score: 70 }, { assessment_id: 102 }] });
+  });
+  it('drops a requirement whose assessment has no copy', () => {
+    expect(remapRuleAssessments({ lessons: 'all', assessments: [{ assessment_id: 9 }, { assessment_id: 2 }] }, copies))
+      .toEqual({ lessons: 'all', assessments: [{ assessment_id: 102 }] });
+  });
+  it('keeps "all" and null as they are', () => {
+    expect(remapRuleAssessments({ lessons: 'all', assessments: 'all' }, copies)).toEqual({ lessons: 'all', assessments: 'all' });
+    expect(remapRuleAssessments(null, copies)).toBeNull();
   });
 });

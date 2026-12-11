@@ -342,6 +342,19 @@ export class ScormRepository {
     return created;
   }
 
+  /**
+   * How many lessons still use this package, in ANY organization (0113).
+   * Deliberately unscoped: a platform package may sit in tenants' lessons, and
+   * a duplicated course's lessons share their original's package row. Counts
+   * only; returns no row.
+   */
+  async lessonsUsingPackage(packageId: number): Promise<number> {
+    const rows = await this.db.all<{ n: number }>(sql`
+      SELECT COUNT(*)::int AS n FROM lessons WHERE scorm_package_id = ${packageId}
+    `);
+    return Number(rows[0]?.n ?? 0);
+  }
+
   async deletePackage(scope: OrgScope, packageId: number): Promise<void> {
     await this.db
       .delete(scormPackages)
@@ -667,17 +680,21 @@ export class ScormRepository {
     return rows.length > 0;
   }
 
-  /** The lesson embedding this package for this learner, if any. */
-  async findLinkedLesson(scope: OrgScope, userId: number, packageId: number) {
-    const rows = await this.db.all<{ id: number; course_id: number }>(sql`
-      SELECT l.id, cm.course_id FROM lessons l
+  /**
+   * Every lesson embedding this package on a course this learner holds. More
+   * than one when the same package sits in several courses (a duplicated
+   * course shares its original's package row, 0113): finishing the package
+   * finishes it in each of them.
+   */
+  async findLinkedLessons(scope: OrgScope, userId: number, packageId: number) {
+    return this.db.all<{ id: number; course_id: number }>(sql`
+      SELECT DISTINCT l.id, cm.course_id FROM lessons l
       JOIN course_modules cm ON cm.id = l.module_id
       JOIN user_course_assignments uca ON uca.course_id = cm.course_id
       WHERE l.scorm_package_id = ${packageId} AND uca.user_id = ${userId}
         AND ${orgScope('uca', scope)}
-      LIMIT 1
+      ORDER BY l.id
     `);
-    return rows[0] ?? null;
   }
 
   /** `user_lesson_completions` is activity — it takes the completing LEARNER's own org. */

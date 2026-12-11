@@ -1148,6 +1148,51 @@ export class CoursesService {
     return { message: 'Course deleted' };
   }
 
+  /**
+   * Duplicate a course (brief item 11, specs/course-duplicate.md): a new
+   * DRAFT named "Copy of <name>" with the same structure and content, built
+   * in one transaction by the repository. Learners and their activity are
+   * never copied; stored files are shared and reference-checked on delete.
+   *
+   * Refused (422) with the same rules as editing, because the copy would carry
+   * content this org may not author from:
+   *   - a platform-owned course this org cannot edit (its files and content
+   *     belong to the platform; an org gets it by assignment, not by copy);
+   *   - a live session's training (generated from its session; a copy would
+   *     be a course with a `session` lesson and no session behind it);
+   *   - an external certification's or an xAPI completion's companion course
+   *     (one learner's record, not a library entry).
+   * An archived course may be duplicated; the copy is not archived.
+   */
+  async duplicate(scope: OrgScope, courseId: number, actor?: AuthenticatedUser) {
+    const source = await this.repository.findById(scope, courseId);
+    if (!source) throw new NotFoundException('Course not found');
+    this.assertNotGlobalContent(scope, source.organizationId, 'course');
+    this.assertNotSessionTraining(source.sessionId);
+    this.assertNotExternalCertification(source.externalCertificationId);
+    if (source.xapiCompletionId) {
+      throw new UnprocessableEntityException(
+        'This is an external completion a learner\'s other system reported, not a ' +
+          'course in your library. It cannot be duplicated.',
+      );
+    }
+
+    const name = `Copy of ${source.name}`;
+    const created = await this.repository.duplicateCourse(scope, courseId, name);
+    // Deleted between the read and the transaction.
+    if (!created) throw new NotFoundException('Course not found');
+
+    await this.activity.record(scope, {
+      type: 'course_duplicated',
+      detail: `Duplicated "${source.name}" as "${name}"`,
+      actor: actor ?? null,
+      subjectType: 'course',
+      subjectId: created.id,
+    });
+
+    return this.get(scope, created.id);
+  }
+
   /* ── Modules ── */
 
   /**
@@ -1669,17 +1714,20 @@ export class CoursesService {
     this.assertNotSessionTraining(
       await this.repository.findSessionIdForLesson(scope, lessonId),
     );
-    // Drop the R2 objects before the row that names them disappears —
-    // afterwards there is nothing left to say which keys were this lesson's.
-    // Best-effort: a storage hiccup must not block deleting the lesson (§8.4).
-    await this.media.releaseLessonMedia(scope, lessonId);
-    // Resources cascade with the row, but their stored objects do not — and
-    // once the rows are gone nothing records which keys were theirs.
+    // Read the stored keys while the rows still name them: the lesson's own
+    // media, and its resources' files (the rows cascade, the objects do not).
+    const lesson = await this.repository.findLessonById(scope, lessonId);
     const resources = await this.repository.listResourcesForKeys(scope, lessonId);
-    await Promise.all(
-      resources.map((r) => this.media.discardObject(r.file_key)),
-    );
     await this.repository.deleteLesson(scope, lessonId);
+    // Then drop each object, AFTER the rows are gone, and only when no other
+    // row still names it: a duplicated course shares these files (0113).
+    // Best-effort: a storage hiccup must not block deleting the lesson (§8.4).
+    await this.media.discardObjects([
+      lesson?.videoKey,
+      lesson?.captionKey,
+      lesson?.documentKey,
+      ...resources.map((r) => r.file_key),
+    ]);
     return { message: 'Lesson deleted' };
   }
 

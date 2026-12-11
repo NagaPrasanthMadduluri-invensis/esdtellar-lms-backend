@@ -20,9 +20,10 @@ per-click link.
 
 **Out of scope:** reordering after creation (`sort_order` can be sent on
 create only, as for lesson resources); copying files when a course is
-duplicated and reference-counting stored objects (item 11). A course delete
-cascades the rows but, like lesson resources today, does not delete their
-stored objects.
+duplicated (item 11: a copy shares the file, specs/course-duplicate.md). A
+course delete cascades the rows but, like lesson resources today, does not
+delete their stored objects. Deleting a resource removes its object only when
+no other row still names it (0113).
 
 ## 3. Data model
 
