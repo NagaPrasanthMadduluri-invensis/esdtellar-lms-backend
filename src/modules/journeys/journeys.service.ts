@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -7,6 +8,7 @@ import {
 } from '@nestjs/common';
 
 import { MediaService } from '@/modules/media/media.service';
+import { localDay } from '@/tz';
 import { contentTypeOf } from '@/modules/learner/learner.constants';
 import type { OrgScope } from '@/database/org-scope';
 import { journeyBadgeKey } from '@/common/badges';
@@ -149,6 +151,7 @@ export class JourneysService {
     badgeLabel: string;
     badgeIcon: string;
     pointsBonus: number;
+    dueWithinDays?: number | null;
     isActive: number;
     createdAt: string;
     updatedAt: string;
@@ -164,6 +167,7 @@ export class JourneysService {
       badge_label: journey.badgeLabel,
       badge_icon: journey.badgeIcon,
       points_bonus: journey.pointsBonus,
+      due_within_days: journey.dueWithinDays ?? null,
       is_active: Number(journey.isActive) === 1,
       created_at: journey.createdAt,
       updated_at: journey.updatedAt,
@@ -231,6 +235,7 @@ export class JourneysService {
         badge_label: row.badge_label,
         badge_icon: row.badge_icon,
         points_bonus: row.points_bonus,
+        due_within_days: row.due_within_days ?? null,
         is_active: Number(row.is_active) === 1,
         created_at: row.created_at,
         updated_at: row.updated_at,
@@ -283,6 +288,7 @@ export class JourneysService {
       badgeLabel: dto.badge_label,
       badgeIcon: dto.badge_icon ?? 'award',
       pointsBonus: dto.points_bonus ?? 200,
+      dueWithinDays: dto.due_within_days ?? null,
       isActive: (dto.is_active ?? true) ? 1 : 0,
     });
     return { journey: this.shape(journey) };
@@ -329,6 +335,10 @@ export class JourneysService {
       badgeLabel: dto.badge_label,
       badgeIcon: dto.badge_icon ?? existing.badgeIcon,
       pointsBonus: dto.points_bonus ?? existing.pointsBonus,
+      // PUT is a full replace, but a client that predates 0109 does not send
+      // the key: missing keeps the stored value, an explicit null clears it.
+      dueWithinDays:
+        dto.due_within_days === undefined ? existing.dueWithinDays : dto.due_within_days,
       isActive: dto.is_active === undefined ? existing.isActive : dto.is_active ? 1 : 0,
     });
     // Cannot be null: `existing` above already proved the row is in scope.
@@ -460,6 +470,26 @@ export class JourneysService {
       : { kind: 'department', department: dto.department!.trim() };
   }
 
+  /**
+   * The due date an assign call writes (0109): an explicit date always wins;
+   * without one, a path with `due_within_days` gives the enrolment day (India
+   * time, `localDay`) + N; a path without a default still has to be given a
+   * date — 400, the same answer the DTO gave when the field was required.
+   */
+  resolveDueDate(
+    explicit: string | null | undefined,
+    dueWithinDays: number | null | undefined,
+    today: string = localDay(),
+  ): string {
+    if (explicit) return explicit;
+    const days = Number(dueWithinDays ?? 0);
+    if (!(days > 0)) throw new BadRequestException('Choose a due date');
+    // Calendar arithmetic on the India day, at UTC midnight, so no zone or
+    // DST shift can move the result by a day.
+    const [y, m, d] = today.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+  }
+
   async assign(
     scope: OrgScope,
     journeyId: number,
@@ -471,7 +501,7 @@ export class JourneysService {
     if (!journey) throw new NotFoundException('Journey not found');
 
     const rawMatch = this.buildMatch(dto);
-    const dueDate = dto.due_date ?? null;
+    const dueDate = this.resolveDueDate(dto.due_date, journey.dueWithinDays);
 
     // Narrow the target set and its size BEFORE inserting, so "skipped" means
     // something (already enrolled) rather than folding in bad ids silently.

@@ -17,6 +17,7 @@ export interface JourneySqlRow {
   badge_label: string;
   badge_icon: string;
   points_bonus: number;
+  due_within_days: number | null;
   is_active: number;
   created_at: string;
   updated_at: string;
@@ -174,6 +175,7 @@ export class JourneysRepository {
     >(sql`
       SELECT j.id, j.organization_id, j.title, j.description, j.tag, j.skills,
              j.thumbnail_url, j.badge_label, j.badge_icon, j.points_bonus,
+             j.due_within_days,
              j.is_active, j.archived_at, j.created_at, j.updated_at,
              (SELECT COUNT(*) FROM journey_courses jc WHERE jc.journey_id = j.id) AS courses_count,
              -- ORG-SCOPED, unlike courses_count above it. A path is CONTENT and

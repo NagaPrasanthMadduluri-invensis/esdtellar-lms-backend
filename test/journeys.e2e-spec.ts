@@ -262,4 +262,56 @@ describe('learning paths', () => {
       await adminA.get(`/api/admin/journeys/${id}`).expect(404);
     });
   });
+
+  describe('due within (relative deadline, 0109)', () => {
+    it('round-trips due_within_days; PUT without it keeps it; null clears it; out of range is 400', async () => {
+      const title = uniq('Path');
+      const c = await adminA.post('/api/admin/journeys').send({ title, badge_label: 'x', due_within_days: 30 }).expect(201);
+      expect(c.body.journey.due_within_days).toBe(30);
+      const id = Number(c.body.journey.id);
+      expect((await adminA.get(`/api/admin/journeys/${id}`).expect(200)).body.journey.due_within_days).toBe(30);
+      const listed = (await adminA.get('/api/admin/journeys?limit=100').expect(200)).body.journeys.find((j: { id: number }) => Number(j.id) === id);
+      expect(listed.due_within_days).toBe(30);
+
+      // A client that predates the field does not reset it.
+      const put = await adminA.put(`/api/admin/journeys/${id}`).send({ title, badge_label: 'x' }).expect(200);
+      expect(put.body.journey.due_within_days).toBe(30);
+      const cleared = await adminA.put(`/api/admin/journeys/${id}`).send({ title, badge_label: 'x', due_within_days: null }).expect(200);
+      expect(cleared.body.journey.due_within_days).toBeNull();
+
+      await adminA.post('/api/admin/journeys').send({ title: uniq('Path'), badge_label: 'x', due_within_days: 0 }).expect(400);
+      await adminA.post('/api/admin/journeys').send({ title: uniq('Path'), badge_label: 'x', due_within_days: 1.5 }).expect(400);
+      await adminA.post('/api/admin/journeys').send({ title: uniq('Path'), badge_label: 'x', due_within_days: 3651 }).expect(400);
+      // A path made without it has none.
+      const plain = await adminA.post('/api/admin/journeys').send({ title: uniq('Path'), badge_label: 'x' }).expect(201);
+      expect(plain.body.journey.due_within_days).toBeNull();
+    });
+
+    it('assigning without a date gives enrolment day + N; an explicit date wins; no default still needs a date', async () => {
+      const path = await makePath(2);
+      await adminA.put(`/api/admin/journeys/${path.id}`).send({ title: path.title, badge_label: 'Pathfinder', due_within_days: 30 }).expect(200);
+      const auto = await person();
+      const explicit = await person();
+
+      await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [auto.id] }).expect((x) => expect(x.status).toBeLessThan(300));
+      const want = TEST_DUE(30);
+      const je = await dbQuery('SELECT due_date FROM journey_enrollments WHERE journey_id = $1 AND user_id = $2', [path.id, auto.id]);
+      expect(je).toEqual([{ due_date: want }]);
+      const uca = await dbQuery('SELECT due_date FROM user_course_assignments WHERE user_id = $1 ORDER BY course_id', [auto.id]);
+      expect(uca.map((r) => r.due_date)).toEqual([want, want]);
+
+      await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [explicit.id], due_date: TEST_DUE(5) }).expect((x) => expect(x.status).toBeLessThan(300));
+      const je2 = await dbQuery('SELECT due_date FROM journey_enrollments WHERE journey_id = $1 AND user_id = $2', [path.id, explicit.id]);
+      expect(je2).toEqual([{ due_date: TEST_DUE(5) }]);
+
+      // A path without a default still has to be given a date.
+      const bare = await makePath(2);
+      const p = await person();
+      const r = await adminA.post(`/api/admin/journeys/${bare.id}/assign`).send({ user_ids: [p.id] }).expect(400);
+      expect(JSON.stringify(r.body.message)).toContain('Choose a due date');
+      expect(await dbQuery('SELECT 1 FROM journey_enrollments WHERE journey_id = $1', [bare.id])).toHaveLength(0);
+      // A malformed date is still refused.
+      await adminA.post(`/api/admin/journeys/${path.id}/assign`).send({ user_ids: [p.id], due_date: '2027-13-01' }).expect(400);
+    });
+  });
 });

@@ -63,6 +63,7 @@ script for the non-additive certificate change (§3.4).
 | `badge_label` | text NOT NULL | what the earned badge is called |
 | `badge_icon` | text NOT NULL DEFAULT `'award'` | a lucide icon name, from a closed list |
 | `points_bonus` | integer NOT NULL DEFAULT 200 | added to the leaderboard on completion |
+| `due_within_days` | integer, nullable, CHECK 1–3650 | relative deadline (0109): assigning without `due_date` gives enrolment day (India time) + N; NULL = no default |
 | `is_active` | integer NOT NULL DEFAULT 1 | draft vs published, exactly like `courses.is_active` |
 | `created_at` / `updated_at` | timestamptz NOT NULL DEFAULT now() | |
 
@@ -247,11 +248,20 @@ already qualifies, so nobody loses a badge they can see today.
 | DELETE | `/api/admin/journeys/:id` | admin + `manage_journeys` | — | `{ message }` |
 | PUT | `/api/admin/journeys/:id/courses` | admin + `manage_journeys` | `{ courses: [{course_id, sort_order, is_required}] }` | `{ courses }` |
 | GET | `/api/admin/journeys/:id/learners` | admin | `?limit`,`?offset` | `{ learners: [...], total }` — per-learner % and step |
-| POST | `/api/admin/journeys/:id/assign` | admin + `assign_learning` | `{ user_ids[] }` or `{ department }` | `{ assigned, skipped }` |
+| POST | `/api/admin/journeys/:id/assign` | admin + `assign_learning` | `{ user_ids[] }` or `{ department }`, plus `due_date` (YYYY-MM-DD; optional when the path has `due_within_days`, see below) | `{ assigned, skipped }` |
 | DELETE | `/api/admin/journeys/:id/assign/:userId` | admin + `assign_learning` | — | `{ message }` |
 | GET | `/api/learner/journeys` | learner | — | `{ journeys: [...] }` with % and next step |
 | GET | `/api/learner/journeys/:id` | learner | — | `{ journey }` with ordered `courses[]`, each `locked`/`open`/`complete` |
 | GET | `/api/learner/badges` | learner | — | `{ badges: [...], next }` |
+
+**Due within (0109).** `JourneyDto` takes `due_within_days` (integer 1–3650 or
+`null`); every journey response carries it (`null` when unset). On PUT a missing
+key keeps the stored value and an explicit `null` clears it. On assign, an
+explicit `due_date` always wins; without one, a path with `due_within_days = N`
+writes enrolment day (India time) + N to `journey_enrollments.due_date` and to
+every course assignment the path creates; a path without a default answers
+400 "Choose a due date", as before. Changing N never moves due dates that were
+already written.
 
 Existing endpoints that change shape (additively only): `GET /learner/certificates`
 (rows may now carry `journey_name` instead of `course_name`), and the public
