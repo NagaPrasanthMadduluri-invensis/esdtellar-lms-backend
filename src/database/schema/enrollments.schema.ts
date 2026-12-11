@@ -174,3 +174,40 @@ export const courseCompletions = pgTable(
     index('idx_course_completions_course_user').on(table.courseId, table.userId),
   ],
 );
+
+/**
+ * A learner's request to join a course that needs approval (0112). Activity:
+ * the learner's org. At most one `pending` row per learner per course (partial
+ * unique index in the migration); decided rows stay as history.
+ */
+export const courseEnrolmentRequests = pgTable(
+  'course_enrolment_requests',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').notNull(),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => courses.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** `pending` | `approved` | `rejected` (CHECK in the migration). */
+    status: text('status').notNull().default('pending'),
+    requestedAt: timestamp('requested_at', { mode: 'string', withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    decidedAt: timestamp('decided_at', { mode: 'string', withTimezone: true }),
+    decidedBy: integer('decided_by').references(() => users.id, { onDelete: 'set null' }),
+    decisionReason: text('decision_reason'),
+  },
+  (table) => [
+    index('idx_course_enrolment_requests_org_course').on(
+      table.organizationId,
+      table.courseId,
+      table.status,
+      table.requestedAt,
+    ),
+  ],
+);
+
+export type CourseEnrolmentRequestRow = typeof courseEnrolmentRequests.$inferSelect;

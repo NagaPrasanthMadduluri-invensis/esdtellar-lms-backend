@@ -1,4 +1,5 @@
 import {
+  date,
   index,
   integer,
   jsonb,
@@ -140,6 +141,17 @@ export const courses = pgTable(
      * Null = the default rule (all lessons, every active assessment passed).
      */
     completionRule: jsonb('completion_rule').$type<Record<string, unknown> | null>(),
+    /**
+     * Availability (0112, specs/course-availability.md). An enrolment window
+     * in India calendar days, both ends inclusive and nullable; it governs
+     * ENROLMENT only, never access for somebody who already holds the course.
+     */
+    availableFrom: date('available_from', { mode: 'string' }),
+    availableUntil: date('available_until', { mode: 'string' }),
+    /** 1 = a catalogue enrolment becomes a pending request (0112). */
+    enrolmentRequiresApproval: integer('enrolment_requires_approval').notNull().default(0),
+    /** Null = no limit. Counted per tenant; completed learners keep their seat (0112). */
+    seatLimit: integer('seat_limit'),
     createdAt: timestamp('created_at', { mode: 'string', withTimezone: true })
       .notNull()
       .defaultNow(),
