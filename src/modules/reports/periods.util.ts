@@ -1,3 +1,11 @@
+import {
+  RangeRuleError,
+  isIsoDay,
+  longDay,
+  previousWindow,
+  yearBefore,
+} from '@/modules/progress-range/range';
+
 /**
  * Calendar bucketing for the admin Analytics page.
  *
@@ -229,23 +237,39 @@ export function foldByPeriod(
   return out;
 }
 
+/** A reporting window: inclusive India days, its key and how a report names it. */
+export interface ReportWindow {
+  key: string;
+  from: string;
+  to: string;
+  label: string;
+}
+
 /**
  * The reporting window a Reports filter names, as inclusive ISO dates.
  *
  * `quarter` is the LAST COMPLETE calendar quarter, not the current one — the
  * reference labels it "Last quarter", and a quarter that is three days old is
  * not a period anybody wants to report on.
+ *
+ * `custom` (2026-12-11, v2 brief `2026-12-11-reports-custom-period.md`) takes
+ * the range the controller has already checked with `resolveReportRange`.
  */
 export function reportWindow(
   key: string,
   today = new Date(),
-): { from: string; to: string; label: string } {
+  range?: { from: string; to: string } | null,
+): ReportWindow {
   const y = today.getFullYear();
   const m = today.getMonth();
   const iso = (d: Date) => d.toISOString().slice(0, 10);
 
+  if (key === 'custom' && range) {
+    return { key, from: range.from, to: range.to, label: `${longDay(range.from)} – ${longDay(range.to)}` };
+  }
   if (key === 'month') {
     return {
+      key,
       from: iso(new Date(Date.UTC(y, m, 1))),
       to: iso(new Date(Date.UTC(y, m + 1, 0))),
       label: `This month (${MONTH_NAMES[m]} ${y})`,
@@ -257,6 +281,7 @@ export function reportWindow(
     const end = new Date(Date.UTC(y, currentQuarterStart, 0));
     const q = Math.floor(start.getUTCMonth() / 3) + 1;
     return {
+      key,
       from: iso(start),
       to: iso(end),
       label: `Last quarter (Q${q} ${start.getUTCFullYear()})`,
@@ -264,12 +289,78 @@ export function reportWindow(
   }
   if (key === 'year') {
     return {
+      key,
       from: iso(new Date(Date.UTC(y, 0, 1))),
       to: iso(new Date(Date.UTC(y, 11, 31))),
       label: `This year (${y})`,
     };
   }
-  return { from: '1970-01-01', to: iso(new Date(Date.UTC(y + 1, 0, 1))), label: 'All time' };
+  return { key: 'all', from: '1970-01-01', to: iso(new Date(Date.UTC(y + 1, 0, 1))), label: 'All time' };
+}
+
+/**
+ * The period a report's figures are compared with: the calendar month,
+ * quarter or year before, or for a custom range the same number of days just
+ * before it. All time has none.
+ */
+export function previousReportWindow(w: ReportWindow): ReportWindow | null {
+  const shift = (months: number, label: string): ReportWindow => {
+    const [fy, fm] = w.from.split('-').map(Number);
+    const [ty, tm] = w.to.split('-').map(Number);
+    const from = new Date(Date.UTC(fy, fm - 1 - months, 1)).toISOString().slice(0, 10);
+    const to = new Date(Date.UTC(ty, tm - months, 0)).toISOString().slice(0, 10);
+    return { key: w.key, from, to, label: `${label} (${longDay(from)} – ${longDay(to)})` };
+  };
+  if (w.key === 'month') return shift(1, 'Month before');
+  if (w.key === 'quarter') return shift(3, 'Quarter before');
+  if (w.key === 'year') return shift(12, 'Year before');
+  if (w.key === 'custom') {
+    const p = previousWindow(w.from, w.to);
+    return { key: 'custom', ...p, label: `${longDay(p.from)} – ${longDay(p.to)}` };
+  }
+  return null;
+}
+
+/** The longest custom report range, in years. Longer than My progress's 12 months: reports compare years. */
+export const REPORT_RANGE_YEARS = 3;
+
+/**
+ * Checks a custom report range against today (an India day):
+ *   missing or not a real day -> RANGE_INVALID on that field
+ *   from after to             -> RANGE_INVALID on `to`
+ *   to after today            -> RANGE_FUTURE on `to`
+ *   more than three years     -> RANGE_TOO_LONG on `from`
+ * Never corrected silently. The controller turns the error into a 422.
+ */
+export function resolveReportRange(
+  from: string | null | undefined,
+  to: string | null | undefined,
+  today: string,
+): { from: string; to: string } {
+  if (!from) throw new RangeRuleError('RANGE_INVALID', 'Choose a start date.', { from: 'Choose a start date.' });
+  if (!to) throw new RangeRuleError('RANGE_INVALID', 'Choose an end date.', { to: 'Choose an end date.' });
+  if (!isIsoDay(from)) {
+    throw new RangeRuleError('RANGE_INVALID', 'The start date is not a real date.', { from: 'Enter the start date as YYYY-MM-DD.' });
+  }
+  if (!isIsoDay(to)) {
+    throw new RangeRuleError('RANGE_INVALID', 'The end date is not a real date.', { to: 'Enter the end date as YYYY-MM-DD.' });
+  }
+  if (from > to) {
+    throw new RangeRuleError('RANGE_INVALID', 'Choose a start date on or before the end date.', {
+      to: 'The end date must be on or after the start date.',
+    });
+  }
+  if (to > today) {
+    throw new RangeRuleError('RANGE_FUTURE', "The range can't end after today.", { to: "The end date can't be after today." });
+  }
+  let earliest = to;
+  for (let i = 0; i < REPORT_RANGE_YEARS; i++) earliest = yearBefore(earliest);
+  if (from <= earliest) {
+    throw new RangeRuleError('RANGE_TOO_LONG', `Choose a period of ${REPORT_RANGE_YEARS} years or less.`, {
+      from: `Choose a period of ${REPORT_RANGE_YEARS} years or less.`,
+    });
+  }
+  return { from, to };
 }
 
 export const REPORT_WINDOWS = [
@@ -277,4 +368,5 @@ export const REPORT_WINDOWS = [
   { key: 'quarter', label: 'Last quarter' },
   { key: 'year', label: 'This year' },
   { key: 'all', label: 'All time' },
+  { key: 'custom', label: 'Custom dates' },
 ] as const;

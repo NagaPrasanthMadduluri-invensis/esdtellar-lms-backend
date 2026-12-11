@@ -19,11 +19,13 @@ import {
   buildPeriods,
   foldByPeriod,
   reportWindow,
+  previousReportWindow,
   REPORT_WINDOWS,
+  type ReportWindow,
   type Granularity,
   type Period,
 } from './periods.util';
-import { indiaDayOf } from '@/tz';
+import { indiaDayOf, localDay } from '@/tz';
 
 /** One rendered report: KPIs above, a chart beside them, a table below. */
 export interface BuiltReport {
@@ -37,6 +39,17 @@ export interface BuiltReport {
   /** True when `rows` was truncated — the UI says so rather than lying. */
   truncated?: boolean;
   totalRows: number;
+  /**
+   * The same KPIs for the period before (2026-12-11): the calendar month,
+   * quarter or year before, or as many days just before a custom range.
+   * Absent for all time.
+   */
+  previous?: { range: { from: string; to: string }; label: string; kpis: { label: string; value: string }[] };
+}
+
+/** A window's dates for a response; all time has none. */
+function rangeOf(w: ReportWindow): { from: string; to: string } | null {
+  return w.key === 'all' ? null : { from: w.from, to: w.to };
 }
 
 /**
@@ -104,6 +117,8 @@ const STALE_DAYS = 14;
 export interface ReportSpec {
   types: ReportTypeKey[];
   window: string;
+  /** Set with `window: "custom"`, already checked by the controller. */
+  range?: { from: string; to: string } | null;
   filter: AudienceFilter;
   userId?: number;
 }
@@ -113,6 +128,7 @@ export interface ComparisonSpec {
   items: string[];
   metrics: string[];
   window: string;
+  range?: { from: string; to: string } | null;
 }
 
 @Injectable()
@@ -416,19 +432,30 @@ export class InsightsService {
     scope: OrgScope,
     spec: ReportSpec,
     full = false,
-  ): Promise<{ window: string; reports: BuiltReport[] }> {
-    const w = reportWindow(spec.window);
+  ): Promise<{ window: string; range: { from: string; to: string } | null; reports: BuiltReport[] }> {
+    const w = reportWindow(spec.window, undefined, spec.range);
+    const before = previousReportWindow(w);
     const reports: BuiltReport[] = [];
     for (const type of spec.types) {
       const built = await this.buildOne(scope, type, w, spec.filter, spec.userId, full);
-      if (built) reports.push(built);
+      if (!built) continue;
+      if (before) {
+        const then = await this.buildOne(scope, type, before, spec.filter, spec.userId);
+        if (then) built.previous = { range: { from: before.from, to: before.to }, label: before.label, kpis: then.kpis };
+      }
+      reports.push(built);
     }
-    return { window: w.label, reports };
+    return { window: w.label, range: rangeOf(w), reports };
   }
 
   /** An Individual report — one person, every course and attempt they have. */
-  async buildIndividual(scope: OrgScope, userId: number, windowKey: string) {
-    const w = reportWindow(windowKey);
+  async buildIndividual(
+    scope: OrgScope,
+    userId: number,
+    windowKey: string,
+    range?: { from: string; to: string } | null,
+  ) {
+    const w = reportWindow(windowKey, undefined, range);
     const [learners, assignments, attempts, minutes, skills] = await Promise.all([
       this.repository.learnersFiltered(scope, {}, userId),
       this.repository.assignmentsFiltered(scope, {}, userId),
@@ -437,7 +464,7 @@ export class InsightsService {
       this.competencies.listMyCompetencies(scope, userId),
     ]);
     const person = learners[0] ?? null;
-    if (!person) return { window: w.label, person: null, report: null, skillsReport: null };
+    if (!person) return { window: w.label, range: rangeOf(w), person: null, report: null, skillsReport: null };
 
     /*
      * Their gained skills, all-time (a skill held is held whatever the window),
@@ -473,9 +500,9 @@ export class InsightsService {
       key: 'individual',
       title: `Individual report — ${person.first_name} ${person.last_name}`,
       kpis: [
-        { label: 'Courses in window', value: String(inWindow.length) },
+        { label: 'Courses in period', value: String(inWindow.length) },
         { label: 'Completed', value: String(completed.length) },
-        { label: 'Avg score', value: `${avg(scored.map((a) => Number(a.percentage)))}%` },
+        { label: 'Avg attempt score', value: avgLabel(scored.map((a) => Number(a.percentage))) },
         { label: 'Learning hours', value: `${round1(mins / 60)}h` },
         { label: 'Attempts', value: String(scored.length) },
       ],
@@ -492,6 +519,7 @@ export class InsightsService {
 
     return {
       window: w.label,
+      range: rangeOf(w),
       person: {
         id: person.id,
         name: `${person.first_name} ${person.last_name}`,
@@ -506,16 +534,32 @@ export class InsightsService {
     };
   }
 
-  /** A Comparison — N items of one dimension, side by side on M metrics. */
-  async buildComparison(scope: OrgScope, spec: ComparisonSpec): Promise<{ window: string; reports: BuiltReport[] }> {
-    const w = reportWindow(spec.window);
+  /**
+   * A Comparison — N items of one dimension, side by side on M metrics.
+   *
+   * 2026-12-11 (v2 brief `2026-12-11-reports-custom-period.md`):
+   * - `items` names each compared item with its `members` (learners in it),
+   *   so a reader can put totals per head;
+   * - "Assessment results" with no attempts is `—`, not `0%`;
+   * - "Certificates issued" counts issued, unrevoked certificates by issue
+   *   day, not completed courses scoring 60%+ (which never counted a course
+   *   without an assessment);
+   * - each metric carries `previous`, the same figures for the period before.
+   */
+  async buildComparison(scope: OrgScope, spec: ComparisonSpec): Promise<{
+    window: string;
+    range: { from: string; to: string } | null;
+    items: { key: string; label: string; members: number }[];
+    reports: BuiltReport[];
+  }> {
+    const w = reportWindow(spec.window, undefined, spec.range);
     const dimension = COMPARISON_DIMENSIONS.find((d) => d.key === spec.dimension);
-    if (!dimension || spec.items.length === 0) return { window: w.label, reports: [] };
+    if (!dimension || spec.items.length === 0) return { window: w.label, range: rangeOf(w), items: [], reports: [] };
+    const before = previousReportWindow(w);
 
-    const [assignments, attempts, minutes, learners] = await Promise.all([
+    const [assignments, attempts, learners] = await Promise.all([
       this.repository.assignmentsFiltered(scope, {}),
       this.repository.attemptsFiltered(scope, {}),
-      this.hours.minutesByUserInWindow(scope, w.from, w.to),
       this.repository.learnersFiltered(scope, {}),
     ]);
 
@@ -538,56 +582,84 @@ export class InsightsService {
       const l = learners.find((x) => String(x.id) === String(item));
       return l ? `${l.first_name} ${l.last_name}` : item;
     };
+    const members = new Map(spec.items.map((item) => [item, membersOf(item)]));
+
+    /** Every metric's value per item for one window; `null` where there is nothing to measure. */
+    const measure = async (win: ReportWindow) => {
+      const wanted = (k: string) => spec.metrics.includes(k);
+      const [minutes, certs] = await Promise.all([
+        wanted('hours') ? this.hours.minutesByUserInWindow(scope, win.from, win.to) : Promise.resolve(new Map<number, { minutes: number }>()),
+        wanted('certificates') ? this.repository.certificatesIssued(scope, win) : Promise.resolve([] as { user_id: number }[]),
+      ]);
+      const out = new Map<string, Map<string, number | null>>();
+      for (const metricKey of spec.metrics) {
+        const values = new Map<string, number | null>();
+        for (const item of spec.items) {
+          const mine = members.get(item)!;
+          const assigned = assignments.filter(
+            (a) => mine.has(Number(a.user_id)) && within(a.last_completed_at ?? a.assigned_at, win),
+          );
+          let value: number | null = 0;
+          if (metricKey === 'completion') {
+            value = assigned.length ? Math.round((assigned.filter(isComplete).length / assigned.length) * 100) : 0;
+          } else if (metricKey === 'enrolments') {
+            value = assigned.length;
+          } else if (metricKey === 'score') {
+            const scores = attempts
+              .filter((a) => mine.has(Number(a.user_id)) && within(a.submitted_at, win))
+              .map((a) => Number(a.percentage));
+            value = scores.length ? avg(scores) : null;
+          } else if (metricKey === 'hours') {
+            const total = [...mine].reduce((sum, id) => sum + (minutes.get(id)?.minutes ?? 0), 0);
+            value = round1(total / 60);
+          } else if (metricKey === 'certificates') {
+            value = certs.filter((c) => mine.has(Number(c.user_id))).length;
+          }
+          values.set(item, value);
+        }
+        out.set(metricKey, values);
+      }
+      return out;
+    };
+
+    const now = await measure(w);
+    const then = before ? await measure(before) : null;
 
     const reports: BuiltReport[] = [];
     for (const metricKey of spec.metrics) {
       const metric = COMPARISON_METRICS.find((m) => m.key === metricKey);
       if (!metric) continue;
-
-      const data = spec.items.map((item) => {
-        const members = membersOf(item);
-        const mine = assignments.filter(
-          (a) => members.has(Number(a.user_id)) && within(a.last_completed_at ?? a.assigned_at, w),
-        );
-        let value = 0;
-        if (metric.key === 'completion') {
-          value = mine.length ? Math.round((mine.filter(isComplete).length / mine.length) * 100) : 0;
-        } else if (metric.key === 'enrolments') {
-          value = mine.length;
-        } else if (metric.key === 'score') {
-          value = avg(
-            attempts
-              .filter((a) => members.has(Number(a.user_id)) && within(a.submitted_at, w))
-              .map((a) => Number(a.percentage)),
-          );
-        } else if (metric.key === 'hours') {
-          const total = [...members].reduce((sum, id) => sum + (minutes.get(id)?.minutes ?? 0), 0);
-          value = round1(total / 60);
-        } else if (metric.key === 'certificates') {
-          // A certificate follows a completion in this product, so the count
-          // of completed-and-passed courses is the same number without a
-          // second query. Kept explicit rather than aliased to `completion`
-          // because the two diverge the moment manual issue is used.
-          value = mine.filter((a) => isComplete(a) && Number(a.best_score ?? 0) >= 60).length;
-        }
-        return { label: labelOf(item), value };
-      });
-
+      const show = (v: number | null | undefined) => (v === null || v === undefined ? '—' : `${v}${metric.unit}`);
+      const data = spec.items.map((item) => ({ label: labelOf(item), value: now.get(metricKey)!.get(item) ?? null }));
       reports.push({
         key: `cmp-${metric.key}`,
         title: `${metric.label} by ${dimension.label.toLowerCase()}`,
-        kpis: data.map((d) => ({ label: d.label, value: `${d.value}${metric.unit}` })),
+        kpis: data.map((d) => ({ label: d.label, value: show(d.value) })),
         columns: [dimension.label.replace(/s$/, ''), metric.label],
-        rows: data.map((d) => [d.label, `${d.value}${metric.unit}`]),
+        rows: data.map((d) => [d.label, show(d.value)]),
         chart: {
           labels: data.map((d) => d.label),
-          data: data.map((d) => d.value),
+          data: data.map((d) => d.value ?? 0),
           axisLabel: metric.label,
         },
         totalRows: data.length,
+        ...(before && then
+          ? {
+              previous: {
+                range: { from: before.from, to: before.to },
+                label: before.label,
+                kpis: spec.items.map((item) => ({ label: labelOf(item), value: show(then.get(metricKey)!.get(item)) })),
+              },
+            }
+          : {}),
       });
     }
-    return { window: w.label, reports };
+    return {
+      window: w.label,
+      range: rangeOf(w),
+      items: spec.items.map((item) => ({ key: item, label: labelOf(item), members: members.get(item)!.size })),
+      reports,
+    };
   }
 
   // ── One group-report section ──────────────────────────────────────────
@@ -595,7 +667,7 @@ export class InsightsService {
   private async buildOne(
     scope: OrgScope,
     type: ReportTypeKey,
-    w: { from: string; to: string; label: string },
+    w: ReportWindow,
     filter: AudienceFilter,
     userId?: number,
     full = false,
@@ -610,9 +682,10 @@ export class InsightsService {
         title: 'Course completion',
         kpis: [
           { label: 'Completions', value: String(done.length) },
-          { label: 'Enrolments in window', value: String(inWindow.length) },
+          { label: 'Enrolments in period', value: String(inWindow.length) },
           { label: 'Completion rate', value: `${percent(done.length, inWindow.length)}%` },
-          { label: 'Avg score', value: `${avg(scores)}%` },
+          // The best score on completed courses that have one; "—" when none do (2026-12-11).
+          { label: 'Avg best score', value: avgLabel(scores) },
         ],
         columns: ['Learner', 'Department', 'Location', 'Course', 'Progress', 'Completed on', 'Score'],
         rows: inWindow
@@ -656,12 +729,12 @@ export class InsightsService {
         key: type,
         title: 'Learning hours',
         kpis: [
-          { label: 'Hours in window', value: `${round1(total)}h` },
+          { label: 'Hours in period', value: `${round1(total)}h` },
           { label: 'Learners', value: String(rows.length) },
           { label: 'Avg per learner', value: `${rows.length ? round1(total / rows.length) : 0}h` },
           { label: 'All-time hours', value: `${round1(rows.reduce((a, r) => a + r.allTimeHours, 0))}h` },
         ],
-        columns: ['Learner', 'Department', 'Location', 'Job level', 'Hours (window)', 'Hours (all time)'],
+        columns: ['Learner', 'Department', 'Location', 'Job level', 'Hours (period)', 'Hours (all time)'],
         rows: rows.map((r) => [r.name, r.department, r.location, r.level, `${r.windowHours}h`, `${r.allTimeHours}h`]),
         chart: {
           labels: rows.slice(0, 10).map((r) => r.name),
@@ -688,7 +761,7 @@ export class InsightsService {
           { label: 'Attempts', value: String(inWindow.length) },
           { label: 'Passed', value: String(passed.length) },
           { label: 'Pass rate', value: `${percent(passed.length, inWindow.length)}%` },
-          { label: 'Avg score', value: `${avg(inWindow.map((a) => Number(a.percentage)))}%` },
+          { label: 'Avg attempt score', value: avgLabel(inWindow.map((a) => Number(a.percentage))) },
         ],
         columns: ['Learner', 'Department', 'Course', 'Assessment', 'Score', 'Result', 'Submitted'],
         rows: inWindow
@@ -713,8 +786,13 @@ export class InsightsService {
 
     if (type === 'attendance') {
       const rows = await this.repository.attendanceBySession(scope, w);
-      const enrolled = rows.reduce((a, r) => a + Number(r.enrolled), 0);
-      const present = rows.reduce((a, r) => a + Number(r.present), 0);
+      // A register nobody took is not 0% attendance (2026-12-11): it is left
+      // out of the rate and named, "Upcoming" before the day, "Not marked" after.
+      const today = localDay();
+      const marked = rows.filter(isMarked);
+      const enrolled = marked.reduce((a, r) => a + Number(r.enrolled), 0);
+      const present = marked.reduce((a, r) => a + Number(r.present), 0);
+      const unmarkedPast = rows.filter((r) => !isMarked(r) && r.date.slice(0, 10) <= today).length;
       return cap({
         key: type,
         title: 'Session attendance',
@@ -722,20 +800,24 @@ export class InsightsService {
           { label: 'Sessions', value: String(rows.length) },
           { label: 'Total enrolled', value: String(enrolled) },
           { label: 'Total present', value: String(present) },
-          { label: 'Attendance rate', value: `${percent(present, enrolled)}%` },
+          { label: 'Attendance rate', value: marked.length ? `${percent(present, enrolled)}%` : '—' },
+          ...(unmarkedPast ? [{ label: 'Registers not taken', value: String(unmarkedPast) }] : []),
         ],
         columns: ['Session', 'Trainer', 'Date', 'Enrolled', 'Present', 'Attendance'],
-        rows: rows.map((r) => [
-          r.title,
-          r.trainer ?? '—',
-          r.date.slice(0, 10),
-          Number(r.enrolled),
-          Number(r.present),
-          `${percent(Number(r.present), Number(r.enrolled))}%`,
-        ]),
+        rows: rows.map((r) => {
+          const state = isMarked(r) ? null : r.date.slice(0, 10) > today ? 'Upcoming' : 'Not marked';
+          return [
+            r.title,
+            r.trainer ?? '—',
+            r.date.slice(0, 10),
+            Number(r.enrolled),
+            state ?? Number(r.present),
+            state ?? `${percent(Number(r.present), Number(r.enrolled))}%`,
+          ];
+        }),
         chart: {
-          labels: rows.map((r) => r.title),
-          data: rows.map((r) => percent(Number(r.present), Number(r.enrolled))),
+          labels: marked.map((r) => r.title),
+          data: marked.map((r) => percent(Number(r.present), Number(r.enrolled))),
           axisLabel: 'Attendance %',
         },
         totalRows: rows.length,
@@ -744,13 +826,18 @@ export class InsightsService {
 
     if (type === 'trainer') {
       const sessions = await this.repository.attendanceBySession(scope, w);
-      const by = new Map<string, { sessions: number; enrolled: number; present: number }>();
+      // `markedEnrolled` counts only sessions whose register was taken, so the
+      // attendance rate is not pulled down by registers nobody took.
+      const by = new Map<string, { sessions: number; enrolled: number; present: number; markedEnrolled: number }>();
       for (const s of sessions) {
         const key = s.trainer ?? 'Unassigned';
-        const g = by.get(key) ?? { sessions: 0, enrolled: 0, present: 0 };
+        const g = by.get(key) ?? { sessions: 0, enrolled: 0, present: 0, markedEnrolled: 0 };
         g.sessions++;
         g.enrolled += Number(s.enrolled);
-        g.present += Number(s.present);
+        if (isMarked(s)) {
+          g.present += Number(s.present);
+          g.markedEnrolled += Number(s.enrolled);
+        }
         by.set(key, g);
       }
       const rows = [...by.entries()].sort((a, b) => b[1].sessions - a[1].sessions);
@@ -763,14 +850,16 @@ export class InsightsService {
           { label: 'Learners reached', value: String(rows.reduce((a, [, g]) => a + g.enrolled, 0)) },
           {
             label: 'Attendance rate',
-            value: `${percent(
-              rows.reduce((a, [, g]) => a + g.present, 0),
-              rows.reduce((a, [, g]) => a + g.enrolled, 0),
-            )}%`,
+            value: rows.some(([, g]) => g.markedEnrolled > 0)
+              ? `${percent(
+                rows.reduce((a, [, g]) => a + g.present, 0),
+                rows.reduce((a, [, g]) => a + g.markedEnrolled, 0),
+              )}%`
+              : '—',
           },
         ],
         columns: ['Trainer', 'Sessions', 'Learners', 'Present', 'Attendance'],
-        rows: rows.map(([t, g]) => [t, g.sessions, g.enrolled, g.present, `${percent(g.present, g.enrolled)}%`]),
+        rows: rows.map(([t, g]) => [t, g.sessions, g.enrolled, g.present, g.markedEnrolled ? `${percent(g.present, g.markedEnrolled)}%` : 'Not marked']),
         chart: {
           labels: rows.map(([t]) => t),
           data: rows.map(([, g]) => g.sessions),
@@ -860,6 +949,16 @@ function percent(part: number, whole: number): number {
 function avg(values: number[]): number {
   const clean = values.filter((v) => Number.isFinite(v));
   return clean.length ? Math.round(clean.reduce((a, v) => a + v, 0) / clean.length) : 0;
+}
+
+/** An average as a report value: `"72%"`, or `"—"` when there is nothing to average (never a misleading 0%). */
+function avgLabel(values: number[]): string {
+  return values.some((v) => Number.isFinite(v)) ? `${avg(values)}%` : '—';
+}
+
+/** Whether a session's register was taken: anyone on its roster has a mark. */
+function isMarked(r: { marked?: number | string | null }): boolean {
+  return Number(r.marked ?? 0) > 0;
 }
 
 function isComplete(a: CompletionFilterRow): boolean {

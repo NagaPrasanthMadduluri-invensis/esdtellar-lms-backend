@@ -70,6 +70,8 @@ export interface AttendanceRow {
   date: string;
   enrolled: number;
   present: number;
+  /** Rostered learners with any attendance mark; 0 means the register was never taken. */
+  marked: number;
 }
 
 /** A learner-shaped filter, as the Reports builder supplies it. */
@@ -355,7 +357,8 @@ export class InsightsRepository {
              COUNT(DISTINCT sr.user_id)::int AS enrolled,
              COUNT(DISTINCT CASE
                WHEN sa.status IN ('present', 'late', 'partial') THEN sa.user_id
-             END)::int AS present
+             END)::int AS present,
+             COUNT(DISTINCT sa.user_id)::int AS marked
       FROM sessions s
       LEFT JOIN session_roster sr ON sr.session_id = s.id
       LEFT JOIN session_attendance sa ON sa.session_id = s.id AND sa.user_id = sr.user_id
@@ -363,6 +366,20 @@ export class InsightsRepository {
         AND s.date::date BETWEEN ${window.from}::date AND ${window.to}::date
       GROUP BY s.id, s.title, s.trainer, s.date
       ORDER BY s.date DESC
+    `);
+  }
+
+  /**
+   * Certificates issued in a window, one row each, for the Comparison
+   * "Certificates issued" metric (2026-12-11): course and journey
+   * certificates, revoked ones left out, as Analytics counts them.
+   */
+  async certificatesIssued(scope: OrgScope, window: Window): Promise<{ user_id: number }[]> {
+    return this.db.all<{ user_id: number }>(sql`
+      SELECT user_id
+      FROM certificates
+      WHERE is_revoked = 0 AND ${orgScope('certificates', scope)}
+        AND ${indiaDaySql(sql`issued_at`)} BETWEEN ${window.from}::date AND ${window.to}::date
     `);
   }
 

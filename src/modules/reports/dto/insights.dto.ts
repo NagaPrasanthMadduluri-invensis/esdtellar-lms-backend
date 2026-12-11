@@ -95,6 +95,13 @@ export class GroupReportDto extends ReportFilterDto {
   @IsOptional()
   @IsIn(WINDOW_KEYS, { message: `window must be one of: ${WINDOW_KEYS.join(', ')}` })
   window?: string;
+
+  /** With `window: "custom"` only: India days `YYYY-MM-DD`, both inclusive. Checked by the controller (422). */
+  @IsOptional() @IsString() @MaxLength(10)
+  from?: string;
+
+  @IsOptional() @IsString() @MaxLength(10)
+  to?: string;
 }
 
 export class IndividualReportDto {
@@ -106,6 +113,13 @@ export class IndividualReportDto {
   @IsOptional()
   @IsIn(WINDOW_KEYS, { message: `window must be one of: ${WINDOW_KEYS.join(', ')}` })
   window?: string;
+
+  /** With `window: "custom"` only: India days `YYYY-MM-DD`, both inclusive. Checked by the controller (422). */
+  @IsOptional() @IsString() @MaxLength(10)
+  from?: string;
+
+  @IsOptional() @IsString() @MaxLength(10)
+  to?: string;
 }
 
 /** The dashboard Action Required panel's Nudge button. */
@@ -147,6 +161,13 @@ export class ComparisonReportDto {
   @IsOptional()
   @IsIn(WINDOW_KEYS, { message: `window must be one of: ${WINDOW_KEYS.join(', ')}` })
   window?: string;
+
+  /** With `window: "custom"` only: India days `YYYY-MM-DD`, both inclusive. Checked by the controller (422). */
+  @IsOptional() @IsString() @MaxLength(10)
+  from?: string;
+
+  @IsOptional() @IsString() @MaxLength(10)
+  to?: string;
 }
 
 export class ActivityQueryDto {

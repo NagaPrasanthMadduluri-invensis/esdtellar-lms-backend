@@ -1,5 +1,5 @@
 import { localDay } from '@/tz';
-import { Body, Controller, Get, HttpCode, HttpStatus, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Post, Query, Res, UnprocessableEntityException } from '@nestjs/common';
 import type { Response } from 'express';
 
 import { CurrentScope, Permissions, Roles } from '@/common/decorators';
@@ -19,6 +19,8 @@ import {
   NudgeDto,
 } from './dto/insights.dto';
 import type { Granularity } from './periods.util';
+import { resolveReportRange } from './periods.util';
+import { RangeRuleError } from '@/modules/progress-range/range';
 
 /**
  * Admin analytics. Every endpoint here is a read of the same per-learner
@@ -122,7 +124,7 @@ export class ReportsController {
   async buildGroup(@CurrentScope() scope: OrgScope, @Body() dto: GroupReportDto) {
     return this.insights.buildGroup(scope, {
       types: dto.types as never,
-      window: dto.window ?? 'all',
+      ...periodOf(dto),
       filter: {
         department: dto.department ?? null,
         location: dto.location ?? null,
@@ -139,7 +141,8 @@ export class ReportsController {
     @CurrentScope() scope: OrgScope,
     @Body() dto: IndividualReportDto,
   ) {
-    return this.insights.buildIndividual(scope, dto.user_id, dto.window ?? 'all');
+    const p = periodOf(dto);
+    return this.insights.buildIndividual(scope, dto.user_id, p.window, p.range);
   }
 
   @Post('reports/comparison')
@@ -153,7 +156,7 @@ export class ReportsController {
       dimension: dto.dimension,
       items: dto.items,
       metrics: dto.metrics,
-      window: dto.window ?? 'all',
+      ...periodOf(dto),
     });
   }
 
@@ -181,7 +184,7 @@ export class ReportsController {
       scope,
       {
         types: dto.types as never,
-        window: dto.window ?? 'all',
+        ...periodOf(dto),
         filter: {
           department: dto.department ?? null,
           location: dto.location ?? null,
@@ -203,11 +206,8 @@ export class ReportsController {
     @Body() dto: IndividualReportDto,
     @Res() response: Response,
   ): Promise<void> {
-    const built = await this.insights.buildIndividual(
-      scope,
-      dto.user_id,
-      dto.window ?? 'all',
-    );
+    const p = periodOf(dto);
+    const built = await this.insights.buildIndividual(scope, dto.user_id, p.window, p.range);
 
     // The person's details are on the page above the table, so they belong in
     // the file too — a spreadsheet headed only "Individual report" names
@@ -245,7 +245,7 @@ export class ReportsController {
       dimension: dto.dimension,
       items: dto.items,
       metrics: dto.metrics,
-      window: dto.window ?? 'all',
+      ...periodOf(dto),
     });
 
     this.sendReport(response, 'Comparison', built.window, built.reports);
@@ -314,5 +314,27 @@ export class ReportsController {
     const buffer = this.spreadsheets.buildReportWorkbook(rows);
     const today = localDay();
     this.spreadsheets.send(response, buffer, `Edstellar_LMS_Report_${today}.xlsx`);
+  }
+}
+
+/**
+ * The report period from a request: a named window, or `custom` with a
+ * checked `from`..`to` (2026-12-11). A refused range is a 422
+ * `{ code, message, errors }`, the same shape My progress uses; `from`/`to`
+ * beside a named window are ignored, as before.
+ */
+function periodOf(dto: { window?: string; from?: string; to?: string }): {
+  window: string;
+  range: { from: string; to: string } | null;
+} {
+  const window = dto.window ?? 'all';
+  if (window !== 'custom') return { window, range: null };
+  try {
+    return { window, range: resolveReportRange(dto.from, dto.to, localDay()) };
+  } catch (error) {
+    if (error instanceof RangeRuleError) {
+      throw new UnprocessableEntityException({ message: error.message, code: error.code, errors: error.errors });
+    }
+    throw error;
   }
 }

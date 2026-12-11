@@ -5,6 +5,8 @@
  * .xlsx exports, the legacy report reads, and the audit-backed activity log
  * for a tenant and for the platform.
  */
+import { localDay } from '@/tz';
+import { addDays } from '@/modules/progress-range/range';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { Response } from 'supertest';
 
@@ -161,7 +163,7 @@ describe('reports and analytics', () => {
     it('offers the five report types, the windows, dimensions, metrics and the org learners', async () => {
       const r = await adminA.get('/api/admin/reports/options').expect(200);
       expect(r.body.types.map((t: { key: string }) => t.key)).toEqual(['completion', 'hours', 'assessment', 'attendance', 'trainer']);
-      expect(r.body.windows.map((w: { key: string }) => w.key)).toEqual(['month', 'quarter', 'year', 'all']);
+      expect(r.body.windows.map((w: { key: string }) => w.key)).toEqual(['month', 'quarter', 'year', 'all', 'custom']);
       expect(r.body.dimensions.map((d: { key: string }) => d.key)).toEqual(expect.arrayContaining(['department', 'individual']));
       expect(r.body.learners.some((l: { id: number }) => l.id === learnerId)).toBe(true);
       expect(r.body.learners.some((l: { id: number }) => l.id === fx.B.learner.id)).toBe(false);
@@ -199,8 +201,41 @@ describe('reports and analytics', () => {
         .send({ dimension: 'department', items: ['Engineering'], metrics: ['completion', 'hours', 'enrolments'] }).expect(200);
       expect(r.body.reports.map((s: { key: string }) => s.key)).toEqual(['cmp-completion', 'cmp-hours', 'cmp-enrolments']);
       expect(r.body.reports[0].rows[0][0]).toBe('Engineering');
+      // Each compared item says how many learners it holds (2026-12-11).
+      expect(r.body.items).toEqual([expect.objectContaining({ key: 'Engineering', label: 'Engineering', members: expect.any(Number) })]);
+      // No attempts is a dash, never 0%.
+      const none = await adminA.post('/api/admin/reports/comparison')
+        .send({ dimension: 'department', items: ['No Such Dept'], metrics: ['score', 'certificates'], window: 'month' }).expect(200);
+      expect(none.body.reports[0].rows[0][1]).toBe('—');
+      expect(none.body.reports[1].rows[0][1]).toBe('0');
+      expect(none.body.reports[0].previous).toEqual(expect.objectContaining({ range: expect.any(Object), kpis: expect.any(Array) }));
       await adminA.post('/api/admin/reports/comparison').send({ dimension: 'department', items: Array.from({ length: 13 }, (_, i) => `D${i}`), metrics: ['hours'] }).expect(400);
       await adminA.post('/api/admin/reports/comparison').send({ dimension: 'planet', items: ['x'], metrics: ['hours'] }).expect(400);
+    });
+
+    it('takes a custom period, checks it, and compares with the days before (2026-12-11)', async () => {
+      const today = localDay();
+      const from = addDays(today, -29);
+      const r = await adminA.post('/api/admin/reports/group')
+        .send({ types: ['completion', 'attendance'], window: 'custom', from, to: today }).expect(200);
+      expect(r.body.range).toEqual({ from, to: today });
+      expect(r.body.window).toMatch(/ – /);
+      expect(r.body.reports[0].previous.range).toEqual({ from: addDays(from, -30), to: addDays(from, -1) });
+      expect(r.body.reports[0].kpis.map((k: { label: string }) => k.label)).toEqual(['Completions', 'Enrolments in period', 'Completion rate', 'Avg best score']);
+      // All time has no dates and nothing before it.
+      const all = await adminA.post('/api/admin/reports/group').send({ types: ['completion'], window: 'all' }).expect(200);
+      expect(all.body.range).toBeNull();
+      expect(all.body.reports[0].previous).toBeUndefined();
+      // Refused ranges say why, on the field.
+      const future = await adminA.post('/api/admin/reports/comparison')
+        .send({ dimension: 'department', items: ['Engineering'], metrics: ['hours'], window: 'custom', from: today, to: addDays(today, 1) }).expect(422);
+      expect(future.body.code).toBe('RANGE_FUTURE');
+      const missing = await adminA.post('/api/admin/reports/individual').send({ user_id: learnerId, window: 'custom', from }).expect(422);
+      expect(missing.body.code).toBe('RANGE_INVALID');
+      const reversed = await adminA.post('/api/admin/reports/group').send({ types: ['hours'], window: 'custom', from: today, to: from }).expect(422);
+      expect(reversed.body.code).toBe('RANGE_INVALID');
+      // The download takes the same period.
+      expectXlsx(await adminA.post('/api/admin/reports/group/export').send({ types: ['hours'], window: 'custom', from, to: today }).buffer(true).parse(binary) as never);
     });
 
     it('downloads all three reports as .xlsx with the filename readable cross-origin', async () => {
