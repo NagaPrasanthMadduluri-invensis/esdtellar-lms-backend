@@ -1,7 +1,8 @@
 # Spec: Departments and Locations by id
 
 > Status: **BUILT** (2026-12-01), not deployed. Ledger: BACKEND_STRUCTURE §10.71.
-> Migrations: `0079_department_and_location_ids.sql`, `0080_user_hris_ids.sql`.
+> Migrations: `0079_department_and_location_ids.sql`, `0080_user_hris_ids.sql`,
+> `0103_job_level_ids.sql` (job levels, section 5).
 
 ## 0. Decisions (owner, 2026-12-01)
 
@@ -59,3 +60,33 @@
 - Unit: `server/src/modules/org-options/org-options.service.spec.ts`.
 - API e2e: `server/test/users-seats.e2e-spec.ts` (Departments case, incl. cross-org id).
 - Journey: `client/e2e/departments-admin.spec.mjs`.
+
+## 5. Job levels by id (owner, 2026-12-11)
+
+Department, location and job level are all stored by id, ready for the HRMS
+integration. Job levels get exactly the 0079 treatment (`0103_job_level_ids.sql`).
+
+- **`organization_job_levels`** (existing, 0031): gains `public_id`, `hub_id`,
+  `remote_id`; unique `(organization_id, id)`, `public_id`, and
+  `(organization_id, hub_id)` where set.
+- **`users.job_level_id`**: composite FK `(organization_id, job_level_id)` to
+  `organization_job_levels (organization_id, id)`, partial index. `job_level`
+  (name) stays as the copy, written in the same statement as the id.
+- **Backfill:** every job level name already on a person is added to the list
+  (case-only variants merged; the list's spelling if it exists, else the
+  most-used one; new entries sort last), then every person is linked by id and
+  their `job_level` rewritten to the list's spelling.
+- **Writes:** Add/Edit User, Bulk import (per row) and an admin's own profile
+  store id + name. Platform-created users and the HRIS sync do not set a job
+  level.
+- **Curating:** `PUT /api/platform/organizations/:id/options/job-levels`
+  accepts `{ job_levels: [name | { id?, name }] }` in rank order. Bare names
+  (the live client) still work and keep ids by spelling. An entry with an `id`
+  and a new name is a rename: same record, the name copy on every member
+  rewritten in the same transaction. Removal deactivates. 409: two ids on one
+  name, or renaming onto a level outside the set. 422: another org's id.
+- **Readers unchanged:** reports, leaderboard, People filters/facets and AI
+  insights keep reading `users.job_level`.
+- Tests: `org-options.service.spec.ts` (`setJobLevels`, validators) and
+  `test/users-seats.e2e-spec.ts` (Job levels case, incl. a cross-org id and a
+  rename rewriting the copy).

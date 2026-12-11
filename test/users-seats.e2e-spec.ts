@@ -302,6 +302,72 @@ describe('users and seats', () => {
       await T.adminAgent.put(`/api/platform/organizations/${T.id}/options/departments`).send({ departments: [] }).expect(403);
     });
 
+    it('Job levels are an id list: people linked by id, a rename keeps the id and updates the name copy (0103)', async () => {
+      // Bare names (what the live client sends) still work, and keep ids.
+      const set = await sa.put(`/api/platform/organizations/${T.id}/options/job-levels`).send({ job_levels: ['Junior', 'Senior', 'Intern'] }).expect(200);
+      const levels = set.body.job_levels.filter((j: { is_active: boolean }) => j.is_active);
+      expect(levels.map((j: { name: string }) => j.name)).toEqual(['Junior', 'Senior', 'Intern']);
+      const senior = levels.find((j: { name: string }) => j.name === 'Senior');
+      const junior = levels.find((j: { name: string }) => j.name === 'Junior');
+      const intern = levels.find((j: { name: string }) => j.name === 'Intern');
+      const again = await sa.put(`/api/platform/organizations/${T.id}/options/job-levels`).send({ job_levels: ['junior', 'Senior', 'Intern'] }).expect(200);
+      expect(again.body.job_levels.find((j: { name: string }) => j.name === 'Senior').id).toBe(senior.id);
+
+      // Add User stores the id and the list's spelling.
+      const email = `${uniq('j')}@${T.slug}.e2e.test`;
+      const created = await T.adminAgent.post('/api/admin/users').send({ first_name: 'J', last_name: 'X', email, job_level: 'senior' }).expect(201);
+      const userId = created.body.user?.id ?? created.body.id;
+      const [before] = await dbQuery('SELECT job_level, job_level_id FROM users WHERE email = $1', [email]);
+      expect(before).toEqual({ job_level: 'Senior', job_level_id: senior.id });
+
+      // Edit User moves both together.
+      const edited = await T.adminAgent.put(`/api/admin/users/${userId}`).send({ first_name: 'J', last_name: 'X', email, job_level: 'JUNIOR' }).expect(200);
+      expect(JSON.stringify(edited.body)).toContain(`"job_level_id":${junior.id}`);
+      const [moved] = await dbQuery('SELECT job_level, job_level_id FROM users WHERE email = $1', [email]);
+      expect(moved).toEqual({ job_level: 'Junior', job_level_id: junior.id });
+
+      // Bulk import: per row, id + name, and an unknown level fails only its row.
+      const okEmail = `${uniq('jb')}@${T.slug}.e2e.test`;
+      const bulk = await T.adminAgent.post('/api/admin/users/bulk').send({
+        users: [
+          { first_name: 'B', last_name: 'Ok', email: okEmail, job_level: 'intern' },
+          { first_name: 'B', last_name: 'Bad', email: `${uniq('jb')}@${T.slug}.e2e.test`, job_level: 'CEO' },
+        ],
+      });
+      expect(bulk.body.created).toBe(1);
+      expect(JSON.stringify(bulk.body.failed)).toContain('Job level must be one of');
+      const [imported] = await dbQuery('SELECT job_level, job_level_id FROM users WHERE email = $1', [okEmail]);
+      expect(imported).toEqual({ job_level: 'Intern', job_level_id: intern.id });
+
+      // Rename by id: same record, the member's name copy rewritten too.
+      // Intern dropped (retired, not deleted); its member keeps it.
+      const put = await sa.put(`/api/platform/organizations/${T.id}/options/job-levels`)
+        .send({ job_levels: [{ id: junior.id, name: 'Associate' }, { id: senior.id, name: 'Senior' }, 'Lead'] }).expect(200);
+      expect(put.body.job_levels.find((j: { id: number }) => j.id === junior.id)).toMatchObject({ name: 'Associate', is_active: true });
+      expect(put.body.job_levels.find((j: { id: number }) => j.id === intern.id).is_active).toBe(false);
+      expect(put.body.job_levels.find((j: { name: string }) => j.name === 'Lead').is_active).toBe(true);
+      const [renamed] = await dbQuery('SELECT job_level, job_level_id FROM users WHERE email = $1', [email]);
+      expect(renamed).toEqual({ job_level: 'Associate', job_level_id: junior.id });
+      const [kept] = await dbQuery('SELECT job_level, job_level_id FROM users WHERE email = $1', [okEmail]);
+      expect(kept).toEqual({ job_level: 'Intern', job_level_id: intern.id });
+      await T.adminAgent.post('/api/admin/users').send({ first_name: 'J', last_name: 'Z', email: `${uniq('j')}@${T.slug}.e2e.test`, job_level: 'Intern' }).expect(422);
+
+      // Duplicates by id, renaming onto a retired level, and another org's id are refused.
+      await sa.put(`/api/platform/organizations/${T.id}/options/job-levels`).send({ job_levels: [{ id: junior.id, name: 'Mid' }, { id: senior.id, name: 'mid' }] }).expect(409);
+      await sa.put(`/api/platform/organizations/${T.id}/options/job-levels`).send({ job_levels: [{ id: senior.id, name: 'Intern' }] }).expect(409);
+      await sa.put(`/api/platform/organizations/${T.id}/options/job-levels`).send({ job_levels: [{ id: 'x', name: 'Bad' }] }).expect(400);
+      const [foreign] = await dbQuery('SELECT id, name FROM organization_job_levels WHERE organization_id = $1 LIMIT 1', [fx.A.id]);
+      await sa.put(`/api/platform/organizations/${T.id}/options/job-levels`).send({ job_levels: [{ id: foreign.id, name: 'Stolen' }] }).expect(422);
+      const [untouched] = await dbQuery('SELECT organization_id, name FROM organization_job_levels WHERE id = $1', [foreign.id]);
+      expect(untouched).toEqual({ organization_id: fx.A.id, name: foreign.name });
+
+      // The composite key: a person cannot point at another organization's level.
+      await expect(dbQuery('UPDATE users SET job_level_id = $2 WHERE email = $1', [email, foreign.id])).rejects.toThrow(/users_job_level_id_fkey/);
+
+      // Only the platform curates.
+      await T.adminAgent.put(`/api/platform/organizations/${T.id}/options/job-levels`).send({ job_levels: [] }).expect(403);
+    });
+
     it('people carry optional HRIS ids: empty by default, one hub_id per organization (0080)', async () => {
       // Nobody created through the LMS has one.
       const [{ n }] = await dbQuery('SELECT count(*)::int AS n FROM users WHERE organization_id = $1 AND (hub_id IS NOT NULL OR remote_id IS NOT NULL)', [fx.A.id]);

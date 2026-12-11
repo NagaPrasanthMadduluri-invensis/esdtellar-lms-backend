@@ -838,7 +838,7 @@ export class UsersService {
        */
       let department: OptionRef | null;
       let location: OptionRef | null;
-      let jobLevel: string | null;
+      let jobLevel: OptionRef | null;
       try {
         department = options.department(row.department ?? null);
       } catch (error) {
@@ -1124,7 +1124,7 @@ export class UsersService {
   ): Promise<{
     department: OptionRef | null;
     location: OptionRef | null;
-    jobLevel: string | null;
+    jobLevel: OptionRef | null;
   }> {
     try {
       const [department, location, jobLevel] = await Promise.all([

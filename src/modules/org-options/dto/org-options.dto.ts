@@ -1,7 +1,8 @@
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize, IsArray, IsInt, IsOptional, IsString, MaxLength, MinLength,
-  ValidateNested,
+  Validate, ValidateNested, ValidatorConstraint,
+  type ValidatorConstraintInterface,
 } from 'class-validator';
 
 const trim = ({ value }: { value: unknown }) =>
@@ -37,10 +38,40 @@ export class SetLocationsDto {
   locations!: BranchLocationDto[];
 }
 
+/** An existing job level carries its `id` (a rename keeps it); a new one has none. */
+export interface JobLevelEntry {
+  id?: number | null;
+  name: string;
+}
+
+/**
+ * Each entry is a bare name (what the live client and tenant onboarding
+ * send) or `{ id?, name }` (what a rename needs, like departments). Checked
+ * here rather than with `@ValidateNested`, because the array is mixed.
+ */
+@ValidatorConstraint({ name: 'jobLevelEntries' })
+class JobLevelEntriesConstraint implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    if (!Array.isArray(value)) return false;
+    return value.every((v) => {
+      if (typeof v === 'string') return v.length <= 120;
+      if (!v || typeof v !== 'object') return false;
+      const { id, name } = v as { id?: unknown; name?: unknown };
+      if (id !== undefined && id !== null && !(Number.isInteger(id) && (id as number) > 0)) return false;
+      return typeof name === 'string' && name.length <= 120;
+    });
+  }
+
+  defaultMessage(): string {
+    return 'each job level must be a name, or { id, name }, of at most 120 characters';
+  }
+}
+
+/** The whole set, in rank order, not a diff, like locations; ids make a rename keep its record. */
 export class SetJobLevelsDto {
   @IsArray() @ArrayMaxSize(40, { message: 'at most 40 job levels' })
-  @IsString({ each: true })
-  job_levels!: string[];
+  @Validate(JobLevelEntriesConstraint)
+  job_levels!: (string | JobLevelEntry)[];
 }
 
 export class DepartmentEntryDto {

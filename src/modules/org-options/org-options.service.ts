@@ -99,11 +99,86 @@ export class OrgOptionsService {
     return this.optionsFor(organizationId, false);
   }
 
+  /**
+   * Replace the job levels, keeping ids, in the order given (that order is
+   * the rank the pickers show). An entry with an `id` is an existing level
+   * (renamed if its name changed); a bare name or one without an id is new,
+   * unless it is spelled like an existing record, which it then is. Same
+   * rules as `setDepartments`, except that a repeated bare name is dropped
+   * silently, as this endpoint always did for the clients that send names.
+   */
   async setJobLevels(organizationId: number, dto: SetJobLevelsDto) {
-    const names = dedupe(
-      dto.job_levels.map((n) => n.trim()).filter((n) => n.length > 0),
-    );
-    await this.repository.replaceJobLevels(organizationId, names);
+    const current = await this.repository.listJobLevels(organizationId, false);
+    const byId = new Map(current.map((j) => [j.id, j]));
+
+    const entries = dto.job_levels.map((raw) => (typeof raw === 'string' ? { name: raw } : raw));
+    // A record named by id here is taken; a bare name spelled like it (e.g.
+    // the old name of a level being renamed) is then a NEW level.
+    const claimed = new Set(entries.map((e) => e.id).filter((i): i is number => typeof i === 'number'));
+
+    const kept = new Map<string, number | null>();
+    const seenIds = new Set<number>();
+    const items: { id: number | null; name: string }[] = [];
+    for (const entry of entries) {
+      const name = String(entry.name ?? '').trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      const id = entry.id ?? null;
+
+      if (id !== null) {
+        // Another organization's id is simply not one of ours (as departments).
+        if (!byId.has(id)) {
+          throw new UnprocessableEntityException(`Unknown job level id ${id}`);
+        }
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+      }
+      if (kept.has(key)) {
+        // Two different records cannot both take one name; a repeat is a no-op.
+        const first = kept.get(key);
+        if (id !== null && first !== null && first !== id) {
+          throw new ConflictException(`"${name}" is listed twice`);
+        }
+        if (id !== null && first === null) {
+          // The bare name came first; the record named by id is that entry.
+          const it = items.find((i) => i.id === null && i.name.toLowerCase() === key)!;
+          it.id = id;
+          kept.set(key, id);
+        }
+        continue;
+      }
+
+      const existing = id === null
+        ? current.find((j) => j.name.toLowerCase() === key && !claimed.has(j.id))
+        : undefined;
+      const resolvedId = existing?.id ?? id;
+      kept.set(key, resolvedId);
+      items.push({ id: resolvedId, name: existing?.name ?? name });
+    }
+
+    // Renaming onto the name of a level outside this set would collide with
+    // it in the unique index: that one should be restored instead.
+    const keptIds = new Set(items.map((i) => i.id).filter((i) => i !== null));
+    for (const it of items) {
+      const clash = current.find(
+        (j) => j.name.toLowerCase() === it.name.toLowerCase()
+          && j.id !== it.id && !keptIds.has(j.id),
+      );
+      if (clash) {
+        throw new ConflictException(
+          `Another job level is already called "${it.name}". Restore that one instead of renaming this one to it.`,
+        );
+      }
+    }
+
+    try {
+      await this.repository.replaceJobLevels(organizationId, items);
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new ConflictException('Two job levels would have the same name. Save the renames one at a time.');
+      }
+      throw error;
+    }
     return this.optionsFor(organizationId, false);
   }
 
@@ -168,8 +243,7 @@ export class OrgOptionsService {
     } catch (error) {
       // Two entries swapping names in one save can still meet in the unique
       // index mid-statement. Rare, and a second save in two steps works.
-      if ((error as { code?: string })?.code === '23505'
-        || (error as { cause?: { code?: string } })?.cause?.code === '23505') {
+      if (isUniqueViolation(error)) {
         throw new ConflictException('Two departments would have the same name. Save the renames one at a time.');
       }
       throw error;
@@ -217,13 +291,14 @@ export class OrgOptionsService {
     return match(value, rows, 'department');
   }
 
+  /** Same, for a Job level (0103). */
   async assertJobLevel(
     organizationId: number,
     value: string | null | undefined,
-  ): Promise<string | null> {
+  ): Promise<OptionRef | null> {
     if (isBlank(value)) return null;
     const rows = await this.repository.listJobLevels(organizationId, true);
-    return match(value, rows, 'job_level')?.name ?? null;
+    return match(value, rows, 'job_level');
   }
 
   /**
@@ -247,7 +322,7 @@ export class OrgOptionsService {
   async optionCheckers(organizationId: number): Promise<{
     location: (value: string | null | undefined) => OptionRef | null;
     department: (value: string | null | undefined) => OptionRef | null;
-    jobLevel: (value: string | null | undefined) => string | null;
+    jobLevel: (value: string | null | undefined) => OptionRef | null;
   }> {
     const [locations, departments, jobLevels] = await Promise.all([
       this.repository.listLocations(organizationId, true),
@@ -257,9 +332,15 @@ export class OrgOptionsService {
     return {
       location: (value) => match(value, locations, 'location'),
       department: (value) => match(value, departments, 'department'),
-      jobLevel: (value) => match(value, jobLevels, 'job_level')?.name ?? null,
+      jobLevel: (value) => match(value, jobLevels, 'job_level'),
     };
   }
+}
+
+/** Postgres unique_violation, raw or wrapped by the driver. */
+function isUniqueViolation(error: unknown): boolean {
+  return (error as { code?: string })?.code === '23505'
+    || (error as { cause?: { code?: string } })?.cause?.code === '23505';
 }
 
 function isBlank(value: string | null | undefined): boolean {

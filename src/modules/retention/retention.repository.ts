@@ -295,6 +295,7 @@ export class RetentionRepository {
           location        = NULL,
           job_role        = NULL,
           job_level       = NULL,
+          job_level_id    = NULL,
           phone           = NULL,
           avatar_url      = NULL,
           consent_version = NULL,

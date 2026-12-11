@@ -328,7 +328,8 @@ export class AuthRepository {
       lastName?: string;
       phone?: string | null;
       jobRole?: string | null;
-      jobLevel?: string | null;
+      /** The list entry, or null to clear: id is the link, name its copy (0103). */
+      jobLevel?: { id: number; name: string } | null;
       /** The list entry, or null to clear: id is the link, name its copy (0079). */
       location?: { id: number; name: string } | null;
       avatarUrl?: string | null;
@@ -343,7 +344,10 @@ export class AuthRepository {
     if (input.lastName !== undefined) values.lastName = input.lastName;
     if (input.phone !== undefined) values.phone = input.phone;
     if (input.jobRole !== undefined) values.jobRole = input.jobRole;
-    if (input.jobLevel !== undefined) values.jobLevel = input.jobLevel;
+    if (input.jobLevel !== undefined) {
+      values.jobLevel = input.jobLevel?.name ?? null;
+      values.jobLevelId = input.jobLevel?.id ?? null;
+    }
     if (input.location !== undefined) {
       values.location = input.location?.name ?? null;
       values.locationId = input.location?.id ?? null;

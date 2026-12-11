@@ -91,6 +91,12 @@ export const users = pgTable(
      */
     jobLevel: text('job_level'),
     /**
+     * Composite FK `(organization_id, job_level_id)` → organization_job_levels
+     * (0103). The real link; `job_level` above is now the name copy, written
+     * in the same statement and rewritten on a rename.
+     */
+    jobLevelId: integer('job_level_id'),
+    /**
      * The org-scoped role that carries this user's permissions and row scope
      * (`specs/rbac.md` §3.4). Nullable here because
      * `0011_rbac_roles.sql` adds it nullable; `scripts/migrate-rbac.mjs`
@@ -174,6 +180,8 @@ export const users = pgTable(
     // Partial in the migration (WHERE ... IS NOT NULL), 0079.
     index('idx_users_org_department_id').on(table.organizationId, table.departmentId),
     index('idx_users_org_location_id').on(table.organizationId, table.locationId),
+    // Partial in the migration (WHERE ... IS NOT NULL), 0103.
+    index('idx_users_org_job_level_id').on(table.organizationId, table.jobLevelId),
     // Unique and partial (WHERE hub_id IS NOT NULL) in the migration, 0080.
     index('idx_users_org_hub_id').on(table.organizationId, table.hubId),
   ],
