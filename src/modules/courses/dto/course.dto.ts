@@ -20,6 +20,7 @@ import {
 } from '@/common/content-limits';
 import { COURSE_CATEGORIES, RENEWAL_MONTHS } from '@/common/course-taxonomy';
 import { LESSON_CONTENT_KEYS } from '@/common/lesson-content';
+import { TEXT_BODY_MAX_LENGTH } from '@/common/lesson-html';
 
 const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
@@ -247,6 +248,17 @@ export class CreateLessonDto {
   @IsOptional() @IsInt() duration_minutes?: number | null;
 
   /**
+   * The body of a `text` lesson (0106). Sanitised by the service before it is
+   * stored; ignored (and cleared) for every other type. On update, omitted
+   * means "leave it alone".
+   */
+  @IsOptional()
+  @Transform(keepUndefined)
+  @IsString({ message: 'body_html must be text' })
+  @MaxLength(TEXT_BODY_MAX_LENGTH, { message: `body_html must be at most ${TEXT_BODY_MAX_LENGTH} characters` })
+  body_html?: string | null;
+
+  /**
    * The primary document, when this lesson IS a document and it was uploaded.
    * The key comes from `POST /admin/media/document/presign`; the service
    * proves the object exists in storage before recording it. A document that
@@ -295,6 +307,17 @@ export class UpdateLessonDto {
   @IsOptional() @Transform(nullable) content_url?: string | null;
   @IsOptional() @IsInt() scorm_package_id?: number | null;
   @IsOptional() @IsInt() duration_minutes?: number | null;
+
+  /**
+   * The body of a `text` lesson (0106). Sanitised by the service before it is
+   * stored; ignored (and cleared) for every other type. On update, omitted
+   * means "leave it alone".
+   */
+  @IsOptional()
+  @Transform(keepUndefined)
+  @IsString({ message: 'body_html must be text' })
+  @MaxLength(TEXT_BODY_MAX_LENGTH, { message: `body_html must be at most ${TEXT_BODY_MAX_LENGTH} characters` })
+  body_html?: string | null;
 
   /**
    * The primary document, when this lesson IS a document and it was uploaded.

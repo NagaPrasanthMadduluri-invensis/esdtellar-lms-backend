@@ -1584,6 +1584,9 @@ export class LearnerService {
         document_name: lesson.document_name ?? null,
         document_mime: lesson.document_mime ?? null,
         document_size_bytes: lesson.document_size_bytes ?? null,
+        // A text lesson's article (0106), sanitised when it was saved, so the
+        // player can render it as-is. Null for every other type.
+        body_html: lesson.content_type === 'text' ? (lesson.body_html ?? null) : null,
         module: { title: lesson.module_title },
         // Present only for a session lesson: there is nothing to play, so the
         // page shows when, where and with whom instead.

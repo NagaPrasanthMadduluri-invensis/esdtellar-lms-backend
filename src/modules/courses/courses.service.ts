@@ -13,6 +13,7 @@ import {
   durationRequiredFor,
   isDocumentLike,
 } from '@/common/lesson-content';
+import { hasLessonBody, sanitizeLessonHtml } from '@/common/lesson-html';
 
 /** Below this, a course with enrolments is flagged as needing attention. */
 const LOW_COMPLETION_PCT = 40;
@@ -97,6 +98,7 @@ export class CoursesService {
     videoKey?: string | null;
     scormPackageId: number | null;
     durationMinutes: number | null;
+    bodyHtml?: string | null;
   }): void {
     const { contentType, contentUrl, documentKey, durationMinutes } = lesson;
     const type = contentTypeOf(contentType);
@@ -112,6 +114,13 @@ export class CoursesService {
       if (!contentUrl) {
         throw new UnprocessableEntityException(
           'Enter the URL this lesson links to.',
+        );
+      }
+    } else if (contentType === 'text') {
+      // Checked on the SANITISED body: a body that was all <script> is empty.
+      if (!hasLessonBody(lesson.bodyHtml)) {
+        throw new UnprocessableEntityException(
+          'Write the text of this lesson.',
         );
       }
     } else if (contentType === 'video') {
@@ -1140,13 +1149,19 @@ export class CoursesService {
     const videoKey = contentType === 'video' ? (dto.video_key ?? null) : null;
     if (videoKey) await this.media.verifyUploadedVideo(videoKey);
 
+    // A text lesson's body, sanitised before anything validates or stores it
+    // (0106). Every other type keeps none.
+    const isText = contentType === 'text';
+    const bodyHtml = isText && dto.body_html ? sanitizeLessonHtml(dto.body_html) : null;
+
     this.assertLessonContent({
       contentType,
-      contentUrl: dto.content_url ?? null,
+      contentUrl: isText ? null : (dto.content_url ?? null),
       documentKey,
       videoKey,
       scormPackageId: dto.scorm_package_id ?? null,
       durationMinutes: dto.duration_minutes ?? null,
+      bodyHtml,
     });
 
     // A SCORM package referenced from the body must belong to this
@@ -1165,8 +1180,10 @@ export class CoursesService {
       title: dto.title,
       description: dto.description ?? null,
       contentType,
-      // A lesson is either a URL or a SCORM package, never both.
-      contentUrl: isScorm ? null : (dto.content_url ?? null),
+      // A lesson is either a URL or a SCORM package, never both; a text
+      // lesson is its body.
+      contentUrl: isScorm || isText ? null : (dto.content_url ?? null),
+      bodyHtml,
       scormPackageId: isScorm ? (dto.scorm_package_id ?? null) : null,
       documentKey,
       documentName: documentKey ? (dto.document_name ?? null) : null,
@@ -1205,11 +1222,18 @@ export class CoursesService {
     const isScorm = contentType === 'scorm';
     const isDocument = isDocumentLike(contentType);
 
-    const contentUrl = isScorm
+    const isText = contentType === 'text';
+    const contentUrl = isScorm || isText
       ? null
       : dto.content_url !== undefined
         ? dto.content_url
         : current.contentUrl;
+    // Omitted keeps the stored body; a lesson that is no longer text keeps none.
+    const bodyHtml = !isText
+      ? null
+      : dto.body_html !== undefined
+        ? (dto.body_html ? sanitizeLessonHtml(dto.body_html) : null)
+        : current.bodyHtml;
     const durationMinutes =
       dto.duration_minutes !== undefined
         ? dto.duration_minutes
@@ -1261,6 +1285,7 @@ export class CoursesService {
             : current.scormPackageId)
         : null,
       durationMinutes,
+      bodyHtml,
     });
 
     // Same guard as createLesson: an id arriving in the body is caller-supplied
@@ -1277,6 +1302,7 @@ export class CoursesService {
         dto.description !== undefined ? dto.description : current.description,
       contentType,
       contentUrl,
+      bodyHtml,
       scormPackageId: isScorm
         ? dto.scorm_package_id !== undefined
           ? dto.scorm_package_id

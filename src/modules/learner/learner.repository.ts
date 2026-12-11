@@ -779,6 +779,7 @@ export class LearnerRepository {
       document_size_bytes: number | null;
       scorm_package_id: number | null;
       duration_minutes: number | null;
+      body_html: string | null;
       sort_order: number;
       module_title: string;
       course_id: number;

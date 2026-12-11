@@ -234,6 +234,11 @@ export const lessons = pgTable(
      * own measured time instead (§10.4).
      */
     durationMinutes: integer('duration_minutes'),
+    /**
+     * The body of a `text` lesson (0106): HTML sanitised on write
+     * (`common/lesson-html.ts`). Null for every other type.
+     */
+    bodyHtml: text('body_html'),
     sortOrder: integer('sort_order').notNull().default(0),
     isPreview: integer('is_preview').notNull().default(0),
     isActive: integer('is_active').notNull().default(1),

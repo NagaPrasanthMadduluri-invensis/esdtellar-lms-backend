@@ -94,4 +94,51 @@ describe('course management', () => {
       expect(await notificationsOf(me.id, 'certificate_issued')).toHaveLength(0);
     });
   });
+
+  describe('item 2: text / article lessons', () => {
+    it('creates, edits, publishes and completes a text lesson; script and handlers are stripped', async () => {
+      const course = await buildCourse(adminA, { lessons: 0 });
+      const bad = '<h2>Intro</h2><p onclick="steal()">Hello<script>alert(1)</script></p><img src="https://tracker.test/p.gif"><a href="javascript:alert(1)">x</a>';
+      const c = await adminA.post(`/api/admin/courses/${course.id}/lessons`).send({
+        title: 'Article', content_type: 'text', module_id: course.moduleId, duration_minutes: 5, body_html: bad,
+      });
+      expect(c.status).toBe(201);
+      const lesson = c.body.lesson;
+      expect(lesson.contentType).toBe('text');
+      expect(lesson.bodyHtml).toContain('<h2>Intro</h2>');
+      expect(lesson.bodyHtml).toContain('<p>Hello</p>');
+      expect(lesson.bodyHtml).not.toMatch(/script|onclick|tracker|javascript/);
+
+      // Partial edit keeps the body; a new body is sanitised too.
+      const t = await adminA.put(`/api/admin/lessons/${lesson.id}`).send({ title: 'Article 2' }).expect(200);
+      expect(t.body.lesson.bodyHtml).toBe(lesson.bodyHtml);
+      const e = await adminA.put(`/api/admin/lessons/${lesson.id}`).send({ body_html: '<p>New <b>body</b><iframe src="https://e.test"></iframe></p>' }).expect(200);
+      expect(e.body.lesson.bodyHtml).toBe('<p>New <b>body</b></p>');
+
+      const listed = await adminA.get(`/api/admin/courses/${course.id}/lessons`).expect(200);
+      expect(listed.body.lessons.find((l: { id: number }) => l.id === lesson.id).body_html).toBe('<p>New <b>body</b></p>');
+
+      const { me, agent } = await freshLearner(app, adminA);
+      await assign(adminA, course.id, [me.id]);
+      const read = await agent.get(`/api/learner/lessons/${lesson.id}`).expect(200);
+      expect(read.body.lesson).toEqual(expect.objectContaining({ content_type: 'text', body_html: '<p>New <b>body</b></p>', duration_minutes: 5 }));
+      await agent.post(`/api/learner/lessons/${lesson.id}/complete`).expect((r) => ok(r));
+      const d = await agent.get(`/api/learner/courses/${course.id}`).expect(200);
+      expect(d.body.enrollment.status).toBe('completed');
+      expect(await dbQuery('SELECT id FROM certificates WHERE user_id = $1 AND course_id = $2', [me.id, course.id])).toHaveLength(1);
+    });
+
+    it('requires a body and a duration; an all-script body is empty', async () => {
+      const course = await buildCourse(adminA, { lessons: 0 });
+      const url = `/api/admin/courses/${course.id}/lessons`;
+      await adminA.post(url).send({ title: 'T', content_type: 'text', duration_minutes: 5 }).expect(422);
+      await adminA.post(url).send({ title: 'T', content_type: 'text', duration_minutes: 5, body_html: '<script>x()</script>' }).expect(422);
+      await adminA.post(url).send({ title: 'T', content_type: 'text', body_html: '<p>Hi</p>' }).expect(422);
+      await adminA.post(url).send({ title: 'T', content_type: 'text', duration_minutes: 5, body_html: 'x'.repeat(50_001) }).expect(400);
+      const ok201 = await adminA.post(url).send({ title: 'T', content_type: 'text', duration_minutes: 5, body_html: '<p>Hi</p>' }).expect(201);
+      // Changing the type away from text drops the body.
+      const moved = await adminA.put(`/api/admin/lessons/${ok201.body.lesson.id}`).send({ content_type: 'link', content_url: 'https://example.test/x' }).expect(200);
+      expect(moved.body.lesson.bodyHtml).toBeNull();
+    });
+  });
 });
