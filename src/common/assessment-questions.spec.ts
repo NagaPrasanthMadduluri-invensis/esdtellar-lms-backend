@@ -1,4 +1,7 @@
 import {
+  isAutoGraded,
+  isOptionBacked,
+  resolveOrderingPositions,
   isAnswerCorrect,
   normaliseAnswer,
   parseMatchingPairs,
@@ -66,5 +69,40 @@ describe('isAnswerCorrect', () => {
     expect(isAnswerCorrect(m, { selected_option_ids: [], pairs: [{ left: 'A', right: '1' }] })).toBe(false);
     expect(isAnswerCorrect(m, { selected_option_ids: [], pairs: [{ left: 'A', right: '2' }, { left: 'B', right: '1' }] })).toBe(false);
     expect(isAnswerCorrect(m, { selected_option_ids: [], pairs: [{ left: 'A', right: '1' }, { left: 'A', right: '1' }] })).toBe(false);
+  });
+});
+
+describe('ordering and free text (0111)', () => {
+  it('are in the catalogue: ordering options-backed and auto-graded, free text neither', () => {
+    expect(isOptionBacked('ordering')).toBe(true);
+    expect(isAutoGraded('ordering')).toBe(true);
+    expect(isOptionBacked('freetext')).toBe(false);
+    expect(isAutoGraded('freetext')).toBe(false);
+    expect(isAutoGraded('mcq')).toBe(true);
+  });
+
+  it('grades an ordering all or nothing', () => {
+    const ordering = { ...q('ordering'), ordered_option_ids: [3, 1, 2] };
+    expect(isAnswerCorrect(ordering, { selected_option_ids: [], ordered_option_ids: [3, 1, 2] })).toBe(true);
+    // One swapped pair is wrong: no partial credit.
+    expect(isAnswerCorrect(ordering, { selected_option_ids: [], ordered_option_ids: [3, 2, 1] })).toBe(false);
+    // Short, padded or missing sequences are wrong.
+    expect(isAnswerCorrect(ordering, { selected_option_ids: [], ordered_option_ids: [3, 1] })).toBe(false);
+    expect(isAnswerCorrect(ordering, { selected_option_ids: [], ordered_option_ids: [3, 1, 2, 4] })).toBe(false);
+    expect(isAnswerCorrect(ordering, { selected_option_ids: [] })).toBe(false);
+    // An ordering with no stored sequence can never be right.
+    expect(isAnswerCorrect(q('ordering'), { selected_option_ids: [], ordered_option_ids: [] })).toBe(false);
+  });
+
+  it('never auto-grades free text as right', () => {
+    expect(isAnswerCorrect(q('freetext', { correct_answer: 'x' }), { selected_option_ids: [], answer: 'x' })).toBe(false);
+  });
+
+  it('resolves ordering positions: all given and 1..n, or none (order sent)', () => {
+    expect(resolveOrderingPositions([{}, {}, {}])).toEqual([1, 2, 3]);
+    expect(resolveOrderingPositions([{ correct_position: 2 }, { correct_position: 1 }])).toEqual([2, 1]);
+    expect(typeof resolveOrderingPositions([{ correct_position: 1 }, {}])).toBe('string');
+    expect(typeof resolveOrderingPositions([{ correct_position: 1 }, { correct_position: 1 }])).toBe('string');
+    expect(typeof resolveOrderingPositions([{ correct_position: 1 }, { correct_position: 3 }])).toBe('string');
   });
 });

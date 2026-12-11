@@ -312,6 +312,8 @@ export class AssessmentsRepository {
     sortOrder: number;
     explanation: string | null;
     imageUrl: string | null;
+    modelAnswer?: string | null;
+    maxLength?: number | null;
   }) {
     const [created] = await this.db
       .insert(assessmentQuestions)
@@ -325,6 +327,8 @@ export class AssessmentsRepository {
         sortOrder: input.sortOrder,
         explanation: input.explanation,
         imageUrl: input.imageUrl,
+        modelAnswer: input.modelAnswer ?? null,
+        maxLength: input.maxLength ?? null,
       })
       .returning();
     return created;
@@ -384,8 +388,11 @@ export class AssessmentsRepository {
       /** undefined leaves the stored value alone, null clears it. */
       explanation?: string | null;
       imageUrl?: string | null;
+      modelAnswer?: string | null;
+      /** Free text's cap, or null for every other type. */
+      maxLength: number | null;
     },
-    options: { option_text: string; is_correct?: boolean }[],
+    options: { option_text: string; is_correct?: boolean; correct_position?: number | null }[],
   ): Promise<{ status: 'ok' | 'not-found' | 'options-in-use'; inUse?: number }> {
     class Rollback extends Error {
       constructor(readonly inUse: number) {
@@ -403,6 +410,8 @@ export class AssessmentsRepository {
             marks: input.marks,
             ...(input.explanation !== undefined ? { explanation: input.explanation } : {}),
             ...(input.imageUrl !== undefined ? { imageUrl: input.imageUrl } : {}),
+            ...(input.modelAnswer !== undefined ? { modelAnswer: input.modelAnswer } : {}),
+            maxLength: input.maxLength,
           })
           .where(
             and(
@@ -443,6 +452,7 @@ export class AssessmentsRepository {
             .set({
               optionText: options[i].option_text.trim(),
               isCorrect: options[i].is_correct ? 1 : 0,
+              correctPosition: options[i].correct_position ?? null,
             })
             .where(eq(assessmentOptions.id, existing[i].id));
         }
@@ -453,6 +463,7 @@ export class AssessmentsRepository {
               questionId: id,
               optionText: option.option_text.trim(),
               isCorrect: option.is_correct ? 1 : 0,
+              correctPosition: option.correct_position ?? null,
             })),
           );
         }
@@ -492,7 +503,7 @@ export class AssessmentsRepository {
   async replaceOptions(
     scope: OrgScope,
     questionId: number,
-    options: { option_text: string; is_correct?: boolean }[],
+    options: { option_text: string; is_correct?: boolean; correct_position?: number | null }[],
   ): Promise<void> {
     await this.db
       .delete(assessmentOptions)
@@ -511,6 +522,7 @@ export class AssessmentsRepository {
         questionId,
         optionText: option.option_text.trim(),
         isCorrect: option.is_correct ? 1 : 0,
+        correctPosition: option.correct_position ?? null,
       })),
     );
   }
@@ -560,8 +572,11 @@ export class AssessmentsRepository {
               WHERE assessment_id = a.id) AS questions_count,
              (SELECT COUNT(*) FROM user_assessment_attempts
               WHERE assessment_id = a.id AND user_id = ${userId}) AS attempt_count,
+             -- A pending_review attempt's percentage is provisional (the
+             -- auto-graded part only), so it is not a score yet (0111).
              (SELECT MAX(percentage) FROM user_assessment_attempts
-              WHERE assessment_id = a.id AND user_id = ${userId}) AS best_score,
+              WHERE assessment_id = a.id AND user_id = ${userId}
+                AND status = 'graded') AS best_score,
              (SELECT COUNT(*) FROM lessons l
               JOIN course_modules cm ON cm.id = l.module_id
               WHERE cm.course_id = a.course_id
@@ -590,10 +605,14 @@ export class AssessmentsRepository {
       total_questions: number;
       percentage: number;
       is_passed: number;
+      status: string;
+      feedback: string | null;
+      graded_at: string | null;
       submitted_at: string;
     }>(sql`
       SELECT t.id, t.assessment_id, t.score, t.total_questions,
-             t.percentage, t.is_passed, t.submitted_at
+             t.percentage, t.is_passed, t.status, t.feedback, t.graded_at,
+             t.submitted_at
       FROM user_assessment_attempts t
       WHERE t.user_id = ${userId} AND ${orgScope('t', scope)}
       ORDER BY t.submitted_at DESC
@@ -647,15 +666,23 @@ export class AssessmentsRepository {
       correct_option_id: number | null;
       correct_option_ids: number[];
       option_ids: number[];
+      ordered_option_ids: number[];
+      model_answer: string | null;
+      max_length: number | null;
     }>(sql`
       SELECT aq.id, aq.question_text, aq.question_type, aq.correct_answer, aq.explanation,
+             aq.model_answer, aq.max_length,
              MAX(ao.id) FILTER (WHERE ao.is_correct = 1) AS correct_option_id,
              COALESCE(array_agg(ao.id) FILTER (WHERE ao.is_correct = 1), '{}') AS correct_option_ids,
-             COALESCE(array_agg(ao.id) FILTER (WHERE ao.id IS NOT NULL), '{}') AS option_ids
+             COALESCE(array_agg(ao.id) FILTER (WHERE ao.id IS NOT NULL), '{}') AS option_ids,
+             -- Ordering (0111): the right sequence, first item first.
+             COALESCE(array_agg(ao.id ORDER BY ao.correct_position, ao.id)
+                        FILTER (WHERE ao.correct_position IS NOT NULL), '{}') AS ordered_option_ids
       FROM assessment_questions aq
       LEFT JOIN assessment_options ao ON ao.question_id = aq.id
       WHERE aq.assessment_id = ${assessmentId} AND ${contentScope('aq', scope)}
-      GROUP BY aq.id, aq.question_text, aq.question_type, aq.correct_answer, aq.explanation, aq.sort_order
+      GROUP BY aq.id, aq.question_text, aq.question_type, aq.correct_answer, aq.explanation,
+               aq.model_answer, aq.max_length, aq.sort_order
       ORDER BY aq.sort_order, aq.id
     `);
   }
@@ -676,10 +703,13 @@ export class AssessmentsRepository {
       totalQuestions: number;
       percentage: number;
       isPassed: number;
+      /** `pending_review` when a free-text answer waits for a grader (0111). */
+      status?: 'graded' | 'pending_review';
       answers: {
         question_id: number;
         selected_option_id: number | null;
         is_correct: number;
+        answer_text?: string | null;
       }[];
     },
   ): Promise<number> {
@@ -693,6 +723,7 @@ export class AssessmentsRepository {
         totalQuestions: input.totalQuestions,
         percentage: input.percentage,
         isPassed: input.isPassed,
+        status: input.status ?? 'graded',
       })
       .returning({ id: userAssessmentAttempts.id });
 
@@ -705,10 +736,211 @@ export class AssessmentsRepository {
           questionId: answer.question_id,
           selectedOptionId: answer.selected_option_id,
           isCorrect: answer.is_correct,
+          answerText: answer.answer_text ?? null,
         })),
       );
     }
 
     return attempt.id;
+  }
+
+  /* ── Grading free text (0111) ── */
+
+  /**
+   * The grading queue: this organization's attempts waiting in
+   * `pending_review`, oldest first. The attempt is ACTIVITY (`orgScope`): a
+   * platform assessment sat in another org never shows here.
+   */
+  async listPendingAttempts(
+    scope: OrgScope,
+    filter: { assessmentId?: number; courseId?: number },
+  ) {
+    return this.db.all<{
+      id: number;
+      assessment_id: number;
+      assessment_public_id: string;
+      assessment_title: string;
+      course_id: number;
+      course_public_id: string;
+      course_name: string;
+      user_id: number;
+      first_name: string;
+      last_name: string;
+      email: string;
+      score: number;
+      total_questions: number;
+      percentage: number;
+      submitted_at: string;
+      answers_to_grade: number;
+    }>(sql`
+      SELECT t.id, t.assessment_id, a.public_id AS assessment_public_id,
+             a.title AS assessment_title, a.course_id,
+             c.public_id AS course_public_id, c.name AS course_name,
+             t.user_id, u.first_name, u.last_name, u.email,
+             t.score, t.total_questions, t.percentage, t.submitted_at,
+             (SELECT COUNT(*)::int FROM user_assessment_answers x
+                JOIN assessment_questions q ON q.id = x.question_id
+               WHERE x.attempt_id = t.id AND q.question_type = 'freetext') AS answers_to_grade
+      FROM user_assessment_attempts t
+      JOIN users u ON u.id = t.user_id
+      JOIN assessments a ON a.id = t.assessment_id
+      JOIN courses c ON c.id = a.course_id
+      WHERE t.status = 'pending_review' AND ${orgScope('t', scope)}
+        ${filter.assessmentId != null ? sql`AND t.assessment_id = ${filter.assessmentId}` : sql``}
+        ${filter.courseId != null ? sql`AND a.course_id = ${filter.courseId}` : sql``}
+      ORDER BY t.submitted_at, t.id
+      LIMIT 500
+    `);
+  }
+
+  /**
+   * One attempt in this organization, with its assessment, course and
+   * learner. `userId` narrows it to that learner's own (the learner review).
+   */
+  async findAttempt(scope: OrgScope, attemptId: number, userId?: number) {
+    const rows = await this.db.all<{
+      id: number;
+      user_id: number;
+      assessment_id: number;
+      score: number;
+      total_questions: number;
+      percentage: number;
+      is_passed: number;
+      status: string;
+      feedback: string | null;
+      graded_by: number | null;
+      graded_at: string | null;
+      submitted_at: string;
+      assessment_title: string;
+      passing_score: number;
+      course_id: number;
+      course_name: string;
+      first_name: string;
+      last_name: string;
+      email: string;
+    }>(sql`
+      SELECT t.id, t.user_id, t.assessment_id, t.score, t.total_questions,
+             t.percentage, t.is_passed, t.status, t.feedback, t.graded_by,
+             t.graded_at, t.submitted_at,
+             a.title AS assessment_title, a.passing_score, a.course_id,
+             c.name AS course_name,
+             u.first_name, u.last_name, u.email
+      FROM user_assessment_attempts t
+      JOIN assessments a ON a.id = t.assessment_id
+      JOIN courses c ON c.id = a.course_id
+      JOIN users u ON u.id = t.user_id
+      WHERE t.id = ${attemptId} AND ${orgScope('t', scope)}
+        ${userId != null ? sql`AND t.user_id = ${userId}` : sql``}
+      LIMIT 1
+    `);
+    return rows[0] ?? null;
+  }
+
+  /** Every question of the attempt's assessment beside the answer given to it, if any. */
+  async attemptAnswers(scope: OrgScope, attemptId: number) {
+    return this.db.all<{
+      question_id: number;
+      question_text: string;
+      question_type: string;
+      correct_answer: string | null;
+      model_answer: string | null;
+      max_length: number | null;
+      explanation: string | null;
+      answer_id: number | null;
+      selected_option_id: number | null;
+      answer_text: string | null;
+      is_correct: number | null;
+      feedback: string | null;
+    }>(sql`
+      SELECT q.id AS question_id, q.question_text, q.question_type,
+             q.correct_answer, q.model_answer, q.max_length, q.explanation,
+             x.id AS answer_id, x.selected_option_id, x.answer_text,
+             x.is_correct, x.feedback
+      FROM user_assessment_attempts t
+      JOIN assessment_questions q ON q.assessment_id = t.assessment_id
+      LEFT JOIN user_assessment_answers x
+        ON x.attempt_id = t.id AND x.question_id = q.id
+      WHERE t.id = ${attemptId} AND ${orgScope('t', scope)}
+      ORDER BY q.sort_order, q.id
+    `);
+  }
+
+  /**
+   * Grades a `pending_review` attempt in ONE transaction: each free-text
+   * answer's verdict and note, then the attempt's score, percentage, pass and
+   * status from every answer row.
+   *
+   * The attempt update is conditional on `status = 'pending_review'`, so of
+   * two graders racing on one attempt exactly one wins: the second's update
+   * waits on the row lock, re-reads the committed `graded`, matches nothing
+   * and rolls back its answer edits. Returns null in that case (and for a
+   * missing attempt). The caller fires the completion side effects only on a
+   * non-null result, which is what makes them fire once.
+   */
+  async gradeAttempt(
+    scope: OrgScope,
+    attemptId: number,
+    input: {
+      grades: { questionId: number; isCorrect: boolean; feedback: string | null }[];
+      feedback: string | null;
+      gradedBy: number;
+      totalQuestions: number;
+      passingScore: number;
+    },
+  ): Promise<{ score: number; percentage: number; is_passed: number; graded_at: string } | null> {
+    class Lost extends Error {}
+    try {
+      return await this.db.transaction(async (tx) => {
+        for (const grade of input.grades) {
+          await tx
+            .update(userAssessmentAnswers)
+            .set({ isCorrect: grade.isCorrect ? 1 : 0, feedback: grade.feedback })
+            .where(
+              and(
+                eq(userAssessmentAnswers.attemptId, attemptId),
+                eq(userAssessmentAnswers.questionId, grade.questionId),
+                eq(userAssessmentAnswers.organizationId, scope.organizationId),
+              ),
+            );
+        }
+        const [{ n }] = await tx
+          .select({ n: sql<number>`count(*)::int` })
+          .from(userAssessmentAnswers)
+          .where(
+            and(
+              eq(userAssessmentAnswers.attemptId, attemptId),
+              eq(userAssessmentAnswers.isCorrect, 1),
+            ),
+          );
+        const score = Number(n);
+        const percentage =
+          input.totalQuestions > 0 ? Math.round((score / input.totalQuestions) * 100) : 0;
+        const isPassed = percentage >= input.passingScore ? 1 : 0;
+        const [updated] = await tx
+          .update(userAssessmentAttempts)
+          .set({
+            score,
+            percentage,
+            isPassed,
+            status: 'graded',
+            gradedBy: input.gradedBy,
+            gradedAt: sql`now()`,
+            feedback: input.feedback,
+          })
+          .where(
+            and(
+              eq(userAssessmentAttempts.id, attemptId),
+              eq(userAssessmentAttempts.organizationId, scope.organizationId),
+              eq(userAssessmentAttempts.status, 'pending_review'),
+            ),
+          )
+          .returning({ gradedAt: userAssessmentAttempts.gradedAt });
+        if (!updated) throw new Lost();
+        return { score, percentage, is_passed: isPassed, graded_at: updated.gradedAt! };
+      });
+    } catch (err) {
+      if (err instanceof Lost) return null;
+      throw err;
+    }
   }
 }

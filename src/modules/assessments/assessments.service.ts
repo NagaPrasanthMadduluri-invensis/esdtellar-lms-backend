@@ -14,10 +14,12 @@ import type { AuthenticatedUser } from '@/common/types/authenticated-request';
 import { JourneyGateService } from '@/modules/journeys/journey-gate.service';
 import { JourneysService } from '@/modules/journeys/journeys.service';
 import {
+  FREE_TEXT_DEFAULT_MAX_LENGTH,
   isAnswerCorrect,
   isOptionBacked,
   parseMatchingPairs,
   questionType,
+  resolveOrderingPositions,
 } from '@/common/assessment-questions';
 
 import { ImageStorageService } from '@/modules/media/storage/image-storage.service';
@@ -25,9 +27,13 @@ import { ImageStorageService } from '@/modules/media/storage/image-storage.servi
 import { AssessmentsRepository } from './assessments.repository';
 import type {
   AssessmentDto,
+  GradeAttemptDto,
   QuestionDto,
   SubmitAttemptDto,
 } from './dto/assessment.dto';
+
+/** What the repository stores for each option of a question. */
+type OptionInput = { option_text: string; is_correct: boolean; correct_position: number | null };
 import { OverdueLockService } from '@/modules/due-date-extensions/overdue-lock.service';
 
 @Injectable()
@@ -202,7 +208,8 @@ export class AssessmentsService {
     const assessment = await this.repository.findById(scope, assessmentId);
     if (!assessment) throw new NotFoundException('Assessment not found');
 
-    const questionKind = this.assertQuestionShape(dto);
+    const { type: questionKind, options } = this.assertQuestionShape(dto);
+    const freeText = questionKind === 'freetext';
 
     const sortOrder = await this.repository.nextQuestionSortOrder(
       scope,
@@ -213,19 +220,20 @@ export class AssessmentsService {
       assessmentId,
       questionText: dto.question_text,
       questionType: questionKind,
-      correctAnswer: isOptionBacked(questionKind)
-        ? null
-        : (dto.correct_answer ?? null),
+      correctAnswer: this.storedCorrectAnswer(questionKind, dto),
       marks: dto.marks || 1,
       sortOrder,
       explanation: dto.explanation ?? null,
       imageUrl: dto.image_url ?? null,
+      // Free text only (0111); every other type stores neither.
+      modelAnswer: freeText ? (dto.model_answer ?? null) : null,
+      maxLength: freeText ? (dto.max_length ?? FREE_TEXT_DEFAULT_MAX_LENGTH) : null,
     });
 
     // Only the options-backed types have options; writing an empty set for the
     // others would leave rows nothing reads.
     if (isOptionBacked(questionKind)) {
-      await this.repository.replaceOptions(scope, question.id, dto.options ?? []);
+      await this.repository.replaceOptions(scope, question.id, options);
     }
 
     return {
@@ -238,7 +246,19 @@ export class AssessmentsService {
 
   async updateQuestion(scope: OrgScope, questionId: number, dto: QuestionDto) {
     this.assertQuestionImage(dto.image_url);
-    const questionKind = this.assertQuestionShape(dto);
+    const { type: questionKind, options } = this.assertQuestionShape(dto);
+    const freeText = questionKind === 'freetext';
+
+    // Free text's cap: sent wins, omitted keeps the stored one (PUT never
+    // resets a key it was not sent), and a question becoming free text with
+    // none gets the default. Every other type stores none.
+    let maxLength: number | null = null;
+    if (freeText) {
+      maxLength =
+        dto.max_length ??
+        (await this.repository.getQuestion(scope, questionId))?.maxLength ??
+        FREE_TEXT_DEFAULT_MAX_LENGTH;
+    }
 
     const outcome = await this.repository.updateQuestionWithOptions(
       scope,
@@ -246,16 +266,17 @@ export class AssessmentsService {
       {
         questionText: dto.question_text,
         questionType: questionKind,
-        correctAnswer: isOptionBacked(questionKind)
-          ? null
-          : (dto.correct_answer ?? null),
+        correctAnswer: this.storedCorrectAnswer(questionKind, dto),
         marks: dto.marks || 1,
         explanation: dto.explanation,
         imageUrl: dto.image_url,
+        // Omitted keeps it on a free-text question; any other type clears it.
+        modelAnswer: freeText ? dto.model_answer : null,
+        maxLength,
       },
       // Cleared when not options-backed: changing a multiple choice into a
       // fill-in-the-blank must not leave its old options behind.
-      isOptionBacked(questionKind) ? (dto.options ?? []) : [],
+      isOptionBacked(questionKind) ? options : [],
     );
     if (outcome.status === 'not-found') throw new NotFoundException('Question not found');
     if (outcome.status === 'options-in-use') {
@@ -325,6 +346,8 @@ export class AssessmentsService {
           // An assessment unlocks only once every lesson in the course is done.
           is_unlocked: totalLessons > 0 && completedLessons === totalLessons,
           has_passed: own.some((attempt) => Number(attempt.is_passed) === 1),
+          // A free-text answer is waiting for a grader (0111).
+          has_pending_review: own.some((attempt) => attempt.status === 'pending_review'),
           last_attempt: own[0] ?? null,
           attempts: own,
         };
@@ -386,12 +409,15 @@ export class AssessmentsService {
 
     const key = await this.repository.answerKey(scope, assessmentId);
 
-    const { scored, score } = this.gradeAnswers(key, dto.answers);
+    const { scored, score, pending } = this.gradeAnswers(key, dto.answers);
 
     const total = key.length;
     const percentage = total > 0 ? Math.round((score / total) * 100) : 0;
     const passingScore = Number(assessment.passing_score);
-    const isPassed = percentage >= passingScore ? 1 : 0;
+    // A free-text answer waits for a grader: until then the attempt is
+    // neither passed nor failed, and score/percentage hold the auto-graded
+    // part only (0111). Pass, fail and completion come from gradeAttempt.
+    const isPassed = !pending && percentage >= passingScore ? 1 : 0;
 
     const attemptId = await this.repository.recordAttempt(scope, {
       userId,
@@ -400,22 +426,17 @@ export class AssessmentsService {
       totalQuestions: total,
       percentage,
       isPassed,
-      answers: scored.map(({ question_id, selected_option_id, is_correct }) => ({
+      status: pending ? 'pending_review' : 'graded',
+      answers: scored.map(({ question_id, selected_option_id, is_correct, answer_text }) => ({
         question_id,
         selected_option_id,
         is_correct,
+        answer_text,
       })),
     });
 
     // Passing can complete the course. Best-effort — never breaks the attempt.
-    if (isPassed === 1) {
-      await this.certificates.autoIssue(scope, userId, courseId);
-      // Passing the assessment can be what finishes the course, and the
-      // course can be the last step of a journey (spec §4.2).
-      await this.journeys.onCourseProgress(scope, userId, courseId);
-      // Record any competencies the course imparts (spec ai-insights.md).
-      await this.competencies.onCourseCompleted(scope, userId, courseId);
-    }
+    if (isPassed === 1) await this.onAttemptPassed(scope, userId, courseId);
 
     return {
       result: {
@@ -425,8 +446,240 @@ export class AssessmentsService {
         percentage,
         is_passed: isPassed === 1,
         passing_score: passingScore,
-        questions_review: this.reviewOf(key, scored),
+        status: pending ? 'pending_review' : 'graded',
+        pending_review: pending,
+        questions_review: this.reviewOf(key, scored, !pending),
       },
+    };
+  }
+
+  /**
+   * THE completion hook for a passed attempt, shared by an auto-graded
+   * submit and a free-text grade (0111) so both fire exactly the same side
+   * effects. Each step is idempotent and best-effort: `autoIssue` issues
+   * nothing when a certificate row already exists or the course is not
+   * complete by the one completion rule, and that same guard is what makes
+   * the course-completed notification fire once.
+   */
+  private async onAttemptPassed(scope: OrgScope, userId: number, courseId: number) {
+    await this.certificates.autoIssue(scope, userId, courseId);
+    // Passing the assessment can be what finishes the course, and the
+    // course can be the last step of a journey (spec §4.2).
+    await this.journeys.onCourseProgress(scope, userId, courseId);
+    // Record any competencies the course imparts (spec ai-insights.md).
+    await this.competencies.onCourseCompleted(scope, userId, courseId);
+  }
+
+  /* ── Grading free text (0111) ── */
+
+  /** The grading queue: attempts waiting in `pending_review`, oldest first. */
+  async listPendingAttempts(
+    scope: OrgScope,
+    filter: { assessmentId?: number; courseId?: number },
+  ) {
+    const rows = await this.repository.listPendingAttempts(scope, filter);
+    return {
+      attempts: rows.map((row) => ({
+        id: row.id,
+        status: 'pending_review',
+        submitted_at: row.submitted_at,
+        learner: {
+          id: row.user_id,
+          name: `${row.first_name} ${row.last_name}`.trim(),
+          email: row.email,
+        },
+        assessment: {
+          id: row.assessment_id,
+          public_id: row.assessment_public_id,
+          title: row.assessment_title,
+        },
+        course: { id: row.course_id, public_id: row.course_public_id, name: row.course_name },
+        // Provisional: the auto-graded part only.
+        score: Number(row.score),
+        total_questions: Number(row.total_questions),
+        percentage: Number(row.percentage),
+        answers_to_grade: Number(row.answers_to_grade),
+      })),
+    };
+  }
+
+  /** One attempt for the grader: every question, the learner's answer, the model answer. */
+  async getAttemptForGrading(scope: OrgScope, attemptId: number) {
+    const attempt = await this.repository.findAttempt(scope, attemptId);
+    if (!attempt) throw new NotFoundException('Attempt not found');
+    const answers = await this.repository.attemptAnswers(scope, attemptId);
+    const pending = attempt.status === 'pending_review';
+    return {
+      attempt: this.attemptSummary(attempt, true),
+      answers: answers.map((row) => ({
+        question_id: row.question_id,
+        question_text: row.question_text,
+        question_type: row.question_type,
+        answered: row.answer_id !== null,
+        answer_text: row.answer_text,
+        selected_option_id: row.selected_option_id,
+        is_correct: row.is_correct === null ? null : Number(row.is_correct) === 1,
+        feedback: row.feedback,
+        model_answer: row.question_type === 'freetext' ? row.model_answer : null,
+        max_length: row.question_type === 'freetext' ? row.max_length : null,
+        needs_grading: pending && this.isGradable(row),
+      })),
+    };
+  }
+
+  /**
+   * Grades a `pending_review` attempt: a verdict (and optional note) for
+   * EVERY free-text answer in it, then the attempt's score, pass and status
+   * are recomputed from all its answers. A pass fires the same completion
+   * side effects as an auto-graded pass, exactly once: the repository's
+   * conditional update lets one grade through and refuses a second (409).
+   */
+  async gradeAttempt(
+    scope: OrgScope,
+    attemptId: number,
+    dto: GradeAttemptDto,
+    grader: AuthenticatedUser,
+  ) {
+    const attempt = await this.repository.findAttempt(scope, attemptId);
+    if (!attempt) throw new NotFoundException('Attempt not found');
+    if (attempt.status !== 'pending_review') {
+      throw new ConflictException('This attempt has already been graded.');
+    }
+
+    const answers = await this.repository.attemptAnswers(scope, attemptId);
+    const gradable = new Set(
+      answers.filter((row) => this.isGradable(row)).map((row) => Number(row.question_id)),
+    );
+    const seen = new Set<number>();
+    for (const grade of dto.answers) {
+      if (!gradable.has(grade.question_id)) {
+        throw new BadRequestException(
+          `Question ${grade.question_id} is not a free-text answer waiting in this attempt.`,
+        );
+      }
+      if (seen.has(grade.question_id)) {
+        throw new BadRequestException(`Question ${grade.question_id} is graded twice.`);
+      }
+      seen.add(grade.question_id);
+    }
+    const missing = [...gradable].filter((id) => !seen.has(id));
+    if (missing.length > 0) {
+      throw new BadRequestException(
+        `Grade every free-text answer. Missing: question ${missing.join(', ')}.`,
+      );
+    }
+
+    const outcome = await this.repository.gradeAttempt(scope, attemptId, {
+      grades: dto.answers.map((g) => ({
+        questionId: g.question_id,
+        isCorrect: g.is_correct,
+        feedback: g.feedback ?? null,
+      })),
+      feedback: dto.feedback ?? null,
+      gradedBy: grader.userId,
+      totalQuestions: Number(attempt.total_questions),
+      passingScore: Number(attempt.passing_score),
+    });
+    if (!outcome) throw new ConflictException('This attempt has already been graded.');
+
+    // The learner's course can complete now. The grader's scope is the
+    // learner's organization: findAttempt is org-scoped on the attempt.
+    if (outcome.is_passed === 1) {
+      await this.onAttemptPassed(scope, Number(attempt.user_id), Number(attempt.course_id));
+    }
+
+    return {
+      attempt: {
+        ...this.attemptSummary(attempt, true),
+        status: 'graded',
+        score: outcome.score,
+        percentage: outcome.percentage,
+        is_passed: outcome.is_passed === 1,
+        feedback: dto.feedback ?? null,
+        graded_by: grader.userId,
+        graded_at: outcome.graded_at,
+      },
+    };
+  }
+
+  /**
+   * The learner's own attempt with its per-answer result and the grader's
+   * notes. The model answer of a free-text question shows once the attempt
+   * is graded, never while it waits.
+   */
+  async getAttemptReview(
+    scope: OrgScope,
+    assessmentId: number,
+    attemptId: number,
+    userId: number,
+  ) {
+    const attempt = await this.repository.findAttempt(scope, attemptId, userId);
+    if (!attempt || Number(attempt.assessment_id) !== assessmentId) {
+      throw new NotFoundException('Attempt not found');
+    }
+    const graded = attempt.status === 'graded';
+    const answers = await this.repository.attemptAnswers(scope, attemptId);
+    return {
+      attempt: this.attemptSummary(attempt, false),
+      answers: answers.map((row) => {
+        const waiting = !graded && this.isGradable(row);
+        return {
+          question_id: row.question_id,
+          question_text: row.question_text,
+          question_type: row.question_type,
+          answered: row.answer_id !== null,
+          answer_text: row.answer_text,
+          selected_option_id: row.selected_option_id,
+          is_pending: waiting,
+          is_correct: waiting || row.is_correct === null ? null : Number(row.is_correct) === 1,
+          feedback: row.feedback,
+          // Revealed after submit, like the other types' keys; the model
+          // answer only once a person has graded the attempt.
+          correct_answer:
+            isOptionBacked(row.question_type) || row.question_type === 'freetext'
+              ? null
+              : row.correct_answer,
+          model_answer: graded && row.question_type === 'freetext' ? row.model_answer : null,
+          explanation: row.explanation,
+        };
+      }),
+    };
+  }
+
+  /** A free-text answer the learner actually wrote something in. */
+  private isGradable(row: { question_type: string; answer_id: number | null; answer_text: string | null }) {
+    return row.question_type === 'freetext' && row.answer_id !== null && !!row.answer_text;
+  }
+
+  private attemptSummary(
+    attempt: NonNullable<Awaited<ReturnType<AssessmentsRepository['findAttempt']>>>,
+    withLearner: boolean,
+  ) {
+    return {
+      id: attempt.id,
+      assessment_id: attempt.assessment_id,
+      assessment_title: attempt.assessment_title,
+      course_id: attempt.course_id,
+      course_name: attempt.course_name,
+      status: attempt.status,
+      score: Number(attempt.score),
+      total_questions: Number(attempt.total_questions),
+      percentage: Number(attempt.percentage),
+      is_passed: Number(attempt.is_passed) === 1,
+      passing_score: Number(attempt.passing_score),
+      feedback: attempt.feedback,
+      submitted_at: attempt.submitted_at,
+      graded_at: attempt.graded_at,
+      ...(withLearner
+        ? {
+            graded_by: attempt.graded_by,
+            learner: {
+              id: attempt.user_id,
+              name: `${attempt.first_name} ${attempt.last_name}`.trim(),
+              email: attempt.email,
+            },
+          }
+        : {}),
     };
   }
 
@@ -469,16 +722,35 @@ export class AssessmentsService {
           ...(answer.selected_option_ids ?? []),
         ];
         const selectedIds = [...new Set(submitted.filter((id) => own.has(Number(id))))];
+        // Ordering (0111): the learner's sequence, foreign ids dropped and a
+        // repeated id kept at its first place. A short or padded sequence
+        // simply fails the all-or-nothing comparison.
+        const orderedIds = [
+          ...new Set((answer.ordered_option_ids ?? []).filter((id) => own.has(Number(id)))),
+        ];
+        const type = question.question_type;
+        // Free text (0111): kept as typed (trimmed), checked against the
+        // question's own cap, and left for a grader. A blank one is simply
+        // unanswered: wrong, with nothing to review.
+        const text = type === 'freetext' && typeof answer.answer === 'string' ? answer.answer.trim() : '';
+        const cap = Number(question.max_length ?? FREE_TEXT_DEFAULT_MAX_LENGTH);
+        if (text.length > cap) {
+          throw new BadRequestException(
+            `The answer to question ${answer.question_id} is longer than ${cap} characters.`,
+          );
+        }
         const isCorrect = isAnswerCorrect(
           {
-            question_type: question.question_type,
+            question_type: type,
             correct_answer: question.correct_answer,
             correct_option_ids: question.correct_option_ids ?? [],
+            ordered_option_ids: question.ordered_option_ids ?? [],
           },
           {
             selected_option_ids: selectedIds,
             answer: answer.answer ?? null,
             pairs: answer.pairs ?? null,
+            ordered_option_ids: orderedIds,
           },
         )
           ? 1
@@ -487,20 +759,31 @@ export class AssessmentsService {
         return {
           question_id: answer.question_id,
           // The answer row holds one option. A multi-select keeps its first
-          // choice there; its correctness is in is_correct either way.
-          selected_option_id: selectedIds[0] ?? null,
+          // choice there, an ordering its first item; correctness is in
+          // is_correct either way.
+          selected_option_id: (type === 'ordering' ? orderedIds[0] : selectedIds[0]) ?? null,
           selected_option_ids: selectedIds,
+          ordered_option_ids: orderedIds,
           is_correct: isCorrect,
+          is_pending: text.length > 0,
+          answer_text:
+            type === 'freetext'
+              ? text || null
+              : type === 'ordering' && orderedIds.length > 0
+                ? JSON.stringify(orderedIds)
+                : null,
         };
       });
 
-    return { scored, score };
+    return { scored, score, pending: scored.some((a) => a.is_pending) };
   }
 
   /** The per-question review shown after an attempt, real or preview. */
   private reviewOf(
     key: Awaited<ReturnType<AssessmentsRepository['answerKey']>>,
     scored: ReturnType<AssessmentsService['gradeAnswers']>['scored'],
+    /** False while a grader has the attempt: the model answer waits too. */
+    graded: boolean,
   ) {
     return key.map((question) => {
       const answer = scored.find(
@@ -516,11 +799,19 @@ export class AssessmentsService {
         selected_option_ids: answer?.selected_option_ids ?? [],
         // The expected answer, shown once the attempt is in (the option
         // types already reveal correct_option_id the same way).
-        correct_answer: isOptionBacked(question.question_type)
-          ? null
-          : question.correct_answer,
+        correct_answer:
+          isOptionBacked(question.question_type) || question.question_type === 'freetext'
+            ? null
+            : question.correct_answer,
+        // Ordering (0111): the right sequence and the one given.
+        correct_order: question.question_type === 'ordering' ? (question.ordered_option_ids ?? []) : [],
+        selected_order: answer?.ordered_option_ids ?? [],
+        // Free text (0111): the grader's reference, only once graded.
+        model_answer:
+          graded && question.question_type === 'freetext' ? (question.model_answer ?? null) : null,
         // Revealed with the result, like the correct answer.
         explanation: question.explanation ?? null,
+        is_pending: answer?.is_pending === true,
         is_correct: answer?.is_correct === 1,
       };
     });
@@ -558,7 +849,7 @@ export class AssessmentsService {
     const assessment = await this.repository.findWithCourseForPreview(scope, assessmentId);
     if (!assessment) throw new NotFoundException('Assessment not found');
     const key = await this.repository.answerKey(scope, assessmentId);
-    const { scored, score } = this.gradeAnswers(key, dto.answers);
+    const { scored, score, pending } = this.gradeAnswers(key, dto.answers);
     const total = key.length;
     const percentage = total > 0 ? Math.round((score / total) * 100) : 0;
     const passingScore = Number(assessment.passing_score);
@@ -568,9 +859,12 @@ export class AssessmentsService {
         score,
         total_questions: total,
         percentage,
-        is_passed: percentage >= passingScore,
+        // As a learner's: a free-text answer would wait for a grader.
+        is_passed: !pending && percentage >= passingScore,
         passing_score: passingScore,
-        questions_review: this.reviewOf(key, scored),
+        status: pending ? 'pending_review' : 'graded',
+        pending_review: pending,
+        questions_review: this.reviewOf(key, scored, !pending),
         preview: true,
       },
     };
@@ -592,10 +886,27 @@ export class AssessmentsService {
         : [];
     // `explanation` is withheld until the attempt is submitted (it can give
     // the answer away); it comes back in the result's `questions_review`.
-    const { explanation: _withheld, ...rest } = question as T & { explanation?: unknown };
+    // `model_answer` (free text, 0111) is the grader's, never the learner's.
+    const {
+      explanation: _withheld,
+      model_answer: _grader,
+      ...rest
+    } = question as T & { explanation?: unknown; model_answer?: unknown };
     return {
       ...rest,
       correct_answer: null,
+      // Ordering (0111): the items in a neutral order (alphabetical), never
+      // the stored one, which is usually the order the author typed them in,
+      // i.e. the answer. correct_position is never selected for a learner.
+      ...(question.question_type === 'ordering'
+        ? {
+            options: [...((rest as { options?: { option_text?: unknown; id?: unknown }[] }).options ?? [])].sort(
+              (a, b) =>
+                String(a.option_text).localeCompare(String(b.option_text)) ||
+                Number(a.id) - Number(b.id),
+            ),
+          }
+        : {}),
       ...(question.question_type === 'matching'
         ? {
             match_left: pairs.map((pair) => pair.left),
@@ -630,6 +941,8 @@ export class AssessmentsService {
       sortOrder?: number;
       explanation?: string | null;
       imageUrl?: string | null;
+      modelAnswer?: string | null;
+      maxLength?: number | null;
     }[],
     options: (Record<string, unknown> & { question_id: number })[],
   ) {
@@ -651,8 +964,27 @@ export class AssessmentsService {
       sort_order: question.sortOrder,
       explanation: question.explanation ?? null,
       image_url: question.imageUrl ?? null,
-      options: byQuestion.get(Number(question.id)) ?? [],
+      // Free text (0111). Stripped again for a learner by forLearner.
+      model_answer: question.modelAnswer ?? null,
+      max_length: question.maxLength ?? null,
+      options: this.orderOptions(question.questionType, byQuestion.get(Number(question.id)) ?? []),
     }));
+  }
+
+  /**
+   * An ordering question's options in their right sequence when the rows
+   * carry `correct_position` (the admin read). The learner's rows do not, so
+   * they keep the order the query gave and forLearner re-sorts them.
+   */
+  private orderOptions(type: string | undefined, options: unknown[]) {
+    if (type !== 'ordering') return options;
+    const rows = options as { correct_position?: number | null; id?: number }[];
+    if (!rows.some((o) => o.correct_position != null)) return options;
+    return [...rows].sort(
+      (a, b) =>
+        Number(a.correct_position ?? 0) - Number(b.correct_position ?? 0) ||
+        Number(a.id) - Number(b.id),
+    );
   }
 
   /**
@@ -719,8 +1051,12 @@ export class AssessmentsService {
     return { linkType, moduleId: null, lessonId: null };
   }
 
-  private assertQuestionShape(dto: QuestionDto): string {
+  private assertQuestionShape(dto: QuestionDto): { type: string; options: OptionInput[] } {
     const type = dto.question_type || 'mcq';
+
+    // Free text (0111): nothing to check. The model answer is optional and
+    // the cap is bounded by the DTO.
+    if (type === 'freetext') return { type, options: [] };
 
     if (!isOptionBacked(type)) {
       // fillblank / matching: the answer is the content, and a question with
@@ -733,12 +1069,26 @@ export class AssessmentsService {
             : 'Enter the expected answer.',
         );
       }
-      return type;
+      return { type, options: [] };
     }
 
     const options = dto.options ?? [];
     if (options.length < 2) {
       throw new BadRequestException('At least 2 options required');
+    }
+
+    // Ordering (0111): no option is "correct", each has a place instead.
+    if (type === 'ordering') {
+      const positions = resolveOrderingPositions(options);
+      if (typeof positions === 'string') throw new BadRequestException(positions);
+      return {
+        type,
+        options: options.map((option, i) => ({
+          option_text: option.option_text,
+          is_correct: false,
+          correct_position: positions[i],
+        })),
+      };
     }
 
     const meta = questionType(type);
@@ -759,7 +1109,24 @@ export class AssessmentsService {
         'This question type allows only one correct option.',
       );
     }
-    return type;
+    return {
+      type,
+      options: options.map((option) => ({
+        option_text: option.option_text,
+        is_correct: !!option.is_correct,
+        correct_position: null,
+      })),
+    };
+  }
+
+  /**
+   * `correct_answer` holds the key for fill-in-the-blank and matching only.
+   * The options-backed types keep theirs on the options, and free text has
+   * no key (its `model_answer` is a separate, grader-only column).
+   */
+  private storedCorrectAnswer(type: string, dto: QuestionDto): string | null {
+    if (isOptionBacked(type) || type === 'freetext') return null;
+    return dto.correct_answer ?? null;
   }
 
   private async assertAssigned(

@@ -8,6 +8,7 @@ import { CompetenciesModule } from '@/modules/competencies/competencies.module';
 import {
   AdminAssessmentsController,
   AllAssessmentsController,
+  AssessmentGradingController,
   CourseAssessmentsController,
   LearnerAssessmentsController,
   QuestionsController,
@@ -26,6 +27,7 @@ import { OverdueLockModule } from '@/modules/due-date-extensions/overdue-lock.mo
     CourseAssessmentsController,
     AdminAssessmentsController,
     QuestionsController,
+    AssessmentGradingController,
     LearnerAssessmentsController,
   ],
   providers: [AssessmentsService, AssessmentsRepository],

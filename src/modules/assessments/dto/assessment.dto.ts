@@ -8,7 +8,9 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  Max,
   MaxLength,
+  Min,
   MinLength,
   ValidateNested,
 } from 'class-validator';
@@ -19,6 +21,7 @@ import {
 } from '@/common/content-limits';
 import {
   ASSESSMENT_LINK_TYPES,
+  FREE_TEXT_MAX_LENGTH_LIMIT,
   QUESTION_TYPE_KEYS,
 } from '@/common/assessment-questions';
 
@@ -77,6 +80,13 @@ export class OptionDto {
   option_text!: string;
 
   @IsOptional() @IsBoolean() is_correct?: boolean;
+
+  /**
+   * Ordering only: this item's place in the right sequence, 1 = first. Send
+   * it on every item or on none (the order sent is then the right order).
+   * Ignored for the other types.
+   */
+  @IsOptional() @IsInt() @Min(1) @Max(50) correct_position?: number | null;
 }
 
 export class QuestionDto {
@@ -124,6 +134,31 @@ export class QuestionDto {
   image_url?: string | null;
 
   /**
+   * Free text only: the grader's reference answer. Optional, shown to the
+   * grader and never to a learner before the attempt is graded. Empty clears
+   * it; omitted leaves it unchanged on update.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(FREE_TEXT_MAX_LENGTH_LIMIT, {
+    message: `model_answer must be ${FREE_TEXT_MAX_LENGTH_LIMIT} characters or fewer`,
+  })
+  @Transform(nullableKeepUndefined)
+  model_answer?: string | null;
+
+  /**
+   * Free text only: the most characters the learner may type. Omitted keeps
+   * the stored cap (2000 on a new question).
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(FREE_TEXT_MAX_LENGTH_LIMIT, {
+    message: `max_length must be ${FREE_TEXT_MAX_LENGTH_LIMIT} or less`,
+  })
+  max_length?: number | null;
+
+  /**
    * OPTIONAL at this layer, and required by the service for the
    * options-backed types only. It used to be mandatory with a minimum of two,
    * which is right for multiple choice and impossible for fill-in-the-blank.
@@ -145,7 +180,8 @@ export class MatchingPairDto {
  * `selected_option_id` for multiple choice and true/false,
  * `selected_option_ids` for multi-select (a single `selected_option_id` is
  * accepted there too and counts as one choice), `answer` for
- * fill-in-the-blank, `pairs` for matching.
+ * fill-in-the-blank and free text, `pairs` for matching, `ordered_option_ids`
+ * for ordering (first item first).
  */
 export class AnswerDto {
   @IsInt({ message: 'question_id must be an integer' })
@@ -159,7 +195,17 @@ export class AnswerDto {
   @IsInt({ each: true })
   selected_option_ids?: number[];
 
-  @IsOptional() @IsString() @MaxLength(1000) answer?: string | null;
+  /**
+   * Typed text. The DTO cap is the highest a free-text question can allow;
+   * the question's own `max_length` is checked by the service.
+   */
+  @IsOptional() @IsString() @MaxLength(FREE_TEXT_MAX_LENGTH_LIMIT) answer?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsInt({ each: true })
+  ordered_option_ids?: number[];
 
   @IsOptional()
   @IsArray()
@@ -174,4 +220,46 @@ export class SubmitAttemptDto {
   @ValidateNested({ each: true })
   @Type(() => AnswerDto)
   answers!: AnswerDto[];
+}
+
+/** One free-text answer's grade. */
+export class AnswerGradeDto {
+  @IsInt({ message: 'question_id must be an integer' })
+  question_id!: number;
+
+  /** Right or wrong: a free-text answer scores one question, like every other type. */
+  @IsBoolean({ message: 'is_correct must be true or false' })
+  is_correct!: boolean;
+
+  /** A note to the learner on this answer. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000, { message: 'feedback must be 2000 characters or fewer' })
+  @Transform(nullable)
+  feedback?: string | null;
+}
+
+/**
+ * Grading an attempt waiting in `pending_review`: one grade for every
+ * free-text answer in it, and an optional note on the whole attempt.
+ */
+export class GradeAttemptDto {
+  @IsArray()
+  @ArrayMinSize(1, { message: 'Grade at least one answer.' })
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => AnswerGradeDto)
+  answers!: AnswerGradeDto[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000, { message: 'feedback must be 2000 characters or fewer' })
+  @Transform(nullable)
+  feedback?: string | null;
+}
+
+/** Filters on the grading queue: an id or a public UUID each. */
+export class PendingAttemptsQueryDto {
+  @IsOptional() @IsString() @MaxLength(64) assessment_id?: string;
+  @IsOptional() @IsString() @MaxLength(64) course_id?: string;
 }

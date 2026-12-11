@@ -68,6 +68,10 @@ export const assessmentQuestions = pgTable(
     explanation: text('explanation'),
     /** Public path of one picture shown above the question. 0094. */
     imageUrl: text('image_url'),
+    /** Free text only: the grader's reference answer, never shown to a learner before grading. 0111. */
+    modelAnswer: text('model_answer'),
+    /** Free text only: the most characters a learner may type. 0111. */
+    maxLength: integer('max_length'),
   },
   (table) => [
     index('idx_questions_assessment').on(table.assessmentId, table.sortOrder),
@@ -85,6 +89,8 @@ export const assessmentOptions = pgTable(
       .references(() => assessmentQuestions.id, { onDelete: 'cascade' }),
     optionText: text('option_text').notNull(),
     isCorrect: integer('is_correct').notNull().default(0),
+    /** Ordering only: this option's place in the right sequence, 1 = first. 0111. */
+    correctPosition: integer('correct_position'),
   },
   (table) => [index('idx_options_question').on(table.questionId)],
 );
@@ -105,6 +111,15 @@ export const userAssessmentAttempts = pgTable(
     totalQuestions: integer('total_questions').notNull().default(0),
     percentage: integer('percentage').notNull().default(0),
     isPassed: integer('is_passed').notNull().default(0),
+    /**
+     * `graded`, or `pending_review` while a free-text answer waits for a
+     * grader (0111). A pending attempt is never passed.
+     */
+    status: text('status').notNull().default('graded'),
+    gradedBy: integer('graded_by').references(() => users.id, { onDelete: 'set null' }),
+    gradedAt: timestamp('graded_at', { mode: 'string', withTimezone: true }),
+    /** The grader's note on the whole attempt. 0111. */
+    feedback: text('feedback'),
     submittedAt: timestamp('submitted_at', { mode: 'string', withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -137,6 +152,10 @@ export const userAssessmentAnswers = pgTable(
       () => assessmentOptions.id,
     ),
     isCorrect: integer('is_correct').notNull().default(0),
+    /** Free text: what the learner typed. Ordering: the submitted option ids as JSON. 0111. */
+    answerText: text('answer_text'),
+    /** The grader's note on this one answer (free text). 0111. */
+    feedback: text('feedback'),
   },
   (table) => [index('idx_answers_attempt').on(table.attemptId)],
 );
