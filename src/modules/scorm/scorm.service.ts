@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -389,6 +390,23 @@ export class ScormService {
     const pkg = await this.repository.findPackage(scope, packageId);
     if (!pkg) throw new NotFoundException('Package not found');
 
+    /*
+     * Never while a lesson still uses it (0113). The lesson foreign key is
+     * ON DELETE SET NULL, so the delete itself would succeed, leave every such
+     * lesson with no content, and remove files a duplicated course (which
+     * shares its original's package row) still plays. Remove it from those
+     * lessons first.
+     */
+    const inUse = await this.repository.lessonsUsingPackage(packageId);
+    if (inUse > 0) {
+      throw new ConflictException({
+        code: 'PACKAGE_IN_USE',
+        message:
+          `This package is used by ${inUse} lesson${inUse === 1 ? '' : 's'}. ` +
+          'Remove it from ' + (inUse === 1 ? 'that lesson' : 'those lessons') + ' before deleting it.',
+      });
+    }
+
     // Row first (cascades to assignments + tracking), then the files.
     await this.repository.deletePackage(scope, packageId);
     await this.storage.remove({
@@ -685,8 +703,11 @@ export class ScormService {
     }
 
     if (isDone) {
-      const lesson = await this.repository.findLinkedLesson(scope, userId, packageId);
-      if (lesson) {
+      // Every course this learner holds that embeds the package: a duplicated
+      // course shares its original's package row (0113), and finishing the
+      // package finishes that lesson in each of them.
+      const linked = await this.repository.findLinkedLessons(scope, userId, packageId);
+      for (const lesson of linked) {
         // The content was worked through. This is what unlocks the next
         // lesson, and it happens whatever the package thought of the score.
         await this.repository.markLessonComplete(scope, userId, Number(lesson.id));

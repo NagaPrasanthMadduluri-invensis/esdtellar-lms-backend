@@ -133,8 +133,10 @@ export class MediaService {
     const maxBytes = this.config.get<number>('media.documentMaxBytes') ?? 0;
     if (maxBytes > 0 && stat.size > maxBytes) {
       // A presigned PUT cannot cap its own body, so the real size is only
-      // knowable here. Drop the object rather than keep one over the limit.
-      await this.storage.deleteObject(key);
+      // knowable here. Drop the object rather than keep one over the limit,
+      // unless a row already uses it (a shared key re-sent after the limit
+      // was lowered): that file is not this upload's to delete (0113).
+      await this.discardObject(key);
       throw new UnprocessableEntityException(
         `Uploaded document is ${formatBytes(stat.size)}, which exceeds the ` +
           `${formatBytes(maxBytes)} limit.`,
@@ -182,8 +184,10 @@ export class MediaService {
     const maxBytes = this.config.get<number>('media.videoMaxBytes') ?? 0;
     if (maxBytes > 0 && stat.size > maxBytes) {
       // A presigned PUT cannot cap its own body, so the real size is only
-      // knowable here. Drop the object rather than keep one over the limit.
-      await this.storage.deleteObject(key);
+      // knowable here. Drop the object rather than keep one over the limit,
+      // unless a row already uses it (a shared key re-sent after the limit
+      // was lowered): that file is not this upload's to delete (0113).
+      await this.discardObject(key);
       throw new UnprocessableEntityException(
         `Video is ${formatBytes(stat.size)}, which exceeds the ${formatBytes(maxBytes)} limit.`,
       );
@@ -201,10 +205,36 @@ export class MediaService {
    * Best-effort removal of a stored object, for when a document is replaced or
    * a resource deleted. Never throws into the caller (§8.4) — an orphaned
    * object costs storage, a thrown error costs the admin their edit.
+   *
+   * REFERENCE-CHECKED (0113): objects are shared — a duplicated course names
+   * its original's files — so the object is removed only when no lesson,
+   * lesson resource or course resource names it any more. Call it AFTER the
+   * row that named it is deleted or repointed, or that row keeps it alive.
+   * A failed check keeps the object: an orphan costs storage, a wrong delete
+   * breaks another course.
    */
   async discardObject(key: string | null | undefined): Promise<void> {
     if (!key) return;
+    let referenced: boolean;
+    try {
+      referenced = await this.repository.isObjectKeyReferenced(key);
+    } catch (error) {
+      this.logger.warn(
+        `Kept stored object ${key}: its references could not be checked (${
+          error instanceof Error ? error.message : String(error)
+        }).`,
+      );
+      return;
+    }
+    if (referenced) return;
     await this.storage.deleteObject(key);
+  }
+
+  /** `discardObject` for several keys (each once, in turn). */
+  async discardObjects(keys: Array<string | null | undefined>): Promise<void> {
+    for (const key of new Set(keys.filter((k): k is string => Boolean(k)))) {
+      await this.discardObject(key);
+    }
   }
 
   /** The coarse kind a mime type maps to, for the icon and label. */
@@ -326,7 +356,7 @@ export class MediaService {
     const maxBytes = this.config.get<number>('media.videoMaxBytes') ?? 0;
     if (maxBytes > 0 && stat.size > maxBytes) {
       // Enforced here because a presigned PUT cannot cap its own body size.
-      await this.storage.deleteObject(dto.key);
+      await this.discardObject(dto.key);
       throw new UnprocessableEntityException(
         `Uploaded video is ${formatBytes(stat.size)}, which exceeds the ` +
           `${formatBytes(maxBytes)} limit.`,
@@ -350,7 +380,7 @@ export class MediaService {
     // Replacing a video orphans the old object; clearing it is best-effort and
     // must not fail the request (§8.4).
     if (previousKey && previousKey !== dto.key) {
-      await this.storage.deleteObject(previousKey);
+      await this.discardObject(previousKey);
     }
 
     return { ok: true, key: dto.key, sizeBytes: stat.size };
@@ -362,7 +392,7 @@ export class MediaService {
     if (!lesson.video_key) return { ok: true };
 
     await this.repository.setVideoKey(scope, lessonId, null);
-    await this.storage.deleteObject(lesson.video_key);
+    await this.discardObject(lesson.video_key);
     return { ok: true };
   }
 
@@ -407,7 +437,7 @@ export class MediaService {
     const previousKey = lesson.caption_key;
     await this.repository.setCaptionKey(scope, lessonId, key);
     if (previousKey && previousKey !== key) {
-      await this.storage.deleteObject(previousKey);
+      await this.discardObject(previousKey);
     }
 
     return { ok: true, key };
@@ -419,7 +449,7 @@ export class MediaService {
     if (!lesson.caption_key) return { ok: true };
 
     await this.repository.setCaptionKey(scope, lessonId, null);
-    await this.storage.deleteObject(lesson.caption_key);
+    await this.discardObject(lesson.caption_key);
     return { ok: true };
   }
 
@@ -497,8 +527,27 @@ export class MediaService {
     );
   }
 
-  /** Best-effort removal of a thumbnail this server stored (§8.4). */
+  /**
+   * Best-effort removal of a thumbnail this server stored (§8.4).
+   *
+   * REFERENCE-CHECKED (0113): a duplicated course shares its original's
+   * picture, and question pictures and text-lesson images live in the same
+   * directory, so the file is removed only when no course thumbnail, question
+   * picture or lesson body still uses it. Call it after the row has stopped
+   * naming it. A failed check keeps the file.
+   */
   async discardCourseThumbnail(url: string | null | undefined): Promise<void> {
+    if (!url || !ImageStorageService.isStoredThumbnail(url)) return;
+    try {
+      if (await this.repository.isStoredImageReferenced(url)) return;
+    } catch (error) {
+      this.logger.warn(
+        `Kept stored image ${url}: its references could not be checked (${
+          error instanceof Error ? error.message : String(error)
+        }).`,
+      );
+      return;
+    }
     await this.images.removeThumbnail(url);
   }
 
@@ -569,35 +618,6 @@ export class MediaService {
   /** Best-effort removal of an avatar this server stored (§8.4). */
   async discardAvatar(url: string | null | undefined): Promise<void> {
     await this.images.removeAvatar(url);
-  }
-
-  /**
-   * Deletes whatever a lesson has in R2, without touching the lesson row.
-   *
-   * Called by the courses module just before a lesson is deleted. Entirely
-   * best-effort and never throws: failing to reach storage must not block the
-   * admin from deleting a lesson (§8.4). A missing lesson is not an error here
-   * either — the caller may be cleaning up something already gone.
-   */
-  async releaseLessonMedia(scope: OrgScope, lessonId: number): Promise<void> {
-    try {
-      const lesson = await this.repository.findLesson(scope, lessonId);
-      if (!lesson) return;
-
-      await Promise.all(
-        // The document key belongs here too: it is a lesson-owned object, and
-        // once the row is gone nothing records which key was its.
-        [lesson.video_key, lesson.caption_key, lesson.document_key]
-          .filter((key): key is string => Boolean(key))
-          .map((key) => this.storage.deleteObject(key)),
-      );
-    } catch (error) {
-      this.logger.warn(
-        `Could not release media for lesson ${lessonId}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    }
   }
 
   /** Admin-side view of what a lesson currently has attached. */

@@ -255,4 +255,46 @@ export class MediaRepository {
         and(eq(lessons.id, lessonId), eq(lessons.organizationId, scope.organizationId)),
       );
   }
+
+  /* ── Stored-file references (0113, specs/course-duplicate.md) ──
+     A stored object may be named by more than one row: a duplicated course
+     shares its original's files. Before any delete, the caller asks whether
+     a row STILL names the object (its own row already gone or repointed).
+     DELIBERATELY UNSCOPED: storage keys are global, so a reference from any
+     organization keeps the object. Returns a yes/no, never a row. */
+
+  /** True when any lesson, lesson resource or course resource names this R2 key. */
+  async isObjectKeyReferenced(key: string): Promise<boolean> {
+    const rows = await this.db.all<{ used: boolean }>(sql`
+      SELECT (
+        EXISTS (SELECT 1 FROM lessons WHERE video_key = ${key})
+        OR EXISTS (SELECT 1 FROM lessons WHERE caption_key = ${key})
+        OR EXISTS (SELECT 1 FROM lessons WHERE document_key = ${key})
+        OR EXISTS (SELECT 1 FROM lesson_resources WHERE file_key = ${key})
+        OR EXISTS (SELECT 1 FROM course_resources WHERE file_key = ${key})
+      ) AS used
+    `);
+    return rows[0]?.used === true;
+  }
+
+  /**
+   * True when a course thumbnail, a question picture or a text lesson's body
+   * still uses this stored image path (`/uploads/course-thumbnails/<uuid>.<ext>`,
+   * the one directory all three upload into).
+   */
+  async isStoredImageReferenced(url: string): Promise<boolean> {
+    const rows = await this.db.all<{ used: boolean }>(sql`
+      SELECT (
+        EXISTS (SELECT 1 FROM courses
+                 WHERE thumbnail_url = ${url}
+                   AND thumbnail_url LIKE '/uploads/course-thumbnails/%')
+        OR EXISTS (SELECT 1 FROM assessment_questions
+                    WHERE image_url = ${url}
+                      AND image_url LIKE '/uploads/course-thumbnails/%')
+        OR EXISTS (SELECT 1 FROM lessons
+                    WHERE body_html IS NOT NULL AND strpos(body_html, ${url}) > 0)
+      ) AS used
+    `);
+    return rows[0]?.used === true;
+  }
 }

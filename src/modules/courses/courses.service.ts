@@ -1669,17 +1669,20 @@ export class CoursesService {
     this.assertNotSessionTraining(
       await this.repository.findSessionIdForLesson(scope, lessonId),
     );
-    // Drop the R2 objects before the row that names them disappears —
-    // afterwards there is nothing left to say which keys were this lesson's.
-    // Best-effort: a storage hiccup must not block deleting the lesson (§8.4).
-    await this.media.releaseLessonMedia(scope, lessonId);
-    // Resources cascade with the row, but their stored objects do not — and
-    // once the rows are gone nothing records which keys were theirs.
+    // Read the stored keys while the rows still name them: the lesson's own
+    // media, and its resources' files (the rows cascade, the objects do not).
+    const lesson = await this.repository.findLessonById(scope, lessonId);
     const resources = await this.repository.listResourcesForKeys(scope, lessonId);
-    await Promise.all(
-      resources.map((r) => this.media.discardObject(r.file_key)),
-    );
     await this.repository.deleteLesson(scope, lessonId);
+    // Then drop each object, AFTER the rows are gone, and only when no other
+    // row still names it: a duplicated course shares these files (0113).
+    // Best-effort: a storage hiccup must not block deleting the lesson (§8.4).
+    await this.media.discardObjects([
+      lesson?.videoKey,
+      lesson?.captionKey,
+      lesson?.documentKey,
+      ...resources.map((r) => r.file_key),
+    ]);
     return { message: 'Lesson deleted' };
   }
 
