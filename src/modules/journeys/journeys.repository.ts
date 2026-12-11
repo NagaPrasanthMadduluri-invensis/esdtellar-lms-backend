@@ -1,11 +1,20 @@
 import { Injectable } from '@nestjs/common';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 
-import { DatabaseService } from '@/database/database.service';
+import {
+  type AvailabilityRefusal,
+  SEAT_LOCK_NAMESPACE,
+  seatRefusal,
+  windowRefusal,
+} from '@/common/course-availability';
+import { type Database, DatabaseService } from '@/database/database.service';
 import { contentScope, orgScope, type OrgScope } from '@/database/org-scope';
 import { journeyCourses, journeyEnrollments, journeys } from '@/database/schema';
 
 import { courseCompleteSql } from './course-complete.sql';
+
+/** A Drizzle transaction handle. */
+type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
 
 /** Raw-SQL row shape — snake_case, the same convention every sibling repository uses. */
 export interface JourneySqlRow {
@@ -786,13 +795,97 @@ export class JourneysRepository {
   }
 
   /**
+   * Assigns a path: the enrolment rows and every member course, in ONE
+   * transaction, inside course availability (0112).
+   *
+   * A member course with an enrolment window or a seat limit is checked first,
+   * for the learners who would be NEW on it (a learner who already holds the
+   * course needs nothing). Seat-limited courses are locked in id order with
+   * the same advisory lock every other enrolment path takes, so the count and
+   * the insert cannot race. All or nothing: the first refusal, in path order,
+   * is returned and nothing is written — a path with a closed or full course
+   * cannot be half-assigned. An admin assigning a path is the approval for
+   * any approval-required course in it; such learners' pending requests are
+   * settled as approved.
+   *
+   * Returns the newly enrolled learner ids.
+   */
+  async assignWithinAvailability(
+    scope: OrgScope,
+    journeyId: number,
+    match: LearnerMatch,
+    adminId: number,
+    dueDate: string | null,
+    today: string,
+  ): Promise<{ enrolled: number[]; refusal: AvailabilityRefusal | null }> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`
+        SELECT pg_advisory_xact_lock(${SEAT_LOCK_NAMESPACE}::int, c.id)
+          FROM (SELECT DISTINCT c.id FROM journey_courses jc
+                  JOIN courses c ON c.id = jc.course_id
+                 WHERE jc.journey_id = ${journeyId} AND c.seat_limit IS NOT NULL
+                 ORDER BY c.id) c
+      `);
+      const constrained = (
+        await tx.execute(sql`
+          SELECT c.id, c.name, c.available_from, c.available_until, c.seat_limit,
+                 (SELECT COUNT(*)::int FROM user_course_assignments a
+                   WHERE a.course_id = c.id AND a.organization_id = ${scope.organizationId}) AS taken,
+                 (SELECT COUNT(*)::int FROM users u
+                   WHERE ${this.matchCondition(match, scope)}
+                     AND NOT EXISTS (SELECT 1 FROM user_course_assignments a2
+                                      WHERE a2.user_id = u.id AND a2.course_id = c.id)) AS adding
+            FROM journey_courses jc
+            JOIN courses c ON c.id = jc.course_id
+           WHERE jc.journey_id = ${journeyId}
+             AND (c.available_from IS NOT NULL OR c.available_until IS NOT NULL OR c.seat_limit IS NOT NULL)
+           ORDER BY jc.sort_order, c.id
+        `)
+      ).rows as Array<{
+        id: number;
+        name: string;
+        available_from: string | null;
+        available_until: string | null;
+        seat_limit: number | null;
+        taken: number;
+        adding: number;
+      }>;
+      for (const c of constrained) {
+        const adding = Number(c.adding);
+        if (adding <= 0) continue;
+        const course = {
+          name: c.name,
+          availableFrom: c.available_from,
+          availableUntil: c.available_until,
+          seatLimit: c.seat_limit === null ? null : Number(c.seat_limit),
+        };
+        const refusal = windowRefusal(course, today) ?? seatRefusal(course, Number(c.taken), adding);
+        if (refusal) return { enrolled: [], refusal };
+      }
+
+      const enrolled = await this.enrollLearners(tx, scope, journeyId, match, adminId, dueDate);
+      await this.assignJourneyCourses(tx, scope, journeyId, match, adminId, dueDate);
+      await tx.execute(sql`
+        UPDATE course_enrolment_requests r
+           SET status = 'approved', decided_at = now(), decided_by = ${adminId}
+         WHERE r.status = 'pending'
+           AND r.organization_id = ${scope.organizationId}
+           AND r.course_id IN (SELECT course_id FROM journey_courses WHERE journey_id = ${journeyId})
+           AND r.user_id IN (SELECT u.id FROM users u WHERE ${this.matchCondition(match, scope)})
+      `);
+      return { enrolled, refusal: null };
+    });
+  }
+
+  /**
    * Enrolls every matching learner in ONE statement (spec §4.1 acceptance 3 —
    * no `await` inside a loop, the same shape as
    * `SessionsRepository.enrollDepartment`). Already-enrolled learners are
    * skipped by `UNIQUE(user_id, journey_id)` rather than filtered first.
    * Returns how many rows were newly created.
    */
-  async enrollLearners(
+  private async enrollLearners(
+    tx: Tx,
     scope: OrgScope,
     journeyId: number,
     match: LearnerMatch,
@@ -802,7 +895,7 @@ export class JourneysRepository {
     // RETURNING past ON CONFLICT DO NOTHING: the insert itself reports who
     // was NEWLY enrolled, so re-assigning a department notifies only the
     // people it actually added (the same shape as SessionsService.addToRoster).
-    const rows = await this.db.all<{ user_id: number }>(sql`
+    const result = await tx.execute(sql`
       INSERT INTO journey_enrollments (organization_id, journey_id, user_id, assigned_by, due_date)
       SELECT u.organization_id, ${journeyId}, u.id, ${adminId}, ${dueDate}
       FROM users u
@@ -810,7 +903,7 @@ export class JourneysRepository {
       ON CONFLICT (user_id, journey_id) DO NOTHING
       RETURNING user_id
     `);
-    return rows.map((r) => Number(r.user_id));
+    return (result.rows as Array<{ user_id: number }>).map((r) => Number(r.user_id));
   }
 
   /** How many courses a path holds — the one figure its assignment email states. */
@@ -827,14 +920,15 @@ export class JourneysRepository {
    * a pre-existing direct assignment (source_journey_id NULL) is left
    * completely untouched — spec §3.5, §4.3, acceptance 4.
    */
-  async assignJourneyCourses(
+  private async assignJourneyCourses(
+    tx: Tx,
     scope: OrgScope,
     journeyId: number,
     match: LearnerMatch,
     adminId: number,
     dueDate: string | null,
   ): Promise<void> {
-    await this.db.run(sql`
+    await tx.execute(sql`
       INSERT INTO user_course_assignments
         (organization_id, user_id, course_id, assigned_by, due_date, source_journey_id)
       SELECT u.organization_id, u.id, jc.course_id, ${adminId}, ${dueDate}, ${journeyId}
