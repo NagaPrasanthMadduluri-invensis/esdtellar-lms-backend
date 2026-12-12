@@ -12,6 +12,13 @@ import { EmailFailureAlertsService } from '@/modules/reminders/email-failure-ale
 import { PasswordResetService } from '@/modules/auth/password-reset.service';
 import { WorkerWatchService } from '@/modules/alerts/watchdog.service';
 import { RetentionService } from '@/modules/retention/retention.service';
+import {
+  TUTOR_INGEST_QUEUE,
+  TUTOR_RECONCILE_QUEUE,
+  TutorIngestQueue,
+  type TutorIngestJob,
+} from '@/modules/ai-tutor/ingest/tutor-ingest.queue';
+import { TutorIngestService } from '@/modules/ai-tutor/ingest/tutor-ingest.service';
 
 import { OutboxDrainJob } from './outbox-drain.job';
 
@@ -63,6 +70,9 @@ export class PgBossService implements OnModuleInit, OnApplicationShutdown {
     private readonly retention: RetentionService,
     /** Heartbeat, API health check and incident clocks for the Cliq alerts (§10.50). */
     private readonly watch: WorkerWatchService,
+    /** AI tutor ingestion: the first on-demand queue (v2 docs/ai-tutor/02 §1). */
+    private readonly tutorIngest: TutorIngestService,
+    private readonly tutorQueue: TutorIngestQueue,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -79,8 +89,8 @@ export class PgBossService implements OnModuleInit, OnApplicationShutdown {
       // Its own schema, so pg-boss's tables never collide with ours and a
       // `\dt` in the app schema stays readable.
       schema: 'pgboss',
-      // Small: this process runs two cron jobs, not a job farm.
-      max: 2,
+      // Small: cron jobs plus two tutor-ingest reads at a time.
+      max: 4,
     });
 
     this.boss.on('error', (error: Error) => {
@@ -98,6 +108,7 @@ export class PgBossService implements OnModuleInit, OnApplicationShutdown {
     await this.registerWelcomeReconcile();
     await this.registerRetentionSweep();
     await this.registerWatch();
+    await this.registerTutorIngest();
 
     this.logger.log(
       'Worker started — email drain every minute, due-today at 08:00 and ' +
@@ -270,6 +281,44 @@ export class PgBossService implements OnModuleInit, OnApplicationShutdown {
       });
       await boss.schedule(queue, cron, undefined, { singletonKey: queue });
     }
+  }
+
+  /**
+   * AI tutor ingestion (v2 docs/ai-tutor/02 §1, §10).
+   *
+   * 'tutor-ingest' is the first ON-DEMAND queue here: the API sends one job
+   * per asset (`TutorIngestQueue`, singletonKey = asset_ref on a 'stately'
+   * queue, so repeated saves coalesce). Two reads at a time, one per
+   * organization (`group` = content owner org). A read that throws is retried
+   * by pg-boss (2 retries, backoff); a bad FILE is not an exception — it is
+   * recorded as 'failed' with a plain reason.
+   *
+   * 'tutor-ingest-reconcile' at 02:15 UTC catches up whatever a hook missed:
+   * stale sources deleted, changed or lost assets re-queued.
+   */
+  private async registerTutorIngest(): Promise<void> {
+    const boss = this.boss!;
+    await TutorIngestQueue.ensureQueue(boss);
+    this.tutorQueue.attachBoss(boss);
+    await boss.work<TutorIngestJob>(
+      TUTOR_INGEST_QUEUE,
+      { localConcurrency: 2, localGroupConcurrency: 1, batchSize: 1 },
+      async (jobs) => {
+        for (const job of jobs) await this.tutorIngest.process(job.data);
+      },
+    );
+
+    await boss.createQueue(TUTOR_RECONCILE_QUEUE);
+    await boss.work(TUTOR_RECONCILE_QUEUE, async () => {
+      try {
+        await this.tutorIngest.reconcile();
+      } catch (error) {
+        this.logger.warn(`${TUTOR_RECONCILE_QUEUE} failed: ${String(error)}`);
+      }
+    });
+    await boss.schedule(TUTOR_RECONCILE_QUEUE, '15 2 * * *', undefined, {
+      singletonKey: TUTOR_RECONCILE_QUEUE,
+    });
   }
 
   /**

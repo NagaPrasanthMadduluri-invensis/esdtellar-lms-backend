@@ -37,6 +37,7 @@ import { effectiveCompletionMethod, resolveCompletionSettings } from '@/common/l
 const LOW_COMPLETION_PCT = 40;
 import type { AuthenticatedUser } from '@/common/types/authenticated-request';
 import { MediaService } from '@/modules/media/media.service';
+import { TutorIngestQueue } from '@/modules/ai-tutor/ingest/tutor-ingest.queue';
 
 import { CoursesRepository } from './courses.repository';
 import { NotificationsService } from '@/modules/notifications/notifications.service';
@@ -72,6 +73,11 @@ export class CoursesService {
     private readonly activity: ActivityService,
     /** Best-effort (§8.4) — `notify` cannot throw. */
     private readonly notifications: NotificationsService,
+    /**
+     * AI tutor index (v2 docs/ai-tutor/02 §1). Never throws; awaited so a
+     * deactivated/moved lesson's chunks are gone before the response.
+     */
+    private readonly tutorIngest: TutorIngestQueue,
   ) {}
 
   /* ── Lesson content rules ── */
@@ -243,6 +249,7 @@ export class CoursesService {
         (await this.repository.nextResourceSortOrder(scope, lessonId)),
     });
 
+    await this.tutorIngest.enqueueLesson(lessonId, 'resource added');
     return { resource };
   }
 
@@ -255,6 +262,7 @@ export class CoursesService {
     );
 
     await this.repository.deleteResource(scope, resourceId);
+    await this.tutorIngest.removeResource(resourceId);
     // After the row, so nothing can leave a live row pointing at a dead object.
     await this.media.discardObject(resource.fileKey);
 
@@ -1182,6 +1190,7 @@ export class CoursesService {
     // Deleted between the read and the transaction.
     if (!created) throw new NotFoundException('Course not found');
 
+    await this.tutorIngest.enqueueCourse(created.id, 'course duplicated');
     await this.activity.record(scope, {
       type: 'course_duplicated',
       detail: `Duplicated "${source.name}" as "${name}"`,
@@ -1260,7 +1269,10 @@ export class CoursesService {
     this.assertNotSessionTraining(
       await this.repository.findSessionIdForModule(scope, moduleId),
     );
+    const existing = await this.repository.findModuleById(scope, moduleId);
     await this.repository.deleteModule(scope, moduleId);
+    // Its lessons are staged now: learners cannot open them, nor can the tutor.
+    if (existing) await this.tutorIngest.removeIneligibleInCourse(existing.courseId);
     return { message: 'Module deleted' };
   }
 
@@ -1369,6 +1381,7 @@ export class CoursesService {
       sortOrder,
     );
     if (!updated) throw new NotFoundException('Lesson not found');
+    await this.tutorIngest.enqueueLesson(lessonId, 'lesson moved');
     return { lesson: { ...updated, staged: updated.moduleId === null } };
   }
 
@@ -1530,6 +1543,7 @@ export class CoursesService {
       await this.scorm.claimPackage(scope, lesson.scormPackageId);
     }
 
+    await this.tutorIngest.enqueueLesson(lesson.id, 'lesson created');
     return { lesson };
   }
 
@@ -1707,6 +1721,8 @@ export class CoursesService {
       await this.scorm.claimPackage(scope, lesson.scormPackageId);
     }
 
+    // Re-reads what changed; a lesson made inactive loses its chunks now.
+    await this.tutorIngest.enqueueLesson(lessonId, 'lesson updated');
     return { lesson };
   }
 
@@ -1719,6 +1735,7 @@ export class CoursesService {
     const lesson = await this.repository.findLessonById(scope, lessonId);
     const resources = await this.repository.listResourcesForKeys(scope, lessonId);
     await this.repository.deleteLesson(scope, lessonId);
+    await this.tutorIngest.removeLesson(lessonId);
     // Then drop each object, AFTER the rows are gone, and only when no other
     // row still names it: a duplicated course shares these files (0113).
     // Best-effort: a storage hiccup must not block deleting the lesson (§8.4).

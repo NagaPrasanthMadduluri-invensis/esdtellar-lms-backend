@@ -1,0 +1,70 @@
+import { lessonIndexable, parseAssetRef, planLesson, planResource, REASONS, type LessonPlanRow, type ResourcePlanRow } from './asset-plan';
+
+const lesson = (over: Partial<LessonPlanRow> = {}): LessonPlanRow => ({
+  id: 12, organizationId: 7, courseId: 3, moduleId: 4, title: 'L', contentType: 'text', contentUrl: null,
+  videoKey: null, captionKey: null, documentKey: null, documentName: null, documentMime: null,
+  bodyMd5: 'abc', isActive: 1, scormPackageId: null, ...over,
+});
+const res = (over: Partial<ResourcePlanRow> = {}): ResourcePlanRow => ({
+  id: 5, lessonId: 12, courseId: 3, organizationId: 7, title: 'Handout', source: 'upload',
+  fileKey: 'lessons/12/resource/x.pdf', fileName: 'handout.pdf', mimeType: 'application/pdf', url: null, ...over,
+});
+
+describe('asset plan', () => {
+  it('plans nothing for inactive, staged, quiz or session lessons', () => {
+    expect(planLesson(lesson({ isActive: 0 }))).toEqual([]);
+    expect(planLesson(lesson({ moduleId: null }))).toEqual([]);
+    expect(planLesson(lesson({ contentType: 'quiz' }))).toEqual([]);
+    expect(planLesson(lesson({ contentType: 'session' }))).toEqual([]);
+    expect(lessonIndexable(lesson())).toBe(true);
+  });
+
+  it('a text lesson is its body; the version follows the body hash', () => {
+    const [a] = planLesson(lesson());
+    expect(a).toEqual(expect.objectContaining({ assetRef: 'lesson:12:body', contentType: 'article', read: { kind: 'article' }, organizationId: 7, courseId: 3, moduleId: 4, lessonId: 12 }));
+    expect(planLesson(lesson({ bodyMd5: 'def' }))[0].sourceVersion).not.toBe(a.sourceVersion);
+    expect(planLesson(lesson({ bodyMd5: null }))).toEqual([]);
+  });
+
+  it('a video is read through its captions, else marked unsupported with a plain reason', () => {
+    expect(planLesson(lesson({ contentType: 'video', captionKey: 'k.vtt', videoKey: 'v.mp4' }))[0]).toEqual(
+      expect.objectContaining({ assetRef: 'lesson:12:captions', contentType: 'video', read: { kind: 'captions', key: 'k.vtt' } }),
+    );
+    expect(planLesson(lesson({ contentType: 'video', videoKey: 'v.mp4' }))[0].read).toEqual({ kind: 'unsupported', reason: REASONS.videoNoCaptions });
+    expect(planLesson(lesson({ contentType: 'video', contentUrl: 'https://youtu.be/x' }))[0]).toEqual(
+      expect.objectContaining({ assetRef: 'lesson:12:link', read: { kind: 'unsupported', reason: REASONS.externalVideo } }),
+    );
+  });
+
+  it('documents: PDF and text files are read; Office, images, SCORM and links are unsupported', () => {
+    const doc = (mime: string, name: string) =>
+      planLesson(lesson({ contentType: 'pdf', documentKey: 'd', documentMime: mime, documentName: name }))[0];
+    expect(doc('application/pdf', 'a.pdf').read).toEqual({ kind: 'pdf', key: 'd' });
+    expect(doc('text/plain', 'a.txt').read).toEqual({ kind: 'text', key: 'd', csv: false });
+    expect(doc('text/csv', 'a.csv').read).toEqual({ kind: 'text', key: 'd', csv: true });
+    expect(doc('application/vnd.openxmlformats-officedocument.presentationml.presentation', 'a.pptx')).toEqual(
+      expect.objectContaining({ contentType: 'slides', read: { kind: 'unsupported', reason: REASONS.slides } }),
+    );
+    expect(doc('image/png', 'a.png').read).toEqual({ kind: 'unsupported', reason: REASONS.image });
+    expect(doc('application/pdf', 'Answer key.pdf').read).toEqual({ kind: 'quarantined', reason: REASONS.answerKeyFile });
+    expect(planLesson(lesson({ contentType: 'scorm', scormPackageId: 9 }))[0].read).toEqual({ kind: 'unsupported', reason: REASONS.scorm });
+    expect(planLesson(lesson({ contentType: 'link', contentUrl: 'https://example.test' }))[0].read).toEqual({ kind: 'unsupported', reason: REASONS.link });
+  });
+
+  it("includes the lesson's own resources; course files plan on their own", () => {
+    const assets = planLesson(lesson(), [res(), res({ id: 6, lessonId: 99 })]);
+    expect(assets.map((a) => a.assetRef)).toEqual(['lesson:12:body', 'resource:5']);
+    expect(assets[1]).toEqual(expect.objectContaining({ contentType: 'pdf', moduleId: 4, lessonId: 12 }));
+    const cf = planResource(res({ lessonId: null, id: 8, fileName: 'Instructor notes.pdf' }));
+    expect(cf).toEqual(expect.objectContaining({ assetRef: 'course_resource:8', lessonId: null, moduleId: null }));
+    expect(cf.read.kind).toBe('quarantined');
+    expect(planResource(res({ source: 'link', fileKey: null, url: 'https://x' })).read).toEqual({ kind: 'unsupported', reason: REASONS.link });
+  });
+
+  it('parses asset refs back to their owner', () => {
+    expect(parseAssetRef('lesson:12:body')).toEqual({ owner: 'lesson', lessonId: 12 });
+    expect(parseAssetRef('resource:5')).toEqual({ owner: 'resource', resourceId: 5 });
+    expect(parseAssetRef('course_resource:8')).toEqual({ owner: 'course_resource', resourceId: 8 });
+    expect(parseAssetRef('scorm:1:x')).toBeNull();
+  });
+});

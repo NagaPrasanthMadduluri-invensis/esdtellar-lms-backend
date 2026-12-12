@@ -10,6 +10,7 @@ import { PgBossService } from './modules/email/queue/pg-boss.service';
 import { RemindersModule } from './modules/reminders/reminders.module';
 import { RetentionModule } from './modules/retention/retention.module';
 import { AlertsModule } from './modules/alerts/alerts.module';
+import { TutorIngestWorkerModule } from './modules/ai-tutor/ingest/tutor-ingest-worker.module';
 
 /**
  * The worker's root module.
@@ -59,6 +60,9 @@ import { AlertsModule } from './modules/alerts/alerts.module';
      * routed.
      */
     AuthModule,
+    // AI tutor ingestion: the 'tutor-ingest' consumer and the nightly
+    // reconcile (v2 docs/ai-tutor/02 §1). Pulls MediaModule for R2.
+    TutorIngestWorkerModule,
   ],
   providers: [PgBossService],
 })

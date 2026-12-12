@@ -1,0 +1,114 @@
+import { Injectable, NotFoundException } from '@nestjs/common';
+
+import type { OrgScope } from '@/database/org-scope';
+
+import { lessonIndexable } from '../ingest/asset-plan';
+import { readinessSummary, sourceLabel, type ReadinessSourceFacts } from './readiness-summary';
+import {
+  TutorReadinessRepository,
+  type ReadinessLessonRow,
+  type ReadinessSourceRow,
+} from './tutor-readiness.repository';
+
+/**
+ * What the AI tutor can read, per lesson and per course, in plain words for
+ * the L&D admin (v2 docs/ai-tutor/02 §9). Read-only; content scope.
+ */
+@Injectable()
+export class TutorReadinessService {
+  constructor(private readonly repository: TutorReadinessRepository) {}
+
+  private facts(r: ReadinessSourceRow): ReadinessSourceFacts {
+    return {
+      assetRef: r.asset_ref,
+      contentType: r.content_type,
+      status: r.status,
+      chunkCount: Number(r.chunk_count),
+      quarantinedBlocks: Number(r.quarantined_blocks),
+      suspiciousBlocks: Number(r.suspicious_blocks),
+      pages: Number(r.pages),
+      sections: Number(r.sections),
+      seconds: Number(r.seconds),
+      documentName: r.document_name,
+      fileName: r.file_name,
+      resourceTitle: r.resource_title,
+      resourceSource: r.resource_source,
+    };
+  }
+
+  private shapeSources(rows: ReadinessSourceRow[]) {
+    return rows.map((r) => {
+      const f = this.facts(r);
+      return {
+        asset_ref: r.asset_ref,
+        content_type: r.content_type,
+        label: sourceLabel(f),
+        status: r.status,
+        status_reason: r.status_reason,
+        chunk_count: f.chunkCount,
+        quarantined_blocks: f.quarantinedBlocks,
+        suspicious_blocks: f.suspiciousBlocks,
+        indexed_at: r.indexed_at,
+      };
+    });
+  }
+
+  private lessonSummary(lesson: ReadinessLessonRow, rows: ReadinessSourceRow[]): string {
+    if (['quiz', 'session'].includes(lesson.content_type)) {
+      return 'Quizzes and live sessions are never given to the tutor.';
+    }
+    if (!lessonIndexable({ isActive: Number(lesson.is_active), moduleId: lesson.module_id, contentType: lesson.content_type })) {
+      return "Learners can't open this lesson (it is hidden or not in a module), so the tutor doesn't read it.";
+    }
+    return readinessSummary(rows.map((r) => this.facts(r)));
+  }
+
+  async lesson(scope: OrgScope, lessonId: number) {
+    const lesson = await this.repository.lesson(scope, lessonId);
+    if (!lesson) throw new NotFoundException('Lesson not found');
+    const rows = await this.repository.sourcesOfLessons(scope, [lesson.id]);
+    return {
+      lesson_id: Number(lesson.id),
+      sources: this.shapeSources(rows),
+      summary: this.lessonSummary(lesson, rows),
+    };
+  }
+
+  async course(scope: OrgScope, courseId: number) {
+    const course = await this.repository.course(scope, courseId);
+    if (!course) throw new NotFoundException('Course not found');
+    const [lessons, files, enabled] = await Promise.all([
+      this.repository.lessonsOfCourse(scope, course.id),
+      this.repository.courseFileSources(scope, course.id),
+      this.repository.tutorEnabled(scope.organizationId),
+    ]);
+    const rows = await this.repository.sourcesOfLessons(scope, lessons.map((l) => Number(l.id)));
+    const byLesson = new Map<number, ReadinessSourceRow[]>();
+    for (const r of rows) {
+      const list = byLesson.get(Number(r.lesson_id)) ?? [];
+      list.push(r);
+      byLesson.set(Number(r.lesson_id), list);
+    }
+    const all = [...rows, ...files].map((r) => this.facts(r));
+    return {
+      course_id: Number(course.id),
+      tutor_enabled: enabled,
+      summary: readinessSummary(all, 'this course'),
+      lessons: lessons.map((l) => {
+        const own = byLesson.get(Number(l.id)) ?? [];
+        return {
+          lesson_id: Number(l.id),
+          title: l.title,
+          module_title: l.module_title,
+          content_type: l.content_type,
+          sources: this.shapeSources(own),
+          summary: this.lessonSummary(l, own),
+        };
+      }),
+      course_files: {
+        sources: this.shapeSources(files),
+        summary: files.length ? readinessSummary(files.map((r) => this.facts(r)), "this course's files") : null,
+      },
+    };
+  }
+}

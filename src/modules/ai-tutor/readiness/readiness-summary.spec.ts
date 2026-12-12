@@ -1,0 +1,42 @@
+import { readinessSummary, sourceLabel, type ReadinessSourceFacts } from './readiness-summary';
+
+const src = (over: Partial<ReadinessSourceFacts>): ReadinessSourceFacts => ({
+  assetRef: 'lesson:1:body', contentType: 'article', status: 'ready', chunkCount: 3,
+  quarantinedBlocks: 0, suspiciousBlocks: 0, pages: 0, sections: 0, seconds: 0, ...over,
+});
+
+describe('tutor readiness wording', () => {
+  it('labels each source plainly', () => {
+    expect(sourceLabel(src({}))).toBe('Lesson text');
+    expect(sourceLabel(src({ assetRef: 'lesson:1:captions', contentType: 'video' }))).toBe('Captions');
+    expect(sourceLabel(src({ assetRef: 'lesson:1:document', contentType: 'pdf', documentName: 'handbook.pdf' }))).toBe('PDF: handbook.pdf');
+    expect(sourceLabel(src({ assetRef: 'resource:4', contentType: 'slides', fileName: 'deck.pptx' }))).toBe('Slides: deck.pptx');
+    expect(sourceLabel(src({ assetRef: 'course_resource:4', contentType: 'document', resourceSource: 'link', resourceTitle: 'Vendor site' }))).toBe('Link: Vendor site');
+    expect(sourceLabel(src({ assetRef: 'lesson:1:link', contentType: 'video' }))).toBe('Web link');
+  });
+
+  it('says what can be read and what was left out', () => {
+    expect(readinessSummary([
+      src({ contentType: 'pdf', assetRef: 'lesson:1:document', pages: 12, quarantinedBlocks: 2 }),
+    ])).toBe('The tutor can read 12 pages · 2 left out (answer key)');
+    expect(readinessSummary([
+      src({ sections: 3 }),
+      src({ assetRef: 'lesson:1:captions', contentType: 'video', seconds: 301 }),
+      src({ assetRef: 'resource:2', status: 'unsupported', chunkCount: 0 }),
+      src({ assetRef: 'resource:3', status: 'queued', chunkCount: 0 }),
+      src({ assetRef: 'resource:4', status: 'partial', pages: 2, contentType: 'pdf', suspiciousBlocks: 1 }),
+    ])).toBe(
+      "The tutor can read 2 pages, 3 sections and 6 minutes of captions · still reading 1 item · 1 item it can't read yet · 1 item read in part · 1 passage flagged as possible instructions to an AI",
+    );
+  });
+
+  it('nothing readable / nothing read yet', () => {
+    expect(readinessSummary([])).toBe("The tutor hasn't read this lesson yet.");
+    expect(readinessSummary([src({ status: 'unsupported', chunkCount: 0 }), src({ status: 'failed', chunkCount: 0 })])).toBe(
+      "The tutor can't read anything in this lesson yet · 1 item it can't read yet · 1 item failed",
+    );
+    expect(readinessSummary([src({ status: 'skipped_too_large', chunkCount: 0 })], 'this course')).toBe(
+      "The tutor can't read anything in this course yet · 1 file too large",
+    );
+  });
+});

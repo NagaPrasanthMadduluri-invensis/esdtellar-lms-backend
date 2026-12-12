@@ -32,6 +32,7 @@ import {
   type VideoProgressDto,
 } from './dto/media.dto';
 import { OverdueLockService } from '@/modules/due-date-extensions/overdue-lock.service';
+import { TutorIngestQueue } from '@/modules/ai-tutor/ingest/tutor-ingest.queue';
 
 const EXTENSION_FOR_TYPE: Record<string, string> = {
   'video/mp4': 'mp4',
@@ -51,6 +52,8 @@ export class MediaService {
     private readonly gate: JourneyGateService,
     private readonly config: ConfigService,
     private readonly overdueLock: OverdueLockService,
+    /** AI tutor index: captions are what it reads of a video (never throws). */
+    private readonly tutorIngest: TutorIngestQueue,
   ) {}
 
   /* ─────────────────────────────────────────────
@@ -383,6 +386,7 @@ export class MediaService {
       await this.discardObject(previousKey);
     }
 
+    await this.tutorIngest.enqueueLesson(lessonId, 'video uploaded');
     return { ok: true, key: dto.key, sizeBytes: stat.size };
   }
 
@@ -393,6 +397,7 @@ export class MediaService {
 
     await this.repository.setVideoKey(scope, lessonId, null);
     await this.discardObject(lesson.video_key);
+    await this.tutorIngest.enqueueLesson(lessonId, 'video removed');
     return { ok: true };
   }
 
@@ -440,6 +445,7 @@ export class MediaService {
       await this.discardObject(previousKey);
     }
 
+    await this.tutorIngest.enqueueLesson(lessonId, 'captions uploaded');
     return { ok: true, key };
   }
 
@@ -450,6 +456,7 @@ export class MediaService {
 
     await this.repository.setCaptionKey(scope, lessonId, null);
     await this.discardObject(lesson.caption_key);
+    await this.tutorIngest.enqueueLesson(lessonId, 'captions removed');
     return { ok: true };
   }
 

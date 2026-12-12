@@ -265,6 +265,17 @@ export interface AppConfig {
     timeoutMs: number;
     maxOutputTokens: number;
     appTitle: string;
+    /**
+     * The AI tutor's embedding model (AI_EMBEDDING_MODEL) and its vector size
+     * (AI_EMBEDDING_DIMS, sent as `dimensions`). The size must match the
+     * `ai_content_chunks.embedding` column (migration 0125). Without the column
+     * (no pgvector) or with no model, the tutor indexes for keyword search only.
+     */
+    embeddingModel: string;
+    embeddingDims: number;
+    /** Tutor ingestion limits (v2 docs/ai-tutor/02 §10). */
+    tutorMaxPdfPages: number;
+    tutorMaxChunksPerAsset: number;
   };
 }
 
@@ -295,6 +306,12 @@ export const EMAIL_CONSTANTS = {
    */
   maxRecipientsPerNotify: 200,
 } as const;
+
+/** A positive whole number from the environment, else the fallback ('TBD' → fallback). */
+function positiveIntOr(raw: string | undefined, fallback: number): number {
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
 
 /**
  * Splits `CLIENT_ORIGIN` into the list CORS accepts.
@@ -467,5 +484,12 @@ export default (): AppConfig => ({
     // reasoning plus a structured recommendation; raise it for longer outputs.
     maxOutputTokens: Number(process.env.AI_MAX_OUTPUT_TOKENS ?? 3000),
     appTitle: process.env.AI_APP_TITLE ?? 'Spectra LMS',
+    // AI tutor content index (v2 docs/ai-tutor/02). Sent with `dimensions`;
+    // the size must equal the vector(1536) column of migration 0125. An empty
+    // or 'TBD' model means keyword search only, never an error.
+    embeddingModel: (process.env.AI_EMBEDDING_MODEL ?? 'google/gemini-embedding-001').trim(),
+    embeddingDims: positiveIntOr(process.env.AI_EMBEDDING_DIMS, 1536),
+    tutorMaxPdfPages: positiveIntOr(process.env.TUTOR_MAX_PDF_PAGES, 300),
+    tutorMaxChunksPerAsset: positiveIntOr(process.env.TUTOR_MAX_CHUNKS_PER_ASSET, 2000),
   },
 });

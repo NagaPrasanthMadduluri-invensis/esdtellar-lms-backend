@@ -5,6 +5,7 @@ import { SeatsModule } from '@/modules/seats/seats.module';
 import { OrgOptionsModule } from '@/modules/org-options/org-options.module';
 import { PasswordResetModule } from '@/modules/auth/password-reset.module';
 import { SurveysModule } from '@/modules/surveys/surveys.module';
+import { TutorIngestModule } from '@/modules/ai-tutor/ingest/tutor-ingest.module';
 
 import { AdminOrganizationController } from './admin-organization.controller';
 import { OrganizationsRepository } from './organizations.repository';
@@ -30,7 +31,7 @@ import { PlatformOrganizationsController } from './platform-organizations.contro
 @Module({
   // PasswordResetModule and SurveysModule depend on nothing that reaches
   // back here, so neither can form a cycle (see each module's docblock).
-  imports: [BillingModule, SeatsModule, OrgOptionsModule, PasswordResetModule, SurveysModule],
+  imports: [BillingModule, SeatsModule, OrgOptionsModule, PasswordResetModule, SurveysModule, TutorIngestModule],
   controllers: [
     PlatformOrganizationsController,
     PlatformAnalyticsController,

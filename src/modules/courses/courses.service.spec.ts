@@ -19,7 +19,7 @@ function make(course: Record<string, unknown> | null) {
     courseEmailFacts: jest.fn().mockResolvedValue({ lessonCount: 0, totalMinutes: 0, assessmentCount: 0, journeyTitles: null }),
   };
   const media = { discardCourseThumbnail: jest.fn().mockResolvedValue(undefined) };
-  const service = new CoursesService(repository as never, media as never, {} as never, { record: jest.fn() } as never, { notify: jest.fn(), adminsWithPermission: jest.fn().mockResolvedValue([1]) } as never);
+  const service = new CoursesService(repository as never, media as never, {} as never, { record: jest.fn() } as never, { notify: jest.fn(), adminsWithPermission: jest.fn().mockResolvedValue([1]) } as never, { enqueueLesson: jest.fn(), enqueueCourse: jest.fn(), removeLesson: jest.fn() } as never);
   return { service, repository, media };
 }
 

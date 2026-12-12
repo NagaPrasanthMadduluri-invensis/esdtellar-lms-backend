@@ -11,6 +11,7 @@ import type { CreateResourceDto } from '@/modules/courses/dto/course.dto';
 import { JourneyGateService } from '@/modules/journeys/journey-gate.service';
 import { MediaService } from '@/modules/media/media.service';
 import { R2StorageService } from '@/modules/media/storage/r2-storage.service';
+import { TutorIngestQueue } from '@/modules/ai-tutor/ingest/tutor-ingest.queue';
 
 import { CourseResourcesRepository, type CourseResourceSqlRow } from './course-resources.repository';
 
@@ -36,6 +37,8 @@ export class CourseResourcesService {
     private readonly storage: R2StorageService,
     private readonly config: ConfigService,
     private readonly gate: JourneyGateService,
+    /** AI tutor index (never throws). */
+    private readonly tutorIngest: TutorIngestQueue,
   ) {}
 
   /** The response shape — snake_case, as `GET` lists it. Never the key. */
@@ -122,6 +125,7 @@ export class CourseResourcesService {
       url: isUpload ? null : (dto.url as string),
       sortOrder: dto.sort_order ?? (await this.repository.nextSortOrder(scope, courseId)),
     });
+    await this.tutorIngest.enqueueCourseResource(created.id, 'course file added');
 
     return {
       resource: this.shape({
@@ -146,6 +150,7 @@ export class CourseResourcesService {
     this.assertEditable(resource);
 
     await this.repository.delete(scope, resourceId);
+    await this.tutorIngest.removeCourseResource(resourceId);
     // After the row, so nothing can leave a live row pointing at a dead object.
     await this.media.discardObject(resource.file_key);
 
