@@ -27,14 +27,27 @@ describe('asset plan', () => {
     expect(planLesson(lesson({ bodyMd5: null }))).toEqual([]);
   });
 
-  it('a video is read through its captions, else marked unsupported with a plain reason', () => {
-    expect(planLesson(lesson({ contentType: 'video', captionKey: 'k.vtt', videoKey: 'v.mp4' }))[0]).toEqual(
+  it('a video is read through its captions when it has them, else through its speech and screen', () => {
+    expect(planLesson(lesson({ contentType: 'video', captionKey: 'k.vtt', videoKey: 'v.mp4' }))).toEqual([
       expect.objectContaining({ assetRef: 'lesson:12:captions', contentType: 'video', read: { kind: 'captions', key: 'k.vtt' } }),
-    );
-    expect(planLesson(lesson({ contentType: 'video', videoKey: 'v.mp4' }))[0].read).toEqual({ kind: 'unsupported', reason: REASONS.videoNoCaptions });
+    ]);
+    const bare = planLesson(lesson({ contentType: 'video', videoKey: 'v.mp4' }))[0];
+    expect(bare).toEqual(expect.objectContaining({ assetRef: 'lesson:12:video', contentType: 'video', read: { kind: 'media', key: 'v.mp4', media: 'video' } }));
+    expect(bare.sourceVersion).toBe('i1|video|v.mp4|v1');
     expect(planLesson(lesson({ contentType: 'video', contentUrl: 'https://youtu.be/x' }))[0]).toEqual(
       expect.objectContaining({ assetRef: 'lesson:12:link', read: { kind: 'unsupported', reason: REASONS.externalVideo } }),
     );
+    expect(REASONS.externalVideo).toMatch(/Upload the video file/);
+    expect(planLesson(lesson({ contentType: 'video', contentUrl: 'https://cdn.example.test/a.mp4' }))[0].read).toEqual({ kind: 'unsupported', reason: REASONS.videoLink });
+  });
+
+  it('video and audio files attached as resources are read like a caption-free video', () => {
+    const res = (mime: string, name: string) =>
+      planLesson(lesson(), [{ id: 5, lessonId: 12, courseId: 3, organizationId: 7, title: 'Talk', source: 'upload', fileKey: 'r', fileName: name, mimeType: mime, url: null }])
+        .find((a) => a.assetRef === 'resource:5')!;
+    expect(res('audio/mpeg', 'talk.mp3')).toEqual(expect.objectContaining({ contentType: 'audio', read: { kind: 'media', key: 'r', media: 'audio' } }));
+    expect(res('video/mp4', 'demo.mp4')).toEqual(expect.objectContaining({ contentType: 'video', read: { kind: 'media', key: 'r', media: 'video' } }));
+    expect(res('', 'answer-key walkthrough.mp4').read.kind).toBe('quarantined');
   });
 
   it('documents: PDF and text files are read; Office, images, SCORM and links are unsupported', () => {

@@ -8,6 +8,7 @@ import { planLesson, planResource, type PlannedAsset } from './asset-plan';
 import { ChunkWriter } from './chunk-writer';
 import { nativeRequire } from './native-require';
 import { TutorIngestRepository, type StoredSource } from './tutor-ingest.repository';
+import { VIDEO_QUEUES, type VideoJob, type VideoQueueName } from './video/video.types';
 
 /** The on-demand job queue (the first `boss.send` in this codebase). */
 export const TUTOR_INGEST_QUEUE = 'tutor-ingest';
@@ -80,6 +81,16 @@ export class TutorIngestQueue implements OnApplicationShutdown {
       expireInSeconds: 15 * 60,
       deleteAfterSeconds: 7 * 24 * 3600,
     });
+    // Reading a video without captions (docs-notes/INGEST-NOTES.md "Videos
+    // without captions"). All 'stately' with singletonKey = the video's cache
+    // key (+ part/batch), so a re-send while one is queued is a no-op.
+    const week = 7 * 24 * 3600;
+    // The one ffmpeg pass over the file: a 3-hour video decodes in ~12 min.
+    await boss.createQueue(VIDEO_QUEUES.prepare, { policy: 'stately', retryLimit: 2, retryDelay: 60, retryBackoff: true, expireInSeconds: 45 * 60, deleteAfterSeconds: week });
+    // One 10-minute audio part / one batch of 8 frames: a 120 s HTTP timeout per call.
+    await boss.createQueue(VIDEO_QUEUES.transcribe, { policy: 'stately', retryLimit: 3, retryDelay: 60, retryBackoff: true, expireInSeconds: 5 * 60, deleteAfterSeconds: week });
+    await boss.createQueue(VIDEO_QUEUES.frames, { policy: 'stately', retryLimit: 3, retryDelay: 60, retryBackoff: true, expireInSeconds: 5 * 60, deleteAfterSeconds: week });
+    await boss.createQueue(VIDEO_QUEUES.assemble, { policy: 'stately', retryLimit: 2, retryDelay: 60, retryBackoff: true, expireInSeconds: 15 * 60, deleteAfterSeconds: week });
   }
 
   /** The worker hands over its running instance; no second client is started. */
@@ -140,6 +151,25 @@ export class TutorIngestQueue implements OnApplicationShutdown {
       .catch((error: unknown) => this.logger.warn(`Could not queue ${asset.assetRef}: ${String(error)}`))
       .finally(() => this.inFlight.delete(p));
     this.inFlight.add(p);
+  }
+
+  /**
+   * Send one step of a video read. Never throws: a lost send is caught up by
+   * the nightly reconcile, which re-sends whatever a video's plan still lacks.
+   */
+  sendVideoJob(name: VideoQueueName, job: VideoJob, organizationId: number): Promise<void> {
+    const p: Promise<void> = (async () => {
+      const boss = await this.boss();
+      if (!boss) return;
+      await boss.send(name, job, {
+        singletonKey: job.index === undefined ? job.key : `${job.key}#${job.index}`,
+        group: { id: String(organizationId) },
+      });
+    })()
+      .catch((error: unknown) => this.logger.warn(`Could not queue ${name}: ${String(error)}`))
+      .finally(() => this.inFlight.delete(p));
+    this.inFlight.add(p);
+    return p;
   }
 
   /** Wait for sends started by this process (tests, shutdown). */

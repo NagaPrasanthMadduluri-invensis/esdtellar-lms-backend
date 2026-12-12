@@ -5,7 +5,7 @@ import type { AiJsonSchema } from '@/modules/ai/ai-client.service';
  * answer records `TUTOR_PROMPT_VERSION`, so a later change can be traced.
  * The browser never sends prompt text; everything here is built server-side.
  */
-export const TUTOR_PROMPT_VERSION = 'tutor-2026-12-12.2';
+export const TUTOR_PROMPT_VERSION = 'tutor-2026-12-12.3';
 
 export type TutorMode = 'tutor' | 'hint_only';
 
@@ -35,6 +35,9 @@ const CITING = [
   '- Every factual sentence must be supported by at least one excerpt. Put the excerpt\'s handle right after the',
   '  sentence, like this: [[c2]]. Use only handles that appear in this message. Never write a time, page, slide or',
   '  section number yourself; the handle is enough.',
+  '- A video excerpt may mark what was on screen with [On screen at MM:SS · kind] and pictures with [Picture at MM:SS].',
+  '  When you quote on-screen text, say it was "on screen at MM:SS", copying the time from that marker exactly. Never',
+  '  write a time that is not given in a marker.',
   '- If the excerpts only partly answer the question, answer the part they cover, say clearly which part the lesson',
   '  does not cover, and do not fill the gap.',
   `- If the excerpts do not answer the question at all, or the question is not about this course (personal advice,`,

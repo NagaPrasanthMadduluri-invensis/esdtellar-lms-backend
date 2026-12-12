@@ -3,8 +3,9 @@
  * Pure: the same plan drives the enqueue hooks, the worker and the nightly
  * reconcile, so the three can never disagree (v2 docs/ai-tutor/01 §4, 02 §1).
  *
- * Phase 1 reads text only: article bodies, WebVTT captions, PDFs, plain
- * .txt/.csv files and SCORM / xAPI / cmi5 packages (doc 08). Everything else still gets a source row — status
+ * Reads article bodies, WebVTT captions, PDFs, plain .txt/.csv files, SCORM /
+ * xAPI / cmi5 packages (doc 08), and video / audio files without captions
+ * (their speech and screen, video/). Everything else still gets a source row — status
  * 'unsupported' with a plain reason — so admins can see what the tutor cannot
  * read yet. Quiz and session lessons are never planned at all (02 §9), nor are
  * inactive or staged (no module) lessons.
@@ -16,6 +17,7 @@ import { isDocumentLike } from '@/common/lesson-content';
 
 import { isQuarantineFileName } from './quarantine';
 import { SCORM_READER_VERSION } from './scorm/scorm.types';
+import { VIDEO_READER_VERSION } from './video/video.types';
 
 /**
  * Bumped when an extractor changes what it produces: every stored
@@ -73,6 +75,8 @@ export type ReadPlan =
   | { kind: 'pdf'; key: string }
   | { kind: 'text'; key: string; csv: boolean }
   | { kind: 'scorm'; packageId: number; storagePrefix: string; title: string; entryPoint: string | null }
+  /** A stored video or audio file without captions: speech + screen (video/). */
+  | { kind: 'media'; key: string; media: 'video' | 'audio' }
   | { kind: 'unsupported'; reason: string }
   | { kind: 'quarantined'; reason: string };
 
@@ -92,8 +96,8 @@ const v = (...parts: Array<string | number | null | undefined>) =>
   [INGEST_VERSION, ...parts.map((p) => (p === null || p === undefined ? '' : String(p)))].join('|');
 
 export const REASONS = {
-  videoNoCaptions: "The tutor can't watch videos without captions yet. Upload captions to this lesson and it will read them.",
-  externalVideo: "The tutor can't see inside videos on YouTube, Vimeo or other sites. Upload the video with captions instead.",
+  externalVideo: "The tutor can't watch videos on YouTube, Vimeo or other sites. Upload the video file to this lesson instead and the tutor will read its speech and screen.",
+  videoLink: "The tutor can't open videos from a web link. Upload the video file to this lesson instead and the tutor will read its speech and screen.",
   link: "The tutor can't open web links.",
   scormNone: "This lesson has no package yet.",
   scormLocal: "This package was uploaded before packages were kept in cloud storage. Upload it again so the tutor can read it.",
@@ -107,7 +111,7 @@ export const REASONS = {
 
 const EXTERNAL_VIDEO = /(?:youtube\.com|youtu\.be|vimeo\.com|wistia\.|loom\.com|dailymotion\.com)/i;
 
-type FileKind = 'pdf' | 'txt' | 'csv' | 'slides' | 'word' | 'sheet' | 'image' | 'other';
+type FileKind = 'pdf' | 'txt' | 'csv' | 'slides' | 'word' | 'sheet' | 'image' | 'video' | 'audio' | 'other';
 
 export function fileKind(mime: string | null | undefined, name: string | null | undefined): FileKind {
   const m = (mime ?? '').toLowerCase();
@@ -119,6 +123,8 @@ export function fileKind(mime: string | null | undefined, name: string | null | 
   if (m.includes('word') || m.includes('opendocument.text') || ['doc', 'docx', 'odt', 'rtf'].includes(ext)) return 'word';
   if (m.includes('sheet') || m.includes('excel') || ['xls', 'xlsx', 'ods'].includes(ext)) return 'sheet';
   if (m.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'svg'].includes(ext)) return 'image';
+  if (m.startsWith('video/') || ['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'wmv'].includes(ext)) return 'video';
+  if (m.startsWith('audio/') || ['mp3', 'm4a', 'wav', 'aac', 'ogg', 'oga', 'opus', 'flac', 'wma'].includes(ext)) return 'audio';
   return 'other';
 }
 
@@ -129,7 +135,8 @@ function readFile(key: string, mime: string | null, name: string | null, ...name
 } {
   const kind = fileKind(mime, name);
   const contentType: TutorContentType =
-    kind === 'pdf' ? 'pdf' : kind === 'slides' ? 'slides' : kind === 'image' ? 'image' : 'document';
+    kind === 'pdf' ? 'pdf' : kind === 'slides' ? 'slides' : kind === 'image' ? 'image'
+      : kind === 'video' ? 'video' : kind === 'audio' ? 'audio' : 'document';
   if (isQuarantineFileName(name, ...names)) return { contentType, read: { kind: 'quarantined', reason: REASONS.answerKeyFile } };
   switch (kind) {
     case 'pdf': return { contentType, read: { kind: 'pdf', key } };
@@ -139,6 +146,8 @@ function readFile(key: string, mime: string | null, name: string | null, ...name
     case 'word': return { contentType, read: { kind: 'unsupported', reason: REASONS.word } };
     case 'sheet': return { contentType, read: { kind: 'unsupported', reason: REASONS.sheet } };
     case 'image': return { contentType, read: { kind: 'unsupported', reason: REASONS.image } };
+    case 'video':
+    case 'audio': return { contentType, read: { kind: 'media', key, media: kind } };
     default: return { contentType, read: { kind: 'unsupported', reason: REASONS.other } };
   }
 }
@@ -170,9 +179,10 @@ export function planLesson(l: LessonPlanRow, resources: ResourcePlanRow[] = []):
     if (l.captionKey) {
       out.push({ ...base, assetRef: assetRef.lessonCaptions(l.id), contentType: 'video', sourceVersion: v('captions', l.captionKey), read: { kind: 'captions', key: l.captionKey } });
     } else if (l.videoKey) {
-      out.push({ ...base, assetRef: extraAssetRef.lessonVideo(l.id), contentType: 'video', sourceVersion: v('video', l.videoKey), read: { kind: 'unsupported', reason: REASONS.videoNoCaptions } });
+      // No captions: the video's own speech and screen (captions win when present: cheaper and exact).
+      out.push({ ...base, assetRef: extraAssetRef.lessonVideo(l.id), contentType: 'video', sourceVersion: v('video', l.videoKey, VIDEO_READER_VERSION), read: { kind: 'media', key: l.videoKey, media: 'video' } });
     } else if (l.contentUrl) {
-      out.push(linkAsset('video', EXTERNAL_VIDEO.test(l.contentUrl) ? REASONS.externalVideo : REASONS.videoNoCaptions));
+      out.push(linkAsset('video', EXTERNAL_VIDEO.test(l.contentUrl) ? REASONS.externalVideo : REASONS.videoLink));
     }
   } else if (type === 'scorm') {
     // Packages are never changed in place (a new upload is a new package), so
@@ -221,7 +231,8 @@ export function planResource(r: ResourcePlanRow, moduleId: number | null = null)
     };
   }
   const f = readFile(r.fileKey, r.mimeType, r.fileName, r.title);
-  return { ...base, contentType: f.contentType, sourceVersion: v('file', r.fileKey, r.mimeType, r.fileName, r.title), read: f.read };
+  const media = f.read.kind === 'media' ? VIDEO_READER_VERSION : null;
+  return { ...base, contentType: f.contentType, sourceVersion: v('file', r.fileKey, r.mimeType, r.fileName, r.title, ...(media ? [media] : [])), read: f.read };
 }
 
 /** Parse an asset_ref back to what owns it. */

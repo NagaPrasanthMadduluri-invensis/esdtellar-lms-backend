@@ -287,6 +287,31 @@ export interface AppConfig {
     /** Tutor ingestion limits (v2 docs/ai-tutor/02 §10). */
     tutorMaxPdfPages: number;
     tutorMaxChunksPerAsset: number;
+    /**
+     * Reading videos and audio without captions (speech + screen), see
+     * docs-notes/INGEST-NOTES.md "Videos without captions".
+     */
+    tutorVideo: {
+      /** TUTOR_VIDEO_ENABLED=false keeps caption-free videos 'unsupported' (no spend). */
+      enabled: boolean;
+      /** The ffmpeg binary (FFMPEG_PATH); the Docker image ships one at /usr/local/bin/ffmpeg. */
+      ffmpegPath: string;
+      transcribeModel: string;
+      transcribeFallbackModel: string;
+      /** The one host the fallback model is pinned to (it drops words elsewhere). */
+      transcribeFallbackProvider: string;
+      /** Longest stretch read per video; beyond → 'partial' "Read the first 3 hours." */
+      maxSeconds: number;
+      /** Per-org monthly spend on video reading, US$ (ai_usage_ledger feature tutor_ingest_video). */
+      orgMonthlyUsd: number;
+      /** Audio part length and overlap sent to transcription. Not env: tuning, measured. */
+      partSeconds: number;
+      overlapSeconds: number;
+      /** Presigned GET lifetime for ffmpeg's one read of the file. */
+      urlTtlSeconds: number;
+      /** ffmpeg decode threads on the shared host. */
+      threads: number;
+    };
   };
 }
 
@@ -509,6 +534,22 @@ export default (): AppConfig => ({
     embeddingDims: positiveIntOr(process.env.AI_EMBEDDING_DIMS, 1536),
     tutorMaxPdfPages: positiveIntOr(process.env.TUTOR_MAX_PDF_PAGES, 300),
     tutorMaxChunksPerAsset: positiveIntOr(process.env.TUTOR_MAX_CHUNKS_PER_ASSET, 2000),
+    // Caption-free video reading (video research 2026-12-12): ElevenLabs
+    // Scribe for speech (Latin script kept inside Hindi speech), Qwen3-ASR
+    // pinned to DeepInfra as the fallback; frames go to AI_VISION_MODEL.
+    tutorVideo: {
+      enabled: process.env.TUTOR_VIDEO_ENABLED !== 'false',
+      ffmpegPath: (process.env.FFMPEG_PATH ?? '').trim() || 'ffmpeg',
+      transcribeModel: process.env.AI_TRANSCRIBE_MODEL ?? 'elevenlabs/scribe-v2',
+      transcribeFallbackModel: process.env.AI_TRANSCRIBE_FALLBACK_MODEL ?? 'qwen/qwen3-asr-1.7b',
+      transcribeFallbackProvider: 'deepinfra',
+      maxSeconds: positiveIntOr(process.env.TUTOR_VIDEO_MAX_SECONDS, 3 * 3600),
+      orgMonthlyUsd: positiveIntOr(process.env.TUTOR_VIDEO_ORG_MONTHLY_USD, 25),
+      partSeconds: 600,
+      overlapSeconds: 15,
+      urlTtlSeconds: 3 * 3600,
+      threads: 2,
+    },
     tutor: {
       dailyMessages: Number(process.env.TUTOR_DAILY_MESSAGES ?? 40),
       // 0 = no organization-wide monthly cap.

@@ -21,6 +21,8 @@ import type { PackageSource } from './scorm/package-files';
 import { extractScorm, SCORM_READER_VERSION } from './scorm/scorm.extractor';
 import { TutorIngestQueue, type TutorIngestJob } from './tutor-ingest.queue';
 import { TutorIngestRepository } from './tutor-ingest.repository';
+import { TutorVideoService, VIDEO_STATUS } from './video/tutor-video.service';
+import type { VideoJob } from './video/video.types';
 
 /** Where the embedding header's names come from. */
 interface Names {
@@ -31,7 +33,9 @@ interface Names {
 
 type ReadOutcome =
   | { ok: true; extraction: Extraction; contentHash: string }
-  | { ok: false; status: 'failed' | 'skipped_too_large'; reason: string; contentHash?: string | null };
+  /** The read goes on in other jobs (a video); the source waits, 'running'. */
+  | { ok: 'pending'; contentHash: string; reason: string }
+  | { ok: false; status: 'failed' | 'skipped_too_large' | 'unsupported'; reason: string; contentHash?: string | null };
 
 type BytesResult = { bytes: Buffer } | { tooLarge: number } | { missing: true };
 
@@ -84,6 +88,7 @@ export class TutorIngestService {
     private readonly embeddings: EmbeddingService,
     private readonly queue: TutorIngestQueue,
     private readonly storage: R2StorageService,
+    private readonly video: TutorVideoService,
   ) {}
 
   private get ai(): AppConfig['ai'] {
@@ -114,7 +119,7 @@ export class TutorIngestService {
    * failure (database), so pg-boss retries; a bad file is recorded as
    * 'failed' with a plain reason instead.
    */
-  async process(job: TutorIngestJob): Promise<SourceResult['status'] | 'removed' | 'skipped'> {
+  async process(job: TutorIngestJob): Promise<SourceResult['status'] | 'running' | 'removed' | 'skipped'> {
     const resolved = await this.resolve(job.assetRef);
     if (!resolved) {
       await this.repository.deleteSourcesByRefs([job.assetRef]);
@@ -125,6 +130,10 @@ export class TutorIngestService {
     await this.repository.markRunning(asset.assetRef);
 
     const outcome = await this.read(asset);
+    if (outcome.ok === 'pending') {
+      await this.repository.markWaiting(asset.assetRef, outcome.contentHash, outcome.reason);
+      return 'running';
+    }
     let result: SourceResult;
     if (!outcome.ok) {
       result = {
@@ -160,7 +169,7 @@ export class TutorIngestService {
       const unsupported = !!extraction.unsupportedReason || (extraction.needsVision ?? 0) > 0;
       const reason = extraction.unsupportedReason
         ?? ((extraction.needsVision ?? 0) > 0 ? READ_REASONS.scanned
-          : q > 0 ? extraction.emptyReason ?? READ_REASONS.allQuarantined : READ_REASONS.noText);
+          : q > 0 ? extraction.emptyReason ?? READ_REASONS.allQuarantined : extraction.noTextReason ?? READ_REASONS.noText);
       return {
         status: unsupported ? 'unsupported' : 'empty',
         statusReason: [reason, ...(extraction.leftOutReason ? [extraction.leftOutReason] : [])].join(' '),
@@ -252,10 +261,23 @@ export class TutorIngestService {
         await this.repository.storeOutput(key, SCORM_CACHE_EXTRACTOR, { extraction, contentHash } satisfies CachedScormRead);
         return { ok: true, extraction, contentHash };
       }
+      case 'media':
+        return this.video.read(asset, read);
       default:
         // unsupported / quarantined are written by the queue without a job.
         return { ok: false, status: 'failed', reason: READ_REASONS.noText };
     }
+  }
+
+  /**
+   * One step of a video read (the 'tutor-video-*' queues). When the read is
+   * finished — or ended early (failed, over budget) — every source waiting on
+   * it is read again from the cache, in this job.
+   */
+  async runVideoJob(name: string, job: VideoJob): Promise<string[]> {
+    const refs = [...new Set(await this.video.runJob(name, job))];
+    for (const assetRef of refs) await this.process({ assetRef, reason: 'video read' });
+    return refs;
   }
 
   /**
@@ -327,6 +349,16 @@ export class TutorIngestService {
     }
     for (const courseId of await this.repository.gatedCourseIdsWithResources()) {
       queued += await this.queue.syncCourseResources(await this.repository.courseResourceIds([courseId]), { reason: 'reconcile' });
+    }
+
+    // Videos: lost steps re-sent, unread parts retried, finished reads applied;
+    // sources held by last month's video budget are read again.
+    for (const ref of await this.video.reconcile()) await this.process({ assetRef: ref, reason: 'reconcile: video' });
+    for (const ref of await this.repository.sourceRefsWithReason('unsupported', VIDEO_STATUS.budgetPrefix)) {
+      const resolved = await this.resolve(ref);
+      if (!resolved?.gateOpen) continue;
+      await this.queue.requeueAsset(resolved.asset, 'reconcile: video budget');
+      queued++;
     }
 
     const model = this.embeddings.model;

@@ -22,6 +22,8 @@ import { ConfigService } from '@nestjs/config';
 export interface ObjectStat {
   size: number;
   contentType: string | null;
+  /** The object's ETag (quotes removed): the bytes' MD5 unless it was a multipart upload ("<hex>-<parts>"). */
+  etag?: string | null;
 }
 
 /** An object opened for streaming straight into an HTTP response. */
@@ -196,6 +198,7 @@ export class R2StorageService {
       return {
         size: Number(head.ContentLength ?? 0),
         contentType: head.ContentType ?? null,
+        etag: head.ETag ? head.ETag.replace(/"/g, '') : null,
       };
     } catch {
       return null;

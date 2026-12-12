@@ -19,6 +19,7 @@ import {
   type TutorIngestJob,
 } from '@/modules/ai-tutor/ingest/tutor-ingest.queue';
 import { TutorIngestService } from '@/modules/ai-tutor/ingest/tutor-ingest.service';
+import { VIDEO_QUEUES, type VideoJob } from '@/modules/ai-tutor/ingest/video/video.types';
 
 import { OutboxDrainJob } from './outbox-drain.job';
 
@@ -89,8 +90,8 @@ export class PgBossService implements OnModuleInit, OnApplicationShutdown {
       // Its own schema, so pg-boss's tables never collide with ours and a
       // `\dt` in the app schema stays readable.
       schema: 'pgboss',
-      // Small: cron jobs plus two tutor-ingest reads at a time.
-      max: 4,
+      // Small: cron jobs, two tutor-ingest reads and a few video steps at a time.
+      max: 6,
     });
 
     this.boss.on('error', (error: Error) => {
@@ -307,6 +308,21 @@ export class PgBossService implements OnModuleInit, OnApplicationShutdown {
         for (const job of jobs) await this.tutorIngest.process(job.data);
       },
     );
+
+    // Caption-free video reads (docs-notes/INGEST-NOTES.md "Videos without
+    // captions"): one ffmpeg pass at a time on this shared host; two model
+    // calls at a time per kind (low OpenRouter credit answers 402 to bursts).
+    const video: Array<[string, number]> = [
+      [VIDEO_QUEUES.prepare, 1],
+      [VIDEO_QUEUES.transcribe, 2],
+      [VIDEO_QUEUES.frames, 2],
+      [VIDEO_QUEUES.assemble, 1],
+    ];
+    for (const [queue, localConcurrency] of video) {
+      await boss.work<VideoJob>(queue, { localConcurrency, localGroupConcurrency: localConcurrency, batchSize: 1 }, async (jobs) => {
+        for (const job of jobs) await this.tutorIngest.runVideoJob(queue, job.data);
+      });
+    }
 
     await boss.createQueue(TUTOR_RECONCILE_QUEUE);
     await boss.work(TUTOR_RECONCILE_QUEUE, async () => {

@@ -36,6 +36,8 @@ function kindWord(contentType: string): string {
     case 'pdf': return 'PDF';
     case 'slides': return 'Slides';
     case 'image': return 'Image';
+    case 'video': return 'Video';
+    case 'audio': return 'Audio';
     default: return 'File';
   }
 }
@@ -46,7 +48,7 @@ export function sourceLabel(s: ReadinessSourceFacts): string {
   switch (suffix) {
     case 'body': return 'Lesson text';
     case 'captions': return 'Captions';
-    case 'video': return 'Video';
+    case 'video': return 'Video (speech and screen)';
     case 'link': return 'Web link';
     case 'scorm': return 'SCORM package';
     case 'document': return `${kindWord(s.contentType)}: ${s.documentName || 'lesson file'}`;
@@ -62,7 +64,10 @@ export function readinessSummary(sources: ReadinessSourceFacts[], scope = 'this 
   const readable = sources.filter((s) => (s.status === 'ready' || s.status === 'partial') && s.chunkCount > 0);
   let pages = readable.reduce((n, s) => n + s.pages, 0);
   const sections = readable.reduce((n, s) => n + s.sections, 0);
-  const minutes = readable.reduce((n, s) => n + Math.ceil(s.seconds / 60), 0);
+  // Captions are "minutes of captions"; a video read from its own speech and screen is "minutes of video".
+  const fromCaptions = (s: ReadinessSourceFacts) => s.assetRef.endsWith(':captions');
+  const minutes = readable.filter(fromCaptions).reduce((n, s) => n + Math.ceil(s.seconds / 60), 0);
+  const videoMinutes = readable.filter((s) => !fromCaptions(s)).reduce((n, s) => n + Math.ceil(s.seconds / 60), 0);
   const units: string[] = [];
   // Package units by kind: "24 slides", "6 lessons".
   const packageUnits = new Map<string, number>();
@@ -77,6 +82,7 @@ export function readinessSummary(sources: ReadinessSourceFacts[], scope = 'this 
   if (pages) units.push(plural(pages, 'page'));
   if (sections) units.push(plural(sections, 'section'));
   if (minutes) units.push(`${plural(minutes, 'minute')} of captions`);
+  if (videoMinutes) units.push(`${plural(videoMinutes, 'minute')} of video`);
   if (!units.length && readable.length) units.push(plural(readable.reduce((n, s) => n + s.chunkCount, 0), 'passage'));
 
   const head = units.length

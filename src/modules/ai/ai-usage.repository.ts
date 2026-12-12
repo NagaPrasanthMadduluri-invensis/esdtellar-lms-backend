@@ -47,6 +47,17 @@ export class AiUsageRepository {
     `);
     return Number(rows[0]?.total ?? 0);
   }
+
+  /** US$ an organization spent on one feature since `since` (ISO time). */
+  async costSince(organizationId: number, feature: string, since: string): Promise<number> {
+    const rows = await this.database.db.all<{ total: string | number | null }>(sql`
+      SELECT COALESCE(SUM(cost_usd), 0) AS total
+      FROM ai_usage_ledger
+      WHERE organization_id = ${organizationId} AND feature = ${feature}
+        AND created_at >= ${since}
+    `);
+    return Number(rows[0]?.total ?? 0);
+  }
 }
 
 /**

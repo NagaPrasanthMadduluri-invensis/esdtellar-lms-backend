@@ -14,9 +14,15 @@ export interface AiJsonSchema {
   schema: Record<string, unknown>;
 }
 
+/** One part of a multimodal user message (text, or an image as a data URL). */
+export type AiContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
 export interface AiCompletionParams {
   system: string;
-  user: string;
+  /** Text, or text and image parts (frames of a lesson video). */
+  user: string | AiContentPart[];
   /** When set, the model is asked for structured JSON matching this schema. */
   jsonSchema?: AiJsonSchema;
   maxTokens?: number;
@@ -42,6 +48,20 @@ export interface AiCompletionParams {
    * Whom the call is for, for the cost ledger (0124). Recorded after the call
    * from OpenRouter's reported usage; never part of the request to the model.
    */
+  usage?: AiUsageContext;
+}
+
+export interface AiTranscriptionParams {
+  model: string;
+  /** The audio bytes, base64 (MP3). Nothing else about the lesson or anyone is sent. */
+  audioBase64: string;
+  format: 'mp3';
+  /**
+   * Extra routing on top of AI_PROVIDER_POLICY (which always applies and
+   * cannot be loosened here), e.g. `{ only: ['deepinfra'], allow_fallbacks: false }`.
+   */
+  provider?: { only?: string[]; allow_fallbacks?: boolean };
+  timeoutMs?: number;
   usage?: AiUsageContext;
 }
 
@@ -194,6 +214,55 @@ export class AiClientService {
       this.logger.warn(
         `AI call failed: ${error instanceof Error ? error.message : String(error)}`,
       );
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Speech to text through OpenRouter's `/audio/transcriptions`
+   * (`verbose_json`, word + segment timestamps; no language, no temperature:
+   * the language is detected, and most ZDR hosts reject a temperature).
+   * Returns the parsed JSON body, or null when disabled or on any failure —
+   * the caller validates the shape (hosts have returned HTTP 200 with no words).
+   */
+  async transcribe(params: AiTranscriptionParams): Promise<unknown> {
+    if (!this.isEnabled()) return null;
+    const cfg = this.cfg;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 120_000);
+    try {
+      const body = {
+        model: params.model,
+        input_audio: { data: params.audioBase64, format: params.format },
+        response_format: 'verbose_json',
+        timestamp_granularities: ['word', 'segment'],
+        // The fixed policy is spread LAST so an extra can never switch it off.
+        provider: { ...(params.provider ?? {}), ...AI_PROVIDER_POLICY },
+        usage: { include: true },
+      };
+      const response = await fetch(`${cfg.baseUrl}/audio/transcriptions`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${cfg.apiKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': this.config.get<string>('clientOrigin') ?? '',
+          'X-Title': cfg.appTitle,
+        },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        this.logger.warn(`Transcription ${response.status} (${params.model}): ${detail.slice(0, 300)}`);
+        return null;
+      }
+      const json: unknown = await response.json();
+      this.recordUsage({ system: '', user: '', usage: params.usage }, json, params.model);
+      return json;
+    } catch (error) {
+      this.logger.warn(`Transcription failed (${params.model}): ${error instanceof Error ? error.message : String(error)}`);
       return null;
     } finally {
       clearTimeout(timer);

@@ -22,10 +22,22 @@ RUN npm run build
 
 RUN npm prune --omit=dev
 
+# ---- ffmpeg: one pinned static binary --------------------------------------
+# The AI tutor reads videos without captions (speech + screen) with ffmpeg
+# (src/modules/ai-tutor/ingest/video/ffmpeg.ts). A static build copied in is
+# ~80 MB and needs no shared libraries; `apt install ffmpeg` on bookworm pulls
+# in several hundred MB of codecs and X libraries. Only `ffmpeg` is copied:
+# probing is done with `ffmpeg -i`, so ffprobe is not needed. GPL build, run
+# as a separate program (not linked).
+FROM mwader/static-ffmpeg:7.1.1 AS ffmpeg
+
 # ---- runtime: no toolchain, non-root --------------------------------------
 FROM node:22-bookworm-slim AS runtime
 ENV NODE_ENV=production
+ENV FFMPEG_PATH=/usr/local/bin/ffmpeg
 WORKDIR /app
+
+COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg
 
 COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/dist ./dist

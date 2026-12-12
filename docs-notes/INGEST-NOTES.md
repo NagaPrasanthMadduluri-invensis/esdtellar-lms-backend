@@ -53,8 +53,8 @@ instruction-like lines ("ignore … instructions", "system prompt", "you are now
 
 `queued` (hook) → `running` → `ready` | `partial` (page/chunk limit, scanned pages) | `empty` (no text, all
 quarantined, answer-key file) | `failed` (storage off, file missing, damaged/encrypted PDF, pdfjs missing) |
-`skipped_too_large` (over DOCUMENT_MAX_BYTES / CAPTION_MAX_BYTES) | `unsupported` (video without captions,
-YouTube/Vimeo/links, PowerPoint, Word, spreadsheets, images, fully scanned PDFs, SCORM packages with nothing
+`skipped_too_large` (over DOCUMENT_MAX_BYTES / CAPTION_MAX_BYTES) | `unsupported` (
+YouTube/Vimeo/links, a caption-free video over the org's monthly video allowance, PowerPoint, Word, spreadsheets, images, fully scanned PDFs, SCORM packages with nothing
 readable inside). Every non-ready status
 carries a plain `status_reason`; `ready` with quarantine says "Left out N pages/sections that look like an answer
 key, …".
@@ -211,6 +211,95 @@ real packages are tested: Storyline notes/caption keys and current-build text ke
 quiz-lesson JSON and caption keys, the exact base64/JSON wrappers of current Rise builds, H5P exporters other
 than the documented `h5p.json`/`H5PIntegration` shapes. Fixtures (hand-made, `test/fixtures/scorm-packages.ts`)
 follow doc 08's documented formats only.
+
+#### Videos without captions (speech + screen)
+
+Code: `src/modules/ai-tutor/ingest/video/**`. Design and measurements: the video research report (2026-12-12,
+scripts in the session scratchpad `video-research/bin/`). Captions still win: a lesson with a caption file is
+read from it (cheaper, exact); this path runs only for `lesson:<id>:video` (a stored `video_key`, no
+`caption_key`) and for lesson/course files whose MIME or extension is video/audio (`resource:<id>`, content
+type `video`/`audio`). `source_version` = `i1|video|<key>|<VIDEO_READER_VERSION>` (files: `…|v1` appended).
+YouTube/Vimeo/other links stay `unsupported`: "…Upload the video file to this lesson instead and the tutor will
+read its speech and screen."
+
+Flow (all pg-boss, policy `stately`, singletonKey = the video's cache key [+ `#part`], group = owner org):
+
+| Job | Does | Expiry / retries | Worker concurrency |
+|---|---|---|---|
+| `tutor-ingest` (existing) | cached read → chunks now; else start a plan, send prepare, source `running` "Reading the video's speech and screen (no captions needed)…" | 15 min / 2 | 2 |
+| `tutor-video-prepare` | probe (`ffmpeg -i`), budget check, ONE ffmpeg pass from a presigned GET (3 h TTL, `-reconnect 1 -reconnect_on_network_error 1 -reconnect_delay_max 30 -rw_timeout 30000000`, `-threads 2`, `-t` max): whole sound track mono 16 kHz MP3 48 kbps + 1 fps 160×90 grey frames on a pipe (keyframe rule) + 1 fps 1280 px JPEGs (non-keyframes deleted as it goes); MP3 cut locally into 600 s parts + 15 s overlap (`-c copy`); parts and keyframes put under R2 `ai-video/<sha>/`; sends the jobs below | 45 min / 2 (3rd failure → `failed` "couldn't open this video file") | 1 |
+| `tutor-video-transcribe` | one part → OpenRouter `/audio/transcriptions` (`elevenlabs/scribe-v2`, verbose_json, word+segment, no language/temperature); a reply that fails the checks is retried once, then `qwen/qwen3-asr-1.7b` with `provider.only:["deepinfra"], allow_fallbacks:false`; 90 s timeout per call | 5 min / 3 | 2 |
+| `tutor-video-frames` | ≤ 8 keyframes, each after a "Frame at MM:SS" text part, to `AI_VISION_MODEL` (`google/gemini-3.8-flash`), `reasoning:{effort:"low"}`, no temperature, strict json_schema `frames:[{t,kind,on_screen_text,visual}]`, max_tokens 8000; one retry | 5 min / 3 | 2 |
+| `tutor-video-assemble` | sent by whichever part/batch finishes last: stitch, sentences, cache the read, drop the working rows and R2 files; every source with that content hash is re-read from the cache in the same job | 15 min / 2 | 1 |
+
+Every request carries `AI_PROVIDER_POLICY` (`zdr`, `data_collection:'deny'`, `require_parameters`), spread
+last so a pin cannot loosen it. Only audio bytes, frame images and fixed prompts are sent — no lesson/course
+name, no person; the frame prompt also says not to name people. The presigned URL is never logged (ffmpeg's
+stderr is masked) nor stored.
+
+- **Transcript checks** (hosts answered HTTP 200 with bad replies in research): words present whenever text is;
+  word count within 10 % of the text's; ≤ 250 words in any 60 s; last word ≤ part length + 1 s. Sound events
+  (`audio_event`, `[outro jingle]`) dropped. Punctuation is mapped from `text` onto the words in order
+  (Scribe returns one segment per file, so segments are never used). Stitching: a word belongs to the part in
+  which its midpoint lies before the seam (middle of the overlap); next to a missing part nothing is cut.
+  Sentences end at `. ! ? … ।`, a 2.5 s pause, 30 s or 80 words. No speech = < 10 words or < 3 words/min.
+- **Keyframes**: mean absolute grey difference from the last kept frame > 0.3, still (≤ 0.5 vs the previous
+  second), ≥ 3 s since the last; during motion one forced every 30 s; first frame kept; cap 240/hour (min 8),
+  evenly spread; the selector thins itself at 2× the cap to bound disk use. A slide change is kept at the first
+  still second after it (t+1).
+- **Chunks**: speech windows from the captions reader's `windows()` (45–90 s, sentence end), locator exactly
+  `{start_seconds, end_seconds}`; keyframes inside their window in time order as `[On screen at MM:SS · kind]`
+  + verbatim lines and `[Picture at MM:SS]` + description; lines unchanged since the previous keyframe are not
+  repeated; frames ≥ 10 s from any speech window form screen-only windows (≤ 90 s). code/terminal screens are
+  atomic blocks (own chunk when large). Screen text: invisible characters stripped; a frame whose first two
+  lines are an answer-key heading (`isQuarantineHeading`) is left out and counted ("Left out N screens…");
+  instruction-like text flags the chunk `suspicious` (chunker). Tutor prompt (`tutor-2026-12-12.3`): quote
+  screen text as "on screen at MM:SS" from the marker; never write a time not given.
+- **Statuses**: `ready` "Read from the video's speech and screen (no captions needed)." (or "…speech…", audio:
+  "Read from the recording's speech…"); `partial` "This video has no sound track. The tutor read the on-screen
+  text from N screens." / "Only music or other sound, no speech…" / "Read the first 3 hours." / "N of M parts
+  of the sound track couldn't be read; they are tried again tonight." / "Some screens couldn't be read…";
+  `empty` "There is no speech and no on-screen text in this video…"; `failed` (storage off, file missing,
+  ffmpeg missing "Video reading isn't set up on this server yet.", can't open); `unsupported` over the monthly
+  allowance ("Your organization's monthly allowance for reading videos (US$25) is used up…") or switched off.
+  Readiness: label "Video (speech and screen)", counted as "N minutes of video"; learner status label "Video".
+- **Cache and charging**: `ai_asset_cache` rows (model `static`) keyed by `video:<owner org>:md5:<ETag>:<size>`
+  when the R2 ETag has no "-" (single-part PUT: the bytes' MD5), else `video:<org>:key:<object key>:<etag>:<size>`
+  (ffmpeg reads the URL itself, so no SHA-256 is computed in-process; lesson files are never changed in place).
+  Extractors `video-plan@v1`, `video-part@v1#i`, `video-frames@v1#b`, `video-read@v1`. The source's
+  `content_hash` = sha256(cache key), which is how assemble finds waiting sources. Same bytes in the same org
+  (duplicated course, re-upload) → read once, charged once. Every call is logged in `ai_usage_ledger` feature
+  `tutor_ingest_video`, org = content owner. Budget: before starting (spent this UTC month ≥ cap) and after
+  the probe (spent + hours × US$0.55 > cap) → `unsupported`; the nightly reconcile re-queues those sources.
+- **Reconcile** (nightly, inside `tutor-ingest-reconcile`): a prepare lost > 3 h is re-sent (3 tries); missing
+  parts/batches re-sent, or assemble when all are stored; parts that failed are retried on up to 3 nights, then
+  the partial read stands; failed/over-budget plans dropped after 20 h; finished reads no source uses dropped
+  after 30 days (and older reader versions at once).
+- **ffmpeg**: `FFMPEG_PATH` (default `ffmpeg`). The Docker runtime stage copies one pinned static binary from
+  `mwader/static-ffmpeg:7.1.1` to `/usr/local/bin/ffmpeg` (~80 MB, no shared libraries; `apt install ffmpeg`
+  on bookworm pulls several hundred MB). No ffprobe (probing is `ffmpeg -i`). Work files go to the OS temp dir
+  and are removed after prepare (a 3 h video: ~65 MB MP3 + ≤ 720 JPEGs).
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `TUTOR_VIDEO_ENABLED` | `true` | `false` → caption-free videos stay `unsupported`, nothing spent |
+| `FFMPEG_PATH` | `ffmpeg` (image: `/usr/local/bin/ffmpeg`) | The binary |
+| `TUTOR_VIDEO_MAX_SECONDS` | `10800` | Read at most this much per video; beyond → `partial` |
+| `TUTOR_VIDEO_ORG_MONTHLY_USD` | `25` | Per-org monthly allowance (whole dollars) |
+| `AI_TRANSCRIBE_MODEL` / `AI_TRANSCRIBE_FALLBACK_MODEL` | `elevenlabs/scribe-v2` / `qwen/qwen3-asr-1.7b` | Speech models (fallback pinned to DeepInfra in code) |
+| `AI_VISION_MODEL` | `google/gemini-3.8-flash` | Frame reading (existing variable) |
+
+Part length 600 s, overlap 15 s, presign TTL 3 h and 2 ffmpeg threads are config fields without variables
+(measured tuning). Tests: unit specs `video/*.spec.ts` (transcript checks/stitching, keyframes, chunks and
+quarantine, service jobs with fakes, the real ffmpeg pass when a binary is present); e2e
+`test/ai-tutor-video.e2e-spec.ts` makes a 40 s video with lavfi and reads it end to end over local HTTP with
+the fake AI (`test/fake-ai.js` answers `/audio/transcriptions` and `frames` requests; a model named in
+`runtime/fake-ai-fail.json` gets a no-timings reply). Skipped without ffmpeg.
+
+Not verified: real OpenRouter calls (none were made while building this; the fake shapes follow the research's
+recorded replies), real human speech and real frames, the Docker build with the static binary, R2 throughput
+and ffmpeg's reconnect behaviour against R2 itself, behaviour under the low-credit 402s seen in research
+(each part/batch then ends `failed` and is retried on later nights).
 
 #### Running without pgvector (production today) and the later backfill
 

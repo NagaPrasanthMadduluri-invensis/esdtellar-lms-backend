@@ -285,6 +285,100 @@ export class TutorIngestRepository {
     `);
   }
 
+  /** Insert a cache row only if there is none yet; true when this call wrote it. */
+  async storeOutputIfAbsent(contentHash: string, extractor: string, output: unknown): Promise<boolean> {
+    const rows = await this.db.all(sql`
+      INSERT INTO ai_asset_cache (content_hash, extractor, model, output)
+      VALUES (${contentHash}, ${extractor}, 'static', ${JSON.stringify(output)}::jsonb)
+      ON CONFLICT (content_hash, extractor, model) DO NOTHING
+      RETURNING content_hash
+    `);
+    return rows.length > 0;
+  }
+
+  /** Cache rows of one key whose extractor matches a LIKE pattern. */
+  async cachedOutputsLike(contentHash: string, pattern: string): Promise<Array<{ extractor: string; output: unknown }>> {
+    return this.db.all<{ extractor: string; output: unknown }>(sql`
+      SELECT extractor, output FROM ai_asset_cache
+      WHERE content_hash = ${contentHash} AND extractor LIKE ${pattern} AND model = 'static'
+    `);
+  }
+
+  async countCachedLike(contentHash: string, patterns: string[]): Promise<number> {
+    const rows = await this.db.all<{ n: number }>(sql`
+      SELECT count(*)::int AS n FROM ai_asset_cache
+      WHERE content_hash = ${contentHash} AND model = 'static'
+        AND (${sql.join(patterns.map((p) => sql`extractor LIKE ${p}`), sql` OR `)})
+    `);
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  async deleteCached(contentHash: string, extractors: string[]): Promise<void> {
+    if (!extractors.length) return;
+    await this.db.run(sql`DELETE FROM ai_asset_cache WHERE content_hash = ${contentHash} AND extractor IN ${textList(extractors)}`);
+  }
+
+  async deleteCachedLike(contentHash: string, patterns: string[]): Promise<void> {
+    await this.db.run(sql`
+      DELETE FROM ai_asset_cache WHERE content_hash = ${contentHash}
+        AND (${sql.join(patterns.map((p) => sql`extractor LIKE ${p}`), sql` OR `)})
+    `);
+  }
+
+  /** Every row of one extractor (video plans, for the reconcile). */
+  async cachedByExtractor(extractor: string): Promise<Array<{ contentHash: string; output: unknown }>> {
+    const rows = await this.db.all<{ content_hash: string; output: unknown }>(sql`
+      SELECT content_hash, output FROM ai_asset_cache WHERE extractor = ${extractor} AND model = 'static' ORDER BY created_at
+    `);
+    return rows.map((r) => ({ contentHash: r.content_hash, output: r.output }));
+  }
+
+  /**
+   * Finished video reads no source points at any more (a source's
+   * content_hash is the sha256 of the read's cache key), kept 30 days so a
+   * re-attached video is not paid for twice.
+   */
+  async deleteUnusedVideoReads(extractor: string): Promise<number> {
+    const rows = await this.db.all(sql`
+      DELETE FROM ai_asset_cache c
+      WHERE c.extractor LIKE 'video-read@%'
+        AND (c.extractor <> ${extractor}
+             OR (c.created_at < now() - interval '30 days'
+                 AND NOT EXISTS (SELECT 1 FROM ai_content_sources s
+                                 WHERE s.content_hash = encode(sha256(convert_to(c.content_hash, 'UTF8')), 'hex'))))
+      RETURNING c.content_hash
+    `);
+    return rows.length;
+  }
+
+  /**
+   * A source whose read is under way elsewhere (a video being prepared):
+   * 'running' with a plain reason, and the content hash the finished read
+   * will be found by.
+   */
+  async markWaiting(assetRefValue: string, contentHash: string, reason: string): Promise<void> {
+    await this.db.run(sql`
+      UPDATE ai_content_sources SET status = 'running', status_reason = ${reason}, content_hash = ${contentHash}, updated_at = now()
+      WHERE asset_ref = ${assetRefValue}
+    `);
+  }
+
+  /** Sources reading (or last read) the bytes with this content hash. */
+  async sourceRefsByHash(contentHash: string): Promise<string[]> {
+    const rows = await this.db.all<{ asset_ref: string }>(sql`
+      SELECT asset_ref FROM ai_content_sources WHERE content_hash = ${contentHash} ORDER BY id
+    `);
+    return rows.map((r) => r.asset_ref);
+  }
+
+  /** Sources held back by a monthly budget: their reason starts with `prefix`. */
+  async sourceRefsWithReason(status: string, prefix: string): Promise<string[]> {
+    const rows = await this.db.all<{ asset_ref: string }>(sql`
+      SELECT asset_ref FROM ai_content_sources WHERE status = ${status} AND status_reason LIKE ${`${prefix}%`} ORDER BY id
+    `);
+    return rows.map((r) => r.asset_ref);
+  }
+
   /** Cached package reads of packages since deleted, or from an older reader. */
   async deleteStaleScormCache(currentExtractor: string): Promise<number> {
     const rows = await this.db.all(sql`

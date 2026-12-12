@@ -44,6 +44,8 @@ export interface Extraction {
   unsupportedReason?: string;
   /** Why nothing is left when everything was quarantined. */
   emptyReason?: string;
+  /** Why nothing is there when nothing was left out (default "There is no text in it to read."). */
+  noTextReason?: string;
 }
 
 /** Final source statuses (CHECK constraint in 0125). */

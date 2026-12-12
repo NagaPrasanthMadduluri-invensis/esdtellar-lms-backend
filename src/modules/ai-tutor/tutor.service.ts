@@ -422,6 +422,7 @@ function positionLabel(locator: NonNullable<AskInput['activeLocator']>) {
 export function sourceLabel(assetRef: string, contentType: string): string {
   if (assetRef.endsWith(':body')) return 'Lesson text';
   if (assetRef.endsWith(':captions')) return 'Video captions';
+  if (assetRef.endsWith(':video')) return 'Video';
   if (assetRef.endsWith(':document')) return contentType === 'pdf' ? 'Lesson PDF' : 'Lesson document';
   if (assetRef.endsWith(':scorm')) return 'Course package';
   if (assetRef.startsWith('course_resource:')) return 'Course file';

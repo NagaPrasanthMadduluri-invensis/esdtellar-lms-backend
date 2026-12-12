@@ -31,6 +31,15 @@ describe('tutor readiness wording', () => {
     );
   });
 
+  it('a video read from its own speech and screen counts minutes of video, not captions', () => {
+    expect(sourceLabel(src({ assetRef: 'lesson:1:video', contentType: 'video' }))).toBe('Video (speech and screen)');
+    expect(sourceLabel(src({ assetRef: 'resource:9', contentType: 'audio', fileName: 'talk.mp3' }))).toBe('Audio: talk.mp3');
+    expect(readinessSummary([
+      src({ assetRef: 'lesson:1:video', contentType: 'video', seconds: 610, quarantinedBlocks: 1 }),
+      src({ assetRef: 'resource:9', contentType: 'audio', seconds: 50 }),
+    ])).toBe('The tutor can read 12 minutes of video · 1 left out (answer key)');
+  });
+
   it('counts what a SCORM package gave in its own units, and quiz questions left out', () => {
     expect(sourceLabel(src({ assetRef: 'lesson:1:scorm', contentType: 'scorm' }))).toBe('SCORM package');
     expect(readinessSummary([
