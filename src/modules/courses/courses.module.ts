@@ -6,6 +6,7 @@ import { ActivityModule } from '@/modules/activity/activity.module';
 
 import { ScormModule } from '../scorm/scorm.module';
 import { MediaModule } from '@/modules/media/media.module';
+import { TutorIngestModule } from '@/modules/ai-tutor/ingest/tutor-ingest.module';
 
 import {
   AssignmentsController,
@@ -18,7 +19,7 @@ import { CoursesRepository } from './courses.repository';
 import { CoursesService } from './courses.service';
 
 @Module({
-  imports: [ActivityModule, MediaModule, ScormModule, NotificationsModule],
+  imports: [ActivityModule, MediaModule, ScormModule, NotificationsModule, TutorIngestModule],
   controllers: [
     CoursesController,
     ModulesController,

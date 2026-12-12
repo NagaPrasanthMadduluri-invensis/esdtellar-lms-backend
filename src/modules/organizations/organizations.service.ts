@@ -22,6 +22,7 @@ import { createOrgScope, type OrgScope } from '@/database/org-scope';
 import type { UpdateOrgSettingsDto } from './dto/org-settings.dto';
 import { PasswordResetService } from '@/modules/auth/password-reset.service';
 import { SurveysService } from '@/modules/surveys/surveys.service';
+import { TutorIngestQueue } from '@/modules/ai-tutor/ingest/tutor-ingest.queue';
 import { randomBytes } from 'node:crypto';
 import type {
   CreateOrganizationDto,
@@ -111,6 +112,8 @@ export class OrganizationsService implements OnModuleInit {
     private readonly passwordReset: PasswordResetService,
     /** The three built-in feedback forms every tenant needs (`0034`). */
     private readonly surveys: SurveysService,
+    /** AI tutor index: switching the tutor on reads the org's courses. */
+    private readonly tutorIngest: TutorIngestQueue,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -310,6 +313,12 @@ export class OrganizationsService implements OnModuleInit {
       }
     }
 
+    // The tutor switch flipping on is what makes the org's courses readable.
+    const tutorWasOn =
+      dto.ai_tutor_enabled === true
+        ? (await this.repository.getAiTutorEnabled(scope.organizationId)) === 1
+        : true;
+
     // Passed field by field rather than spread, so widening the DTO can never
     // silently widen what a tenant may write to its own row.
     await this.repository.update(scope.organizationId, {
@@ -361,6 +370,9 @@ export class OrganizationsService implements OnModuleInit {
       signInMessage: dto.sign_in_message,
       dueReminders: dto.due_reminders,
     });
+    // 0 → 1: the tutor reads every course this org owns (v2 docs/ai-tutor/02 §1).
+    // Queued in the background; never fails the settings save.
+    if (!tutorWasOn) void this.tutorIngest.enqueueOrganization(scope.organizationId, 'tutor switched on');
     return this.getOwnOrganization(scope);
   }
 

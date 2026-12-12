@@ -265,8 +265,6 @@ export interface AppConfig {
     tutorModel: string;
     tutorFallbackModel: string;
     visionModel: string;
-    embeddingModel: string;
-    embeddingDims: number;
     tutor: {
       dailyMessages: number;
       orgMonthlyTokens: number;
@@ -278,6 +276,17 @@ export interface AppConfig {
     timeoutMs: number;
     maxOutputTokens: number;
     appTitle: string;
+    /**
+     * The AI tutor's embedding model (AI_EMBEDDING_MODEL) and its vector size
+     * (AI_EMBEDDING_DIMS, sent as `dimensions`). The size must match the
+     * `ai_content_chunks.embedding` column (migration 0125). Without the column
+     * (no pgvector) or with no model, the tutor indexes for keyword search only.
+     */
+    embeddingModel: string;
+    embeddingDims: number;
+    /** Tutor ingestion limits (v2 docs/ai-tutor/02 §10). */
+    tutorMaxPdfPages: number;
+    tutorMaxChunksPerAsset: number;
   };
 }
 
@@ -308,6 +317,12 @@ export const EMAIL_CONSTANTS = {
    */
   maxRecipientsPerNotify: 200,
 } as const;
+
+/** A positive whole number from the environment, else the fallback ('TBD' → fallback). */
+function positiveIntOr(raw: string | undefined, fallback: number): number {
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
 
 /**
  * Splits `CLIENT_ORIGIN` into the list CORS accepts.
@@ -489,8 +504,11 @@ export default (): AppConfig => ({
     tutorFallbackModel: process.env.AI_TUTOR_FALLBACK_MODEL ?? 'anthropic/claude-haiku-5.5',
     visionModel: process.env.AI_VISION_MODEL ?? 'google/gemini-3.8-flash',
     // The 0125 `embedding vector(1536)` column matches these dimensions.
-    embeddingModel: process.env.AI_EMBEDDING_MODEL ?? 'google/gemini-embedding-001',
-    embeddingDims: Number(process.env.AI_EMBEDDING_DIMS ?? 1536),
+    // Sent with `dimensions`; an empty model means keyword search only.
+    embeddingModel: (process.env.AI_EMBEDDING_MODEL ?? 'google/gemini-embedding-001').trim(),
+    embeddingDims: positiveIntOr(process.env.AI_EMBEDDING_DIMS, 1536),
+    tutorMaxPdfPages: positiveIntOr(process.env.TUTOR_MAX_PDF_PAGES, 300),
+    tutorMaxChunksPerAsset: positiveIntOr(process.env.TUTOR_MAX_CHUNKS_PER_ASSET, 2000),
     tutor: {
       dailyMessages: Number(process.env.TUTOR_DAILY_MESSAGES ?? 40),
       // 0 = no organization-wide monthly cap.

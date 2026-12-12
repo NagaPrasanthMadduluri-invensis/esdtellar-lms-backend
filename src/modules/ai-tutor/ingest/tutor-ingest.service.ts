@@ -1,0 +1,279 @@
+import { createHash } from 'node:crypto';
+import type { Readable } from 'node:stream';
+
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+
+import type { AppConfig } from '@/config/configuration';
+import { citationLabel } from '@/common/tutor-content';
+import { R2StorageService } from '@/modules/media/storage/r2-storage.service';
+
+import { parseAssetRef, planLesson, planResource, type PlannedAsset } from './asset-plan';
+import { chunkBlocks } from './chunker';
+import { ChunkWriter, type SourceResult } from './chunk-writer';
+import { EmbeddingService } from './embedding.service';
+import { extractArticle } from './extractors/article.extractor';
+import { extractCaptions } from './extractors/captions.extractor';
+import { extractPdf, PdfUnavailableError } from './extractors/pdf.extractor';
+import { extractPlainText } from './extractors/plain-text.extractor';
+import type { Chunk, Extraction } from './ingest.types';
+import { TutorIngestQueue, type TutorIngestJob } from './tutor-ingest.queue';
+import { TutorIngestRepository } from './tutor-ingest.repository';
+
+/** Where the embedding header's names come from. */
+interface Names {
+  course: string;
+  module: string | null;
+  lesson: string | null;
+}
+
+type ReadOutcome =
+  | { ok: true; extraction: Extraction; contentHash: string }
+  | { ok: false; status: 'failed' | 'skipped_too_large'; reason: string; contentHash?: string | null };
+
+type BytesResult = { bytes: Buffer } | { tooLarge: number } | { missing: true };
+
+function formatMb(bytes: number): string {
+  return `${Math.round(bytes / (1024 * 1024))} MB`;
+}
+
+export const READ_REASONS = {
+  storageOff: "File storage isn't set up on this server, so the tutor can't open files.",
+  missing: 'The file is missing from storage. Upload it again.',
+  pdfLibrary: "PDF reading isn't set up on this server yet.",
+  pdfBroken: "The tutor couldn't open this PDF. It may be password-protected or damaged.",
+  scanned: "This file looks like scanned pages or pictures; the tutor can't read those yet.",
+  allQuarantined: 'Everything here looks like an answer key, solutions, rubric or instructor notes, so it was left out.',
+  noText: 'There is no text in it to read.',
+  semanticLater: 'Search by meaning is not ready for this yet (keyword search works); it is retried tonight.',
+} as const;
+
+/**
+ * The AI tutor's ingestion worker (v2 docs/ai-tutor/02 §1): one job = one
+ * asset. Runs in the WORKER process (registered by `PgBossService`); the e2e
+ * suite calls `process` directly.
+ *
+ * Every job re-reads the live rows and re-plans, so a job that arrives late
+ * for a lesson since deleted, deactivated or changed does the right thing:
+ * deletes, or reads what is there now.
+ */
+@Injectable()
+export class TutorIngestService {
+  private readonly logger = new Logger('TutorIngest');
+
+  constructor(
+    private readonly config: ConfigService,
+    private readonly repository: TutorIngestRepository,
+    private readonly writer: ChunkWriter,
+    private readonly embeddings: EmbeddingService,
+    private readonly queue: TutorIngestQueue,
+    private readonly storage: R2StorageService,
+  ) {}
+
+  private get ai(): AppConfig['ai'] {
+    return this.config.getOrThrow<AppConfig['ai']>('ai');
+  }
+
+  /** Resolve an asset_ref to its live plan, or null when it no longer exists. */
+  async resolve(ref: string): Promise<{ asset: PlannedAsset; names: Names; gateOpen: boolean } | null> {
+    const owner = parseAssetRef(ref);
+    if (!owner) return null;
+    if (owner.owner === 'course_resource') {
+      const row = await this.repository.courseResource(owner.resourceId);
+      if (!row) return null;
+      return { asset: planResource(row), names: { course: row.courseName, module: null, lesson: null }, gateOpen: row.gateOpen };
+    }
+    const lessonId = owner.owner === 'lesson' ? owner.lessonId : await this.repository.lessonIdOfResource(owner.resourceId);
+    if (lessonId === null) return null;
+    const [row] = await this.repository.lessonPlanRows([lessonId]);
+    if (!row) return null;
+    const resources = await this.repository.lessonResources([lessonId]);
+    const asset = planLesson(row, resources).find((a) => a.assetRef === ref);
+    if (!asset) return null;
+    return { asset, names: { course: row.courseName, module: row.moduleTitle, lesson: row.title }, gateOpen: row.gateOpen };
+  }
+
+  /**
+   * Read one asset and replace its chunks. Throws only on infrastructure
+   * failure (database), so pg-boss retries; a bad file is recorded as
+   * 'failed' with a plain reason instead.
+   */
+  async process(job: TutorIngestJob): Promise<SourceResult['status'] | 'removed' | 'skipped'> {
+    const resolved = await this.resolve(job.assetRef);
+    if (!resolved) {
+      await this.repository.deleteSourcesByRefs([job.assetRef]);
+      return 'removed';
+    }
+    const { asset, names, gateOpen } = resolved;
+    if (!gateOpen || !this.ai.enabled) return 'skipped';
+    await this.repository.markRunning(asset.assetRef);
+
+    const outcome = await this.read(asset);
+    let result: SourceResult;
+    if (!outcome.ok) {
+      result = {
+        status: outcome.status,
+        statusReason: outcome.reason,
+        contentHash: outcome.contentHash ?? null,
+        chunks: [],
+        quarantinedBlocks: 0,
+        embeddings: null,
+        embeddingModel: null,
+      };
+    } else {
+      result = await this.build(asset, names, outcome.extraction, outcome.contentHash);
+    }
+    await this.writer.write(asset, result);
+    return result.status;
+  }
+
+  private async build(asset: PlannedAsset, names: Names, extraction: Extraction, contentHash: string): Promise<SourceResult> {
+    const reasons = [...extraction.partialReasons];
+    let chunks: Chunk[] = chunkBlocks(extraction.blocks);
+    const max = this.ai.tutorMaxChunksPerAsset;
+    if (chunks.length > max) {
+      reasons.push(`Only the first ${max} of ${chunks.length} passages are read.`);
+      chunks = chunks.slice(0, max);
+    }
+    const q = extraction.quarantinedBlocks;
+    const leftOut = q > 0
+      ? `Left out ${q} ${asset.contentType === 'pdf' ? (q === 1 ? 'page' : 'pages') : q === 1 ? 'section' : 'sections'} that look like an answer key, solutions, rubric or instructor notes.`
+      : null;
+
+    if (!chunks.length) {
+      const scanned = (extraction.needsVision ?? 0) > 0;
+      return {
+        status: scanned ? 'unsupported' : 'empty',
+        statusReason: scanned ? READ_REASONS.scanned : q > 0 ? READ_REASONS.allQuarantined : READ_REASONS.noText,
+        contentHash, chunks: [], quarantinedBlocks: q, embeddings: null, embeddingModel: null,
+      };
+    }
+
+    let embeddings: number[][] | null = null;
+    let embeddingModel: string | null = null;
+    if (this.embeddings.isEnabled() && (await this.writer.hasEmbeddingColumn())) {
+      const header = (c: Chunk) =>
+        [names.course, names.module, names.lesson, citationLabel(asset.contentType, c.locator)].filter(Boolean).join(' › ');
+      embeddings = await this.embeddings.embed(
+        chunks.map((c) => `${header(c)}\n\n${c.text}`),
+        { organizationId: asset.organizationId, userId: null, feature: 'tutor_ingest' },
+      );
+      if (embeddings) embeddingModel = this.embeddings.model;
+      else reasons.push(READ_REASONS.semanticLater);
+    }
+
+    const partial = extraction.partialReasons.length > 0 || reasons.some((r) => r.startsWith('Only the first'));
+    const statusReason = [...reasons, ...(leftOut ? [leftOut] : [])].join(' ') || null;
+    return {
+      status: partial ? 'partial' : 'ready',
+      statusReason,
+      contentHash,
+      chunks,
+      quarantinedBlocks: q,
+      embeddings,
+      embeddingModel,
+    };
+  }
+
+  private async read(asset: PlannedAsset): Promise<ReadOutcome> {
+    const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
+    const read = asset.read;
+    switch (read.kind) {
+      case 'article': {
+        const html = asset.lessonId === null ? null : await this.repository.lessonBody(asset.lessonId);
+        return { ok: true, extraction: extractArticle(html), contentHash: sha(html ?? '') };
+      }
+      case 'captions':
+      case 'pdf':
+      case 'text': {
+        const cap = read.kind === 'captions'
+          ? this.config.get<number>('media.captionMaxBytes') ?? 2 * 1024 * 1024
+          : this.config.get<number>('media.documentMaxBytes') ?? 100 * 1024 * 1024;
+        if (!this.storage.isConfigured) return { ok: false, status: 'failed', reason: READ_REASONS.storageOff };
+        const got = await this.bytes(read.key, cap);
+        if ('missing' in got) return { ok: false, status: 'failed', reason: READ_REASONS.missing };
+        if ('tooLarge' in got) {
+          return { ok: false, status: 'skipped_too_large', reason: `This file is larger than the ${formatMb(cap)} the tutor reads.` };
+        }
+        const contentHash = sha(got.bytes);
+        if (read.kind === 'captions') return { ok: true, extraction: extractCaptions(got.bytes.toString('utf8')), contentHash };
+        if (read.kind === 'text') return { ok: true, extraction: extractPlainText(got.bytes.toString('utf8'), { csv: read.csv }), contentHash };
+        try {
+          const pdf = await extractPdf(got.bytes, { maxPages: this.ai.tutorMaxPdfPages });
+          return { ok: true, extraction: pdf, contentHash };
+        } catch (error) {
+          if (error instanceof PdfUnavailableError) {
+            this.logger.error('pdfjs-dist could not be loaded; PDFs are not indexed.');
+            return { ok: false, status: 'failed', reason: READ_REASONS.pdfLibrary, contentHash };
+          }
+          this.logger.warn(`PDF ${asset.assetRef} unreadable: ${error instanceof Error ? error.message : String(error)}`);
+          return { ok: false, status: 'failed', reason: READ_REASONS.pdfBroken, contentHash };
+        }
+      }
+      default:
+        // unsupported / quarantined are written by the queue without a job.
+        return { ok: false, status: 'failed', reason: READ_REASONS.noText };
+    }
+  }
+
+  /** Read an object with a byte cap, never buffering more than the cap. */
+  private async bytes(key: string, cap: number): Promise<BytesResult> {
+    const obj = await this.storage.getObjectStream(key);
+    if (!obj) return { missing: true };
+    if (obj.contentLength !== null && obj.contentLength > cap) {
+      (obj.stream as Readable).destroy();
+      return { tooLarge: obj.contentLength };
+    }
+    const parts: Buffer[] = [];
+    let total = 0;
+    for await (const part of obj.stream as AsyncIterable<Buffer>) {
+      total += part.length;
+      if (total > cap) {
+        (obj.stream as Readable).destroy();
+        return { tooLarge: total };
+      }
+      parts.push(Buffer.from(part));
+    }
+    return { bytes: Buffer.concat(parts) };
+  }
+
+  /**
+   * The nightly reconcile ('tutor-ingest-reconcile'):
+   *  1. delete sources of lessons that are gone, inactive, staged, quiz or
+   *     session, and of resources that were deleted;
+   *  2. re-plan every indexable lesson and course file whose gate is open and
+   *     queue what changed, failed, or was lost in the queue;
+   *  3. re-queue sources whose chunks lack vectors from the current model
+   *     (semantic search switched on later, or a failed embedding call).
+   */
+  async reconcile(): Promise<{ removed: number; queued: number }> {
+    let removed = await this.repository.deleteIneligibleLessonSources();
+    removed += await this.repository.deleteOrphanResourceSources();
+    let queued = 0;
+    if (!this.ai.enabled) return { removed, queued };
+
+    let after = 0;
+    for (;;) {
+      const ids = await this.repository.gatedLessonIds(after, 200);
+      if (!ids.length) break;
+      queued += await this.queue.syncLessons(ids, { reason: 'reconcile' });
+      after = ids[ids.length - 1];
+    }
+    for (const courseId of await this.repository.gatedCourseIdsWithResources()) {
+      queued += await this.queue.syncCourseResources(await this.repository.courseResourceIds([courseId]), { reason: 'reconcile' });
+    }
+
+    const model = this.embeddings.model;
+    if (model && this.embeddings.isEnabled() && (await this.writer.hasEmbeddingColumn())) {
+      for (const ref of await this.repository.sourcesMissingEmbeddings(model, 5000)) {
+        const resolved = await this.resolve(ref);
+        if (!resolved?.gateOpen) continue;
+        await this.queue.requeueAsset(resolved.asset, 'reconcile: embeddings');
+        queued++;
+      }
+    }
+    await this.queue.drain();
+    this.logger.log(`Tutor reconcile: ${removed} sources removed, ${queued} reads queued.`);
+    return { removed, queued };
+  }
+}

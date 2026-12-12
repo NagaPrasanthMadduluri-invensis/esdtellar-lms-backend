@@ -317,7 +317,18 @@ describe('reports and analytics', () => {
       // Opted out: not ranked, but listed apart for the admin.
       expect(lb.body.learners.map((l: { id: number }) => l.id)).not.toContain(hidden.id);
       expect(lb.body.optedOut).toEqual(expect.arrayContaining([expect.objectContaining({ id: hidden.id, optedOut: true, streak: 0 })]));
-      expect(JSON.stringify(lb.body)).not.toContain('"scholar"');
+      // Org B's badge (and its learner) appear nowhere. Not "no scholar at all":
+      // org A's own fixture learner can earn Scholar earlier in a full run.
+      expect([...lb.body.learners, ...lb.body.optedOut].map((l: { id: number }) => l.id)).not.toContain(fx.B.learner.id);
+      const badgeOwners = [...lb.body.learners, ...lb.body.optedOut]
+        .filter((l: { badgeList?: { key: string }[] }) => (l.badgeList ?? []).some((b) => b.key === 'scholar'))
+        .map((l: { id: number }) => l.id);
+      if (badgeOwners.length) {
+        const own = await dbQuery<{ user_id: number }>(
+          "SELECT user_id FROM user_badges WHERE organization_id = $1 AND badge_key = 'scholar' AND user_id = ANY($2::int[])",
+          [fx.A.id, badgeOwners]);
+        expect(own.map((r) => r.user_id).sort()).toEqual([...badgeOwners].sort());
+      }
 
       const feed = await adminA.get('/api/admin/leaderboard/feed').expect(200);
       expect(feed.body.achievements.length).toBeLessThanOrEqual(6);

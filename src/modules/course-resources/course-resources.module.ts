@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 
 import { JourneyGateModule } from '@/modules/journeys/journey-gate.module';
 import { MediaModule } from '@/modules/media/media.module';
+import { TutorIngestModule } from '@/modules/ai-tutor/ingest/tutor-ingest.module';
 
 import {
   AdminCourseResourceItemController,
@@ -13,7 +14,7 @@ import { CourseResourcesService } from './course-resources.service';
 
 /** Course-wide files (0110). Self-contained beside the courses module. */
 @Module({
-  imports: [MediaModule, JourneyGateModule],
+  imports: [MediaModule, JourneyGateModule, TutorIngestModule],
   controllers: [
     AdminCourseResourcesController,
     AdminCourseResourceItemController,

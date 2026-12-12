@@ -17,6 +17,7 @@ import { MediaService } from './media.service';
 import { ImageStorageService } from './storage/image-storage.service';
 import { R2StorageService } from './storage/r2-storage.service';
 import { OverdueLockModule } from '@/modules/due-date-extensions/overdue-lock.module';
+import { TutorIngestModule } from '@/modules/ai-tutor/ingest/tutor-ingest.module';
 
 /**
  * MediaService is exported so the courses module can drop a lesson's video and
@@ -25,7 +26,7 @@ import { OverdueLockModule } from '@/modules/due-date-extensions/overdue-lock.mo
  * through the checks in MediaService (§3.2).
  */
 @Module({
-  imports: [JourneyGateModule, OverdueLockModule],
+  imports: [JourneyGateModule, OverdueLockModule, TutorIngestModule],
   controllers: [
     AdminMediaUploadController,
     AdminMediaController,
