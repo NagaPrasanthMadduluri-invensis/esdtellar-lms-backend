@@ -282,7 +282,7 @@ stderr is masked) nor stored.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `TUTOR_VIDEO_ENABLED` | `true` | `false` → caption-free videos stay `unsupported`, nothing spent |
+| `TUTOR_VIDEO_ENABLED` | off | must be `true` to read caption-free videos; otherwise they stay `unsupported` and nothing is spent |
 | `FFMPEG_PATH` | `ffmpeg` (image: `/usr/local/bin/ffmpeg`) | The binary |
 | `TUTOR_VIDEO_MAX_SECONDS` | `10800` | Read at most this much per video; beyond → `partial` |
 | `TUTOR_VIDEO_ORG_MONTHLY_USD` | `25` | Per-org monthly allowance (whole dollars) |

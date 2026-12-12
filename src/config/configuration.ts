@@ -292,7 +292,7 @@ export interface AppConfig {
      * docs-notes/INGEST-NOTES.md "Videos without captions".
      */
     tutorVideo: {
-      /** TUTOR_VIDEO_ENABLED=false keeps caption-free videos 'unsupported' (no spend). */
+      /** Off unless TUTOR_VIDEO_ENABLED=true: caption-free videos stay 'unsupported' (no spend) until the owner turns it on. */
       enabled: boolean;
       /** The ffmpeg binary (FFMPEG_PATH); the Docker image ships one at /usr/local/bin/ffmpeg. */
       ffmpegPath: string;
@@ -538,7 +538,7 @@ export default (): AppConfig => ({
     // Scribe for speech (Latin script kept inside Hindi speech), Qwen3-ASR
     // pinned to DeepInfra as the fallback; frames go to AI_VISION_MODEL.
     tutorVideo: {
-      enabled: process.env.TUTOR_VIDEO_ENABLED !== 'false',
+      enabled: process.env.TUTOR_VIDEO_ENABLED === 'true',
       ffmpegPath: (process.env.FFMPEG_PATH ?? '').trim() || 'ffmpeg',
       transcribeModel: process.env.AI_TRANSCRIBE_MODEL ?? 'elevenlabs/scribe-v2',
       transcribeFallbackModel: process.env.AI_TRANSCRIBE_FALLBACK_MODEL ?? 'qwen/qwen3-asr-1.7b',

@@ -29,6 +29,7 @@ function runtimeEnv(databaseUrl, extra = {}) {
     EMAIL_ALLOWLIST: '',
     EMAIL_FROM: 'e2e@example.test',
     AI_ENABLED: 'true',
+    TUTOR_VIDEO_ENABLED: 'true',
     OPENROUTER_API_KEY: 'e2e-fake-key',
     AI_BASE_URL: `http://127.0.0.1:${FAKE_AI_PORT}/api/v1`,
     MFA_ENCRYPTION_KEY: 'e2e0'.repeat(16),
