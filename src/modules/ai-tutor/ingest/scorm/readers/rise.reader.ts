@@ -17,11 +17,31 @@
  * key (`correct`, `matchTitle`, feedback …) are dropped whole and counted per
  * question; quiz lessons are dropped whole, one count per question. Every
  * `feedback` field is skipped, even outside a quiz (doc 08 v1 rule).
+ *
+ * Checked on published Rise courses (SCORM 1.2 and web exports, 2023–2025):
+ *  - the course is `__resolveJsonp("course:und", "<base64>")` in
+ *    `locales/und.js`; quiz lessons are `type: "quiz"` with the questions in
+ *    `items` (no family);
+ *  - a branching scenario (`interactive-fullscreen` / `scenario`) keeps its
+ *    story in `slides[].description` but its choices, right and wrong, in
+ *    `slides[].responses[]` (`action: "continue" | "tryAgain"`, `feedback`):
+ *    only the slides' titles and text are read (scene titles name the
+ *    branches, i.e. the choices; the responses are the choices);
+ *  - a sorting activity (`variant: "sorting"`, `items[].pileId` + `piles`)
+ *    is an exercise whose pile assignment is the answer: dropped as one
+ *    question;
+ *  - a Storyline block (`family: "360"`, `items[].media.storyline.src =
+ *    "<id>/story.html"`) is a published Storyline course in
+ *    `assets/<id>/`; it is read with the Storyline reader (its questions
+ *    dropped there) into the lesson. Its `meta.slides[].title` repeats
+ *    question stems and is never read (`media` is skipped).
  */
 import { snippetText, type VisibleBlock } from '../html-visible';
 import { decodeDataString, findCalls } from '../js-literal';
 import { riseDataCandidates } from '../detect';
-import { holdsAnswerKey, isQuizTitle } from '../scorm-quarantine';
+import { dirOf } from '../package-files';
+import { holdsAnswerKey, isQuizOnlyTitle } from '../scorm-quarantine';
+import { readStoryline } from './storyline.reader';
 import type { ReaderContext, ReaderOutput, ScormUnit } from '../scorm.types';
 
 type Obj = Record<string, unknown>;
@@ -32,7 +52,7 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? 
 /** Fields that carry learner-visible text, in the order they are read within an object. */
 const TEXT_KEYS = ['heading', 'title', 'subtitle', 'label', 'paragraph', 'description', 'text', 'quote', 'caption', 'alttext', 'alt', 'attribution', 'transcript'];
 /** Never read (URLs, ids, layout, and teaching feedback that sits beside quiz data). */
-const SKIP_KEYS = /^(?:id|key|type|family|variant|settings|style|media|url|src|href|icon|color|colour|feedback.*|.*feedback|answers?|correct.*|score|points|duration|width|height|crop|position|x|y)$/i;
+const SKIP_KEYS = /^(?:id|key|type|family|variant|settings|style|media|url|src|href|icon|color|colour|feedback.*|.*feedback|answers?|correct.*|responses?|choices|options|piles|score|points|duration|width|height|crop|position|x|y|destination)$/i;
 
 /** The decoded course from the first data file that has one. */
 export function findRiseCourse(texts: string[]): Obj | null {
@@ -80,10 +100,26 @@ function blockText(block: Obj, depth = 0): string[] {
 
 function isQuestionBlock(b: Obj): boolean {
   const kind = `${String(b.family ?? '')} ${String(b.type ?? '')} ${String(b.variant ?? '')}`;
-  return /knowledge\s*check|knowledgecheck|quiz|question/i.test(kind) || holdsAnswerKey(b);
+  if (/knowledge\s*check|knowledgecheck|quiz|question|sorting/i.test(kind) || holdsAnswerKey(b)) return true;
+  // A sorting activity: items assigned to piles (the assignment is the answer).
+  return Array.isArray(b.piles) && arr(b.items).some((i) => 'pileId' in i);
 }
 
-const questionCount = (b: Obj) => Math.max(1, arr(b.items).length || arr(b.questions).length);
+const isSorting = (b: Obj) => /sorting/i.test(String(b.variant ?? '')) || Array.isArray(b.piles);
+
+/** Storyline blocks' folders: `items[].media.storyline.src` = "<id>/story.html". */
+function storylineBlockDirs(b: Obj): string[] {
+  const out: string[] = [];
+  for (const it of arr(b.items)) {
+    const media = isObj(it.media) ? it.media : null;
+    const sl = media && isObj(media.storyline) ? media.storyline : null;
+    const src = sl ? str(sl.src) : null;
+    if (src && !/^[a-z][a-z0-9+.-]*:|^\/\//i.test(src)) out.push(dirOf(src.trim()));
+  }
+  return out.filter(Boolean);
+}
+
+const questionCount = (b: Obj) => (isSorting(b) ? 1 : Math.max(1, arr(b.items).length || arr(b.questions).length));
 
 export async function readRise(ctx: ReaderContext): Promise<ReaderOutput> {
   const { files, sco, tally } = ctx;
@@ -97,12 +133,18 @@ export async function readRise(ctx: ReaderContext): Promise<ReaderOutput> {
 
   const units: ScormUnit[] = [];
   let n = 0;
+  let unreadBlocks = 0;
+  /** The Storyline data file of an embedded block, in the course's `assets/` folder. */
+  const blockData = (dir: string) => {
+    const tail = `assets/${dir}/html5/data/js/data.js`.toLowerCase();
+    return files.files.find((f) => f.toLowerCase() === tail || f.toLowerCase().endsWith(`/${tail}`)) ?? null;
+  };
   for (const lesson of arr(course.lessons)) {
     const type = String(lesson.type ?? '').toLowerCase();
     if (type === 'section') continue; // a menu divider, not a lesson
     n++;
     const title = str(lesson.title)?.trim() ?? null;
-    if (type === 'quiz' || Array.isArray(lesson.questions) || (isQuizTitle(title) && holdsAnswerKey(lesson))) {
+    if (type === 'quiz' || Array.isArray(lesson.questions) || (isQuizOnlyTitle(title) && holdsAnswerKey(lesson))) {
       tally.questions += Math.max(1, arr(lesson.questions).length || arr(lesson.items).length);
       continue;
     }
@@ -113,7 +155,24 @@ export async function readRise(ctx: ReaderContext): Promise<ReaderOutput> {
         continue;
       }
       const family = String(b.family ?? b.type ?? '').toLowerCase();
-      const lines = blockText(b);
+      const dirs = storylineBlockDirs(b);
+      if (dirs.length) {
+        for (const dir of dirs) {
+          const dataPath = blockData(dir);
+          const out = dataPath ? await readStoryline({ files, sco, tally }, dataPath) : null;
+          if (!out?.found) {
+            unreadBlocks++;
+            continue;
+          }
+          for (const u of out.units) blocks.push(...u.blocks);
+        }
+        continue;
+      }
+      // A scenario: the story only (slide titles and text). Scene titles name
+      // the branches, i.e. the choices; responses hold the choices themselves.
+      const lines = /scenario/i.test(String(b.variant ?? ''))
+        ? arr(b.items).flatMap((scene) => arr(scene.slides).flatMap((sl) => [str(sl.title), str(sl.description)].map((v) => (v ? snippetText(v) : '')).filter(Boolean)))
+        : blockText(b);
       if (!lines.length) continue;
       if (family === 'list') blocks.push({ text: lines.map((l) => `- ${l.replace(/\n+/g, ' ')}`).join('\n'), kind: 'list' });
       else for (const text of lines) blocks.push({ text, kind: 'paragraph' });
@@ -125,5 +184,8 @@ export async function readRise(ctx: ReaderContext): Promise<ReaderOutput> {
       toolRef: str(lesson.id), blocks,
     });
   }
-  return { found: true, units, partialReasons: [] };
+  const partialReasons = unreadBlocks
+    ? [`${unreadBlocks} Storyline ${unreadBlocks === 1 ? 'block' : 'blocks'} inside the lessons could not be read.`]
+    : [];
+  return { found: true, units, partialReasons };
 }

@@ -16,6 +16,12 @@
  *    question, assessment, answer or feedback;
  *  - kept: headings (as their own block), paragraphs, list items, table rows,
  *    image alt text as "[Image: …]".
+ *
+ * With `{ templates: true }`, HTML templates kept in script tags
+ * (`<script type="text/template">`, `text/html`, `text/x-template` …: markup
+ * a page shows later, used by hand-built packages such as ADL's cmi5
+ * examples) are parsed as markup, with template expressions (`<%= … %>`,
+ * `{{ … }}`) removed. JavaScript is still never read.
  */
 import { decodeEntities, tidy } from '../extractors/html-text';
 import { stripInvisible } from '../text-hygiene';
@@ -56,6 +62,46 @@ const QUIZ_CONTAINER = new Set(['form', 'fieldset', 'section', 'article', 'div',
 /** Opening one of these closes an open <p>. */
 const CLOSES_P = new Set(['p', 'div', 'ul', 'ol', 'table', 'section', 'article', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'form', 'fieldset', 'hr', 'header', 'footer', 'figure', 'dl']);
 
+/** Script types that hold markup, not code. */
+const TEMPLATE_TYPE = /^text\/(?:template|html|x-template|ng-template|x-handlebars-template|x-underscore-template|x-tmpl|x-jsrender)$/i;
+const stripTemplateExpressions = (html: string) => html.replace(/<%[\s\S]*?%>/g, ' ').replace(/\{\{[\s\S]*?\}\}/g, ' ');
+
+export interface VisibleOptions {
+  /** Read markup templates kept in script tags (see above). */
+  templates?: boolean;
+}
+
+/** A markup template of a page: its attributes and inner HTML (expressions removed). */
+export interface TemplateSection {
+  id: string | null;
+  title: string | null;
+  className: string | null;
+  html: string;
+}
+
+/**
+ * The markup templates of a page (`<script type="text/template" …>`), in
+ * order. Pages that keep each screen in its own titled template (ADL's cmi5
+ * examples) are read one template per unit.
+ */
+export function templateSections(html: string): TemplateSection[] {
+  const out: TemplateSection[] = [];
+  const re = /<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+  for (const m of html.matchAll(re)) {
+    const attrs = parseAttrs(m[1]);
+    if (!TEMPLATE_TYPE.test((attrs.type ?? '').trim())) continue;
+    const start = m.index + m[0].length;
+    const close = html.toLowerCase().indexOf('</script', start);
+    out.push({
+      id: attrs.id ?? null,
+      title: attrs['data-title']?.trim() || null,
+      className: attrs.class ?? null,
+      html: stripTemplateExpressions(html.slice(start, close < 0 ? html.length : close)),
+    });
+  }
+  return out;
+}
+
 const ATTR = /([^\s"'=<>`/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
 
 function parseAttrs(raw: string): Record<string, string> {
@@ -68,7 +114,7 @@ function parseAttrs(raw: string): Record<string, string> {
 }
 
 /** Tolerant HTML → element tree. */
-export function parseHtml(html: string): El {
+export function parseHtml(html: string, opts: VisibleOptions = {}): El {
   const root: El = { tag: '#root', attrs: {}, children: [], parent: null };
   let cur = root;
   const open = (tag: string) => {
@@ -134,6 +180,17 @@ export function parseHtml(html: string): El {
     const el: El = { tag, attrs: parseAttrs(m[3]), children: [], parent: cur };
     cur.children.push(el);
     if (VOID.has(tag) || m[3].trim().endsWith('/')) continue;
+    if (tag === 'script' && opts.templates && TEMPLATE_TYPE.test((el.attrs.type ?? '').trim())) {
+      // A markup template: parsed as a section of the page.
+      const close = html.toLowerCase().indexOf('</script', i);
+      const inner = parseHtml(stripTemplateExpressions(html.slice(i, close < 0 ? n : close)), opts);
+      el.tag = 'section';
+      for (const c of inner.children) if (typeof c !== 'string') c.parent = el;
+      el.children = inner.children;
+      const gt = close < 0 ? n : html.indexOf('>', close);
+      i = gt < 0 ? n : gt + 1;
+      continue;
+    }
     if (RAW.has(tag)) {
       const close = html.toLowerCase().indexOf(`</${tag}`, i);
       const end = close < 0 ? n : close;
@@ -203,8 +260,8 @@ function quizContainers(root: El): Set<El> {
 }
 
 /** Visible text of a page (or an HTML snippet from tool data). */
-export function visibleText(html: string): VisibleText {
-  const root = parseHtml(stripInvisible(html));
+export function visibleText(html: string, opts: VisibleOptions = {}): VisibleText {
+  const root = parseHtml(stripInvisible(html), opts);
   const drops = quizContainers(root);
   const blocks: VisibleBlock[] = [];
   let docTitle: string | null = null;

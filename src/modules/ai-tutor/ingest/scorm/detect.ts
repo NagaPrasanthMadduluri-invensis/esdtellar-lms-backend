@@ -3,7 +3,7 @@
  * file names and data markers only — nothing is run. Reads at most a few small
  * files through the package budget.
  */
-import { visibleText } from './html-visible';
+import { templateSections, visibleText } from './html-visible';
 import type { ManifestSco } from './manifest';
 import type { PackageFiles } from './package-files';
 import type { ScormTool } from './scorm.types';
@@ -11,9 +11,14 @@ import type { ScormTool } from './scorm.types';
 const base = (p: string) => (p.split('/').pop() ?? p).toLowerCase();
 const endsWith = (files: string[], tail: string) => files.find((f) => f.toLowerCase() === tail || f.toLowerCase().endsWith(`/${tail}`)) ?? null;
 
-/** Storyline's data file (`html5/data/js/data.js`), when present. */
+/**
+ * Storyline's data file (`html5/data/js/data.js`), when present: the
+ * shallowest one, so a package's own course wins over a Storyline block
+ * published inside it.
+ */
 export function storylineDataPath(files: string[]): string | null {
-  return endsWith(files, 'html5/data/js/data.js');
+  const all = files.filter((f) => f.toLowerCase() === 'html5/data/js/data.js' || f.toLowerCase().endsWith('/html5/data/js/data.js'));
+  return all.sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))[0] ?? null;
 }
 
 /** Files that may hold a Rise course, best first. */
@@ -40,20 +45,29 @@ const REMOTE_LAUNCH = [
 const LAUNCHER_MAX_TEXT = 300;
 
 const MEDIA = /\.(?:mp4|m4v|webm|mov)$/i;
+/** A "video package" shows little text of its own; more than this is a course with a video in it. */
+const VIDEO_MAX_TEXT = 600;
+/** Rise course data markers. */
+const RISE_DATA = /__jsonp\s*\(|__resolveJsonp\s*\(|courseData\s*=\s*deserialize\s*\(/;
 const PAGE = /\.html?$/i;
 const NON_CONTENT = /\.(?:xml|xsd|dtd|txt|md|ico)$/i;
 
 export async function detectTool(files: PackageFiles, scos: ManifestSco[]): Promise<ScormTool> {
   const all = files.files;
+  // Rise first: a Rise course with Storyline blocks also ships
+  // `assets/<id>/html5/data/js/data.js` for each block. Rise's SCORM export
+  // keeps the course under `scormcontent/`; its web export has
+  // `locales/und.js` beside `lib/rise/` at the root.
+  for (const c of riseDataCandidates(all)) {
+    const inScorm = /(^|\/)scormcontent\//i.test(c);
+    if (!inScorm && !(base(c) === 'und.js' && all.some((f) => /(^|\/)lib\/rise\//i.test(f)))) continue;
+    const text = await files.text(c, 'data');
+    if (text && RISE_DATA.test(text)) return 'rise';
+  }
   const dataJs = storylineDataPath(all);
   if (dataJs) {
     const text = await files.text(dataJs, 'data');
     if (text && text.includes('globalProvideData(')) return 'storyline';
-  }
-  for (const c of riseDataCandidates(all)) {
-    if (!/(^|\/)scormcontent\//i.test(c)) continue;
-    const text = await files.text(c, 'data');
-    if (text && /__jsonp\s*\(|__resolveJsonp\s*\(|courseData\s*=\s*deserialize\s*\(/.test(text)) return 'rise';
   }
   if (all.some((f) => base(f) === 'h5p.json') || endsWith(all, 'content/content.json')) return 'h5p';
   for (const sco of scos) {
@@ -79,6 +93,19 @@ export async function detectTool(files: PackageFiles, scos: ManifestSco[]): Prom
     }
   }
   const pages = all.filter((f) => PAGE.test(f));
-  if (all.some((f) => MEDIA.test(f)) && pages.length <= 3) return 'video';
+  if (all.some((f) => MEDIA.test(f)) && pages.length <= 3) {
+    // Only when the pages say next to nothing (templates included): a page of
+    // text with a clip in it is a course.
+    let text = 0;
+    let screens = 0;
+    for (const p of pages) {
+      const t = await files.text(p);
+      if (!t) continue;
+      text += visibleText(t, { templates: true }).blocks.reduce((m, b) => m + b.text.length, 0);
+      screens += templateSections(t).filter((s) => s.title).length;
+    }
+    // Several titled screens (templates) make it a course, however short.
+    if (text <= VIDEO_MAX_TEXT && screens < 2) return 'video';
+  }
   return 'html';
 }

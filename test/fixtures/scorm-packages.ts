@@ -7,6 +7,7 @@
  * Shared by the unit specs (src/modules/ai-tutor/ingest/scorm/*.spec.ts) and
  * the e2e spec (test/ai-tutor-scorm.e2e-spec.ts, which zips one and uploads it).
  */
+import { deflateSync } from 'node:zlib';
 
 export interface FixturePackage {
   files: Record<string, string>;
@@ -408,6 +409,237 @@ export function launcherFixture(): FixturePackage {
       'imsmanifest.xml': scorm12Manifest('Leadership essentials', 'launch.html', ['launch.html', 'launcher.js']),
       'launch.html': '<html><head><title>Leadership essentials</title><script src="launcher.js"></script></head><body><p>Loading your course…</p></body></html>',
       'launcher.js': 'var config = { launch_url: "https://learning.example-hosted.test/c/abc123", api: window.parent.API };',
+    },
+    forbidden: [],
+  };
+}
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * Shapes seen in published packages (2026-12-12 check against public samples:
+ * Storyline 3.13–3.73, Rise SCORM 1.2 and web exports, ADL cmi5 examples, the
+ * Rustici Tin Can golf example, Lectora, iSpring's Player-SDK sample). Only the
+ * STRUCTURE is reproduced; every word below is invented.
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+/** Storyline as published: message scenes, interactions on data.js, a question bank, a results slide. */
+export function storylinePublishedFixture(): FixturePackage {
+  const choice = (lmstext: string) => ({ kind: 'choice', id: `choice_${lmstext.length}`, lmstext });
+  const interaction = (lmsId: string, choices: string[]) => [{
+    kind: 'interaction', id: `i_${lmsId}`, lmsId, lmstext: lmsId, type: lmsId.toLowerCase(), maxpoints: 10,
+    issurvey: false, choices: choices.map(choice), responseDefinition: { actions: [] },
+  }];
+  const slide = (id: string, title: string, n: number, extra: object = {}) =>
+    ({ kind: 'slide', id, title, lmsId: `Slide${n}`, html5url: `html5/data/js/${id}.js`, ...extra });
+  const data = {
+    scenes: [
+      { id: 'MsgScene_x1', isMessageScene: true, slides: [{ kind: 'slide', id: 'InvalidPromptSlide', title: '<p>Invalid Answer</p>', lmsId: '' }] },
+      { id: 'PromptScene', isMessageScene: true, slides: [{ kind: 'slide', id: 'ResumePromptSlide', title: '<p>Resume</p>', lmsId: '' }] },
+      { id: 'sc1', isMessageScene: false, slides: [
+        slide('s1', 'Welcome', 1),
+        slide('s2', 'Stages of the kiln safety assessment', 2),
+        slide('s3', 'Multiple Choice', 3, { interactions: interaction('MultiChoice', ['Glaze before firing', 'Open the lid at once']) }),
+      ] },
+      { id: 'sc2', isMessageScene: false, slidedraws: [{ kind: 'slidedraw', lmsId: 'QuestionDraw1', sliderefs: [{ id: 'bank1' }, { id: 'bank2' }] }], slides: [
+        slide('s4', 'Assessment', 1),
+        slide('s5', 'Results Slide', 3),
+      ] },
+    ],
+    slideBank: { slides: [
+      { kind: 'slide', id: 'bank1', title: 'Multiple Response', html5url: 'html5/data/js/bank1.js', interactions: interaction('MultiResponse', ['Thermal gloves', 'Paper mask']) },
+      { kind: 'slide', id: 'bank2', title: 'True/False', html5url: 'html5/data/js/bank2.js', interactions: interaction('TrueFalse', ['True', 'False']) },
+    ] },
+    quizzes: [{ kind: 'quiz', id: 'qz1', lmstext: 'Kiln course', passPercent: 80, sliderefs: [{ id: '_player.sc2.QuestionDraw1' }] }],
+    slideMap: { slideRefs: ['MsgScene_x1.InvalidPromptSlide', 'PromptScene.ResumePromptSlide', 'sc1.s1', 'sc1.s2', 'sc1.s3', 'sc2.s4', 'sc2.s5']
+      .map((id) => ({ kind: 'slideref', id, type: 'slide' })) },
+  };
+  const vs = (altText: string, extra: object = {}) => ({ kind: 'vectorshape', accType: 'text', data: { vectorData: { altText } }, ...extra });
+  const img = (altText: string) => ({ kind: 'vectorshape', accType: 'image', imagelib: [{ altText }], data: { vectorData: { altText } } });
+  return {
+    files: {
+      'imsmanifest.xml': scorm12Manifest('Kiln safety', 'index_lms.html', ['index_lms.html', 'story.html']),
+      'index_lms.html': '<html><head><title>Kiln safety</title><script src="lms/scormdriver.js"></script></head><body></body></html>',
+      'story.html': '<html><head><title>Kiln safety</title></head><body></body></html>',
+      'meta.xml': '<meta><project title="Kiln safety"/><application name="Articulate Storyline" version="3.15.0.0"/></meta>',
+      'html5/data/js/data.js': `window.globalProvideData('data', ${jsSingleQuoted(JSON.stringify(data))});`,
+      'html5/data/js/s1.js': storylineSlide({ slideLayers: [{ objects: [
+        img('UI-banner.png'), vs('Kiln safety'), vs('Count: ^%^gblVisited^%^'), vs('%_player.Transcript%'), vs('Rectangle 23'),
+        vs('Text Box 2'), vs('Page 01 of 05'), vs('01'), img('image 1 (3).png'),
+        vs('Kilns reach temperatures above one thousand degrees, so every step here matters.'),
+        { kind: 'vectorshape', accType: 'text', states: [{ data: { vectorData: { altText: 'Kilns reach temperatures above one thousand degrees, so every step here matters.' } } }] },
+      ] }] }),
+      'html5/data/js/s2.js': storylineSlide({ slideLayers: [{ objects: [vs('Stage one: inspect the shelves for cracks.'), vs('Chevron 4'), vs('Up Arrow 1')] }] }),
+      'html5/data/js/s3.js': storylineSlide({ slideLayers: [
+        { objects: [vs('What must you do before loading the kiln?'), vs('Glaze before firing'), vs('Open the lid at once')] },
+        { objects: [vs('That is right, well spotted.')] },
+        { objects: [vs('Not quite, look again at stage two.')] },
+      ] }),
+      'html5/data/js/bank1.js': storylineSlide({ slideLayers: [{ objects: [vs('Which items protect your hands?'), vs('Thermal gloves'), vs('Paper mask')] }] }),
+      'html5/data/js/bank2.js': storylineSlide({ slideLayers: [{ objects: [vs('A kiln may be opened while hot.')] }] }),
+      'html5/data/js/s4.js': storylineSlide({ slideLayers: [{ objects: [vs('You will now answer five questions.')] }] }),
+      'html5/data/js/s5.js': storylineSlide({
+        slideLayers: [{ objects: [vs('Your Score:'), vs('Review Quiz', { events: [{ kind: 'onrelease', actions: [{ kind: 'setdrawreview', quizRef: { type: 'string', value: '_player.qz1' } }] }] })] }],
+        events: [{ kind: 'ontimelinestart', actions: [{ kind: 'setquizcomplete', id: '_player.qz1.EvaluateQuiz' }] }],
+      }),
+    },
+    forbidden: [
+      'Glaze before firing', 'Open the lid at once', 'What must you do before loading the kiln', 'That is right, well spotted',
+      'Not quite, look again', 'Which items protect your hands', 'Thermal gloves', 'Paper mask', 'A kiln may be opened while hot',
+      'You will now answer five questions', 'Your Score', 'Review Quiz', 'Invalid Answer', 'Resume',
+      'UI-banner.png', 'gblVisited', 'Transcript', 'Rectangle 23', 'Text Box 2', 'Page 01 of 05', 'image 1 (3).png', 'Chevron 4', 'Up Arrow 1',
+    ],
+  };
+}
+
+/** Rise as published: und.js, a scenario with responses, a sorting activity, a Storyline block, a typed quiz lesson. */
+export function risePublishedFixture(layout: 'scorm' | 'web' = 'scorm'): FixturePackage {
+  const root = layout === 'scorm' ? 'scormcontent/' : '';
+  const course = { course: { title: 'Pottery studio', lessons: [
+    { id: 'sec', type: 'section', title: 'Getting started' },
+    { id: 'L1', type: 'blocks', title: 'Your first day', items: [
+      { id: 'b1', type: 'text', family: 'text', variant: 'paragraph', items: [{ paragraph: '<p>Clay must be wedged to push out air bubbles.</p>' }] },
+      { id: 'b2', type: 'interactive', family: 'interactive-fullscreen', variant: 'scenario', items: [
+        { id: 'sceneA', title: 'Skip wedging entirely', slides: [
+          { id: 'x1', type: 'text', title: 'Meet Rowan', description: '<p>Rowan is preparing clay for the wheel.</p>', responses: [] },
+          { id: 'x2', type: 'dialogue', title: null, description: '<p>What should Rowan do first?</p>', responses: [
+            { id: 'r1', action: 'continue', description: '<p>Wedge the clay for two minutes</p>', feedback: '<p>Good call, the bubbles are gone.</p>', nextSlide: null },
+            { id: 'r2', action: 'tryAgain', description: '<p>Start throwing straight away</p>', feedback: '<p>The pot cracked in the kiln.</p>', nextSlide: null },
+          ] },
+        ] },
+      ] },
+      { id: 'b3', type: 'interactive', family: 'interactive-fullscreen', variant: 'sorting', piles: [{ id: 1, title: 'Studio rules' }, { id: 2, title: 'Bad habits' }], items: [
+        { id: 'p1', title: 'Cover unused clay with plastic', pileId: 1 }, { id: 'p2', title: 'Leaving tools in the slip bucket', pileId: 2 },
+      ] },
+      { id: 'b4', type: 'interactive', family: '360', variant: 'storyline', items: [{ id: 'sl', media: { storyline: {
+        src: 'Blk01/story.html', meta: { slides: [{ id: 'k1', title: 'Which glaze is food safe?' }] },
+      } } }] },
+    ] },
+    { id: 'Q1', type: 'quiz', title: 'Lesson 1 check for understanding', items: [
+      { id: 'q1', type: 'MULTIPLE_CHOICE', title: '<p>How long should clay be wedged?</p>', answers: [{ id: 'a', title: 'About two minutes', correct: true }] },
+      { id: 'q2', type: 'MULTIPLE_CHOICE', title: '<p>Where do scraps go?</p>', answers: [{ id: 'b', title: 'The reclaim bin', correct: true }] },
+    ] },
+  ] } };
+  const b64 = Buffer.from(JSON.stringify(course), 'utf8').toString('base64');
+  const block = {
+    scenes: [
+      { id: 'MsgScene_b', isMessageScene: true, slides: [{ id: 'InvalidPromptSlide', title: 'Invalid Answer' }] },
+      { id: 'bs1', slides: [
+        { kind: 'slide', id: 'k0', title: 'Glazes', lmsId: 'Slide1' },
+        { kind: 'slide', id: 'k1', title: 'Which glaze is food safe?', lmsId: 'Slide2', interactions: [{ kind: 'interaction', lmsId: 'MultiChoice', choices: [{ lmstext: 'The lead-free clear glaze' }] }] },
+      ] },
+    ],
+  };
+  const files: Record<string, string> = {
+    [`${root}index.html`]: '<html><head><title>Pottery studio</title></head><body><div id="app"></div></body></html>',
+    [`${root}locales/und.js`]: `window.__resolveJsonp("course:und","${b64}")`,
+    [`${root}lib/rise/abc123.js`]: '/* player */',
+    [`${root}assets/Blk01/story.html`]: '<html><body></body></html>',
+    [`${root}assets/Blk01/html5/data/js/data.js`]: `window.globalProvideData('data', ${jsSingleQuoted(JSON.stringify(block))});`,
+    [`${root}assets/Blk01/html5/data/js/k0.js`]: storylineSlide({ slideLayers: [{ objects: [{ kind: 'vectorshape', accType: 'text', data: { vectorData: { altText: 'Glazes turn to glass in the kiln.' } } }] }] }),
+    [`${root}assets/Blk01/html5/data/js/k1.js`]: storylineSlide({ slideLayers: [{ objects: [{ kind: 'vectorshape', data: { vectorData: { altText: 'The lead-free clear glaze' } } }] }] }),
+  };
+  if (layout === 'scorm') {
+    files['imsmanifest.xml'] = scorm12Manifest('Pottery studio', 'scormdriver/indexAPI.html', ['scormdriver/indexAPI.html', 'scormdriver/goodbye.html', 'scormcontent/index.html']);
+    files['scormdriver/indexAPI.html'] = '<html><body><iframe src="../scormcontent/index.html"></iframe></body></html>';
+    files['scormdriver/goodbye.html'] = '<html><body><p>Thank you for exiting the content.</p></body></html>';
+  }
+  return {
+    files,
+    forbidden: [
+      'Wedge the clay for two minutes', 'Start throwing straight away', 'Good call', 'The pot cracked', 'Skip wedging entirely',
+      'Cover unused clay with plastic', 'Leaving tools in the slip bucket', 'Studio rules', 'Bad habits',
+      'Which glaze is food safe', 'The lead-free clear glaze', 'How long should clay be wedged', 'About two minutes',
+      'Where do scraps go', 'The reclaim bin', 'Invalid Answer', 'Thank you for exiting',
+    ],
+  };
+}
+
+/** ADL-style cmi5: AUs share one page (`index.html?pages=N`), each screen a titled template; a clip in the package. */
+export function cmi5TemplatesFixture(): FixturePackage {
+  const au = (n: string, title: string) => `
+  <au id="https://example.test/rocks/${n}" moveOn="CompletedOrPassed">
+    <title><langstring lang="en-US">${title}</langstring></title>
+    <url>index.html?pages=${n}&amp;complete=launch</url>
+  </au>`;
+  const tpl = (id: string, title: string, body: string, attrs = '') =>
+    `<script id="${id}" class="contentpage" type="text/template" data-title="${title}"${attrs}>${body}</script>`;
+  return {
+    files: {
+      'cmi5.xml': `<?xml version="1.0" encoding="utf-8"?>
+<courseStructure xmlns="https://w3id.org/xapi/profiles/cmi5/v1/CourseStructure.xsd">
+  <course id="https://example.test/rocks"><title><langstring lang="en-US">Rocks</langstring></title></course>${au('1', 'Kinds of rock')}${au('2', 'Weathering')}${au('quiz', 'Quiz')}
+</courseStructure>
+`,
+      'index.html': `<!DOCTYPE html><html><head><title>Rocks</title><script src="js/course.js"></script></head><body>
+<div id="shell"><p>Progress (resets every launch): 0%</p></div>
+${tpl('page1', 'Kinds of rock', '<h2>Kinds of rock</h2><p>Basalt forms when lava cools quickly.</p><p><%= learnerName %></p>')}
+${tpl('page2', 'Weathering', '<h2>Weathering</h2><p>Frost splits rock along its cracks.</p><video src="video/frost.mp4"></video>')}
+${tpl('pagequiz', 'Quiz', '<div class="quiz" role="form"><label id="q0">Which rock floats on water?</label><input type="radio" name="q0" value="pumice" data-correct="yes"><label>Pumice stone</label></div>', ' data-quiz-id="quiz1"')}
+<script>var x = "Script text never read";</script></body></html>`,
+      'js/course.js': 'function next(){}',
+      'video/frost.mp4': 'MP4',
+    },
+    forbidden: ['Which rock floats on water', 'Pumice stone', 'Script text never read', 'learnerName', 'Progress (resets'],
+  };
+}
+
+/** Tin Can golf style: tincan.xml launches index.html; the pages sit in folders; the quiz is a template page. */
+export function tincanFoldersFixture(): FixturePackage {
+  return {
+    files: {
+      'tincan.xml': `<?xml version="1.0" encoding="utf-8"?>
+<tincan xmlns="http://projecttincan.com/tincan.xsd"><activities>
+  <activity id="https://example.test/bowls" type="http://adlnet.gov/expapi/activities/course">
+    <name>Lawn bowls</name><launch lang="en-us">index.html</launch>
+  </activity>
+</activities></tincan>
+`,
+      'index.html': '<html><head><title>Lawn bowls</title></head><body><h1>Lawn bowls</h1><p>Choose a topic.</p></body></html>',
+      'Rules/Jack.html': '<html><head><title>The jack</title></head><body><h1>The jack</h1><p>The small white ball is called the jack.</p></body></html>',
+      'Rules/questions.js': 'test.AddQuestion(new Question("q1", "What colour is the jack?", "choice", ["white"], "white", "obj"));',
+      'assessmenttemplate.html': '<html><head><title>Assessment</title></head><body><h1>Knowledge Check</h1><p>Only shown during the test.</p></body></html>',
+    },
+    forbidden: ['What colour is the jack', 'Knowledge Check', 'Only shown during the test'],
+  };
+}
+
+/** Lectora as published: text boxes as `addInnerText('…')` strings; a question page with ObjInline('qu…'). */
+export function lectoraFixture(): FixturePackage {
+  const page = (title: string, body: string) => `<html><head><title>${title}</title>
+<script src="trivantis.js"></script><script src="trivantis-inline.js"></script></head>
+<body onfocus="trivOnFocus()"><script>
+${body}
+</script></body></html>`;
+  const text = (id: string, html: string) =>
+    `${id} = new ObjText('${id}',null,223,121,831,138,1,14,null,'div',null,0 )\n${id}.addInnerText(${jsSingleQuoted(`<div id="${id}" aria-hidden="true"><p><span class="${id}Font1">${html}</span></p></div>`)})\n${id}.build()`;
+  return {
+    files: {
+      'imsmanifest.xml': scorm12Manifest('Beekeeping', 'a001index.html', ['a001index.html', 'page101.html', 'page102.html', 'page103.html']),
+      'trivantis.js': '/* player */',
+      'a001index.html': '<html><head><title>Trivantis Player</title><script src="trivantis.js"></script></head><body></body></html>',
+      'page101.html': page('Hive basics', `${text('text11', 'A colony has one queen.')}\n${text('text12', 'Workers build the comb from wax.')}`),
+      'page102.html': page('Smoke', `image7 = new ObjImage('image7','images/smoker.png','Smoker',0,0,10,10,1,4,'div',null)\n${text('text21', 'Smoke calms the bees before you open the hive.')}`),
+      'page103.html': page('Quiz', `qu901 = new ObjInline('qu901',null,230,482,622,41,1,0)\ncombo902 = new ObjInline('combo902',null,230,420,291,44,1,0)\n${text('text31', 'How many queens live in a colony?')}\ntrivAlert('a1', 'Beekeeping', 'Correct! Exactly one queen.', fn);`),
+    },
+    forbidden: ['How many queens live in a colony', 'Correct! Exactly one queen'],
+  };
+}
+
+/** iSpring HTML5 as published: `var presInfo = "<base64 of zlib JSON>"` with slide titles and text. */
+export function ispringFixture(): FixturePackage {
+  const info = { i: '{0000}', t: 'Beekeeping', s: [
+    { t: 'Welcome to the apiary', s: 'data/slide1.js', x: 'Welcome to the apiary\r\nA short tour of the hives' },
+    { t: 'Seasons', s: 'data/slide2.js', x: 'Seasons\r\nSpring: the colony grows\rSummer: honey flow' },
+    { t: 'Video tour', s: 'data/slide3.js', x: '' },
+  ] };
+  const presInfo = deflateSync(Buffer.from(JSON.stringify(info), 'utf8')).toString('base64');
+  return {
+    files: {
+      'imsmanifest.xml': scorm12Manifest('Beekeeping', 'index.html', ['index.html']),
+      'index.html': `<html><head><title>Beekeeping</title><script src="data/player.js"></script></head><body><script>var presInfo = "${presInfo}";</script></body></html>`,
+      'data/player.js': '/* player */',
+      'data/slide1.js': "(function(){var h=window['sl_x'];h&&h(0,'<div><span>W</span><span>e</span></div>');})();",
+      'data/slide2.js': "(function(){var h=window['sl_x'];h&&h(1,'<div></div>');})();",
+      'data/slide3.js': "(function(){var h=window['sl_x'];h&&h(2,'<div></div>');})();",
     },
     forbidden: [],
   };

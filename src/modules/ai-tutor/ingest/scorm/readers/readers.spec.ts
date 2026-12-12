@@ -45,7 +45,7 @@ describe('Storyline reader', () => {
 
   it('drops question-kind and quiz-titled slides, reads slideNotes, reports a slide whose file is missing', async () => {
     const data = { scenes: [{ id: 'S', title: 'Main', slides: [
-      { id: 'a', title: 'Intro' }, { id: 'b', title: 'Pick one', kind: 'question' }, { id: 'c', title: 'Quiz intro' },
+      { id: 'a', title: 'Intro' }, { id: 'b', title: 'Pick one', kind: 'question' }, { id: 'c', title: 'Final quiz' },
       { id: 'd', title: 'Missing file' }, { id: 'e', title: 'Survey', lmsId: 'Likert_1' },
     ] }] };
     const c = await ctx({
@@ -69,7 +69,7 @@ describe('H5P reader', () => {
         { content: { library: 'H5P.AdvancedText 1.1', params: { text: '<p>Welcome aboard.</p>' } } },
         { content: { library: 'H5P.QuestionSet 1.20', params: { questions: [{ library: 'H5P.TrueFalse 1.8', params: { correct: 'true' } }, {}, {}] } } },
         { content: { library: 'H5P.Dialogcards 1.9', params: { dialogs: [{ text: '<p>Hazard</p>', answer: '<p>Something that can cause harm</p>' }] } } },
-        { content: { library: 'H5P.Agamotto 1.5', params: { items: [] } } },
+        { content: { library: 'H5P.Timeline 1.1', params: { timeline: {} } } },
       ] } },
       { library: 'H5P.Column 1.13', metadata: { title: 'Wrap up' }, params: { content: [] } },
     ] };
@@ -78,7 +78,7 @@ describe('H5P reader', () => {
     expect(out.units.map((u) => [u.kind, u.index, u.title])).toEqual([['page', 1, 'Getting started'], ['page', 2, 'Wrap up']]);
     expect(texts(out.units)).toBe('Welcome aboard.\nHazard — Something that can cause harm');
     expect(c.tally.questions).toBe(3);
-    expect(out.partialReasons).toEqual(["Some H5P parts are of a kind the tutor can't read yet (H5P.Agamotto)."]);
+    expect(out.partialReasons).toEqual(["Some H5P parts are of a kind the tutor can't read yet (H5P.Timeline)."]);
   });
 
   it('a lone question content is counted, not a page', async () => {

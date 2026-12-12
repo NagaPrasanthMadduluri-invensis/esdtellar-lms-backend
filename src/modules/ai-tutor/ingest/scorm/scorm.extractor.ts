@@ -7,7 +7,8 @@
  *  2. leave out SCOs/AUs on other sites (never fetched), SCOs titled like a
  *     quiz, and — in a package of several — SCOs with a mastery score;
  *  3. detect the authoring tool from file names and data markers;
- *  4. run its reader (Storyline, Rise, H5P), else the generic HTML reader;
+ *  4. run its reader (Storyline, Rise, H5P, iSpring), else the generic HTML
+ *     reader (which also reads Lectora's text boxes);
  *     every reader drops quiz data from the structured data BEFORE flattening;
  *  5. one unit (slide / page / lesson) = one citation locator
  *     `{ package_id, sco_id, sco_title, unit_kind, unit_index, unit_title,
@@ -31,6 +32,7 @@ import { parseCmi5, parseImsManifest, parseTincan, type ManifestSco, type Packag
 import { normalisePath, PackageFiles, PACKAGE_LIMITS, type PackageLimits, type PackageSource } from './package-files';
 import { readH5p } from './readers/h5p.reader';
 import { readHtml } from './readers/html.reader';
+import { readIspring } from './readers/ispring.reader';
 import { readRise } from './readers/rise.reader';
 import { readStoryline } from './readers/storyline.reader';
 import { isQuizTitle, QuizTally } from './scorm-quarantine';
@@ -59,7 +61,7 @@ const TOOL_LABEL: Record<ScormTool, string> = {
   lectora: 'Lectora', video: 'video package', hosted: 'hosted course', html: 'HTML pages',
 };
 /** Tools detected but without a reader yet: page text only, always partial. */
-const NO_READER: ScormTool[] = ['captivate', 'ispring', 'lectora', 'video'];
+const NO_READER: ScormTool[] = ['captivate', 'video'];
 
 const UNIT_WORDS: Record<ScormUnitKind, [string, string]> = {
   slide: ['slide', 'slides'], page: ['page', 'pages'], lesson: ['lesson', 'lessons'],
@@ -136,10 +138,20 @@ export async function extractScorm(
   // SCO-level quarantine and remote content, before anything is read.
   const remote = scos.filter((s) => s.remote);
   const local = scos.filter((s) => !s.remote && s.href);
+  const seenHref = new Set<string>();
   const content = local.filter((s) => {
     const quiz = isQuizTitle(s.title) || (local.length > 1 && s.masteryScore !== null);
     if (quiz) tally.parts++;
     return !quiz;
+  }).filter((s) => {
+    // AUs that launch one file with different query strings and list no
+    // files of their own (ADL's cmi5 examples: index.html?pages=3) are one set
+    // of pages: read once. SCOs with their own file lists (the golf examples'
+    // shared launch page) are kept.
+    const key = `${s.href}\n${s.files.join('\n')}`;
+    if (seenHref.has(key)) return false;
+    seenHref.add(key);
+    return true;
   });
   if (!content.length) {
     if (tally.total > 0) return done({ emptyReason: SCORM_REASONS.allQuiz });
@@ -151,7 +163,11 @@ export async function extractScorm(
 
   const partialReasons: string[] = [];
   const units: ScormUnit[] = [];
-  const reader = tool === 'storyline' ? readStoryline : tool === 'rise' ? readRise : tool === 'h5p' ? readH5p : null;
+  const reader = tool === 'storyline' ? readStoryline
+    : tool === 'rise' ? readRise
+      : tool === 'h5p' ? readH5p
+        : tool === 'ispring' ? readIspring
+          : null;
   let rest = content;
   let readerFailed = false;
   if (reader) {
@@ -168,7 +184,7 @@ export async function extractScorm(
     partialReasons.push(toolNoReader(tool));
   }
   for (const sco of rest) {
-    const out = await readHtml({ files, sco, tally });
+    const out = await readHtml({ files, sco, tally, siblingPages: content.length === 1 });
     units.push(...out.units);
     partialReasons.push(...out.partialReasons);
   }
