@@ -27,6 +27,8 @@ import {
   analyse,
   catalogue,
   fieldMatches,
+  keepOnly,
+  keptPaths,
   LIST_KEYS,
   LMS_FIELDS,
   normalise,
@@ -37,6 +39,7 @@ import {
   type ListKey,
   type ValueChoices,
 } from './hr-mapping';
+import { hrCatalogue, type HrCatalogueEntry } from './providers/catalogue';
 import { buildRequest, checkAnswer, type AiFieldSuggestion, type AiValueSuggestion, type HrAiInput } from './hr-ai';
 
 interface AiMatches {
@@ -141,8 +144,34 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
     return {
       can_store_keys: this.encryptionKey !== '',
       providers: Object.values(HR_PROVIDERS).map((p) => ({ id: p.id, name: p.name, fields: p.fields })),
+      catalogue: hrCatalogue().map((e) => this.catalogueView(e)),
       connection: row ? this.view(row) : null,
     };
+  }
+
+  /** One HR system for the screen: status, how it connects, and its ready-made mapping per Spectra field. */
+  private catalogueView(e: HrCatalogueEntry) {
+    return {
+      id: e.id,
+      name: e.name,
+      status: e.status,
+      connect: e.connect,
+      note: e.note,
+      mapping: LMS_FIELDS.map((f) => ({
+        key: f.key,
+        label: f.label,
+        required: f.required,
+        from: e.preset[f.key]?.[0] ?? null,
+        custom: (e.custom ?? []).includes(f.key),
+        lookup: e.lookups?.[f.key] ?? null,
+      })),
+    };
+  }
+
+  /** The field list saved with the read (every field's name and masked shape), else rebuilt. */
+  private catalogueOf(row: HrConnectionRow, records: HrRecord[]): CatalogueField[] {
+    const saved = row.field_catalogue as CatalogueField[] | null;
+    return saved && saved.length && saved.every((c) => c.kind) ? saved : catalogue(records);
   }
 
   private view(row: HrConnectionRow) {
@@ -258,8 +287,12 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
         return null;
       });
       if (auto) await this.repository.saveAiMatches(organizationId, auto.fields, auto.values, auto.ai);
+      // Data minimisation: keep only the fields Spectra uses (mapped, chosen by
+      // the admin or the AI). The catalogue keeps every field's NAME so another
+      // can be picked; picking one reads again (saveMatching).
+      const kept = keepOnly(records, keptPaths(provider, (auto?.fields ?? row.field_matches ?? {}) as Record<string, string | null>));
       await this.repository.finishFetch(organizationId, {
-        stagedEnc: encryptSecret(JSON.stringify(records), this.encryptionKey),
+        stagedEnc: encryptSecret(JSON.stringify(kept), this.encryptionKey),
         count: records.length,
         catalogue: cat,
       });
@@ -277,8 +310,7 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
 
   private async matchState(scope: OrgScope) {
     const { row, provider, records } = await this.staged(scope);
-    // Rebuilt from the staged records so every field carries its kind (catalogues saved before kinds lack it).
-    const cat = catalogue(records);
+    const cat = this.catalogueOf(row, records);
     const paths = new Set(cat.map((c) => c.path));
     const fields = fieldMatches(provider, paths, row.field_matches ?? {});
     const lists = await this.repository.lists(scope.organizationId);
@@ -441,7 +473,7 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
 
   async saveMatching(scope: OrgScope, dto: SaveHrMatchesDto) {
     const { row, provider, records } = await this.staged(scope);
-    const cat = (row.field_catalogue as CatalogueField[] | null) ?? catalogue(records);
+    const cat = this.catalogueOf(row, records);
     const paths = new Set(cat.map((c) => c.path));
     const fields: Record<string, string | null> = { ...(row.field_matches ?? {}) };
     const errors: Record<string, string> = {};
@@ -494,6 +526,15 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
       throw new UnprocessableEntityException({ message: Object.values(errors)[0], errors });
     }
     await this.repository.saveMatches(scope.organizationId, fields, values as Record<string, unknown>);
+    // A newly chosen field whose values were not kept (minimisation): read the
+    // employees again so they are. The screen follows the read as usual.
+    const present = new Set(records.flatMap((r) => Object.keys(r.data)));
+    const needs = Object.values(dto.fields ?? {}).some((p) => typeof p === 'string' && !present.has(p));
+    if (needs && (await this.repository.startFetch(scope.organizationId))) {
+      const fresh = await this.requireConnection(scope);
+      void this.runFetch(scope.organizationId, fresh);
+      return { ...(await this.matching(scope)), reading: true };
+    }
     return this.matching(scope);
   }
 
@@ -664,7 +705,7 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
   private async plan(scope: OrgScope, rawOverrides?: unknown) {
     const orgId = scope.organizationId;
     const { row, provider, records } = await this.staged(scope);
-    const cat = catalogue(records);
+    const cat = this.catalogueOf(row, records);
     const fields = fieldMatches(provider, new Set(cat.map((c) => c.path)), row.field_matches ?? {});
     const lists = await this.repository.lists(orgId);
     const result = analyse({ provider, records, fields, values: (row.value_matches ?? {}) as ValueChoices, lists });

@@ -33,7 +33,7 @@ function startFakeBamboo(): Promise<Server> {
     if (req.headers.authorization !== `Basic ${Buffer.from(`${KEY}:x`).toString('base64')}`) return send(401);
     const path = m[2];
     if (path === 'meta/fields') {
-      return send(200, ['firstName', 'lastName', 'workEmail', 'employeeNumber', 'department', 'location', 'jobTitle', 'supervisorEId', 'status', 'ssn', 'customLevel']
+      return send(200, ['firstName', 'lastName', 'workEmail', 'employeeNumber', 'department', 'location', 'jobTitle', 'supervisorEId', 'status', 'ssn', 'customLevel', 'costCentre', 'mobilePhone']
         .map((alias, i) => ({ id: i + 1, name: alias, type: 'text', alias })));
     }
     if (path === 'employees/directory') return send(200, { employees: hr.employees });
@@ -329,6 +329,35 @@ describe('HR system import by the organization admin (0120)', () => {
     const by = Object.fromEntries(rows.map((r) => [r.email.split('@')[0], r]));
     expect(by.kim.is_active).toBe(1);
     expect(by.asha.job_level_id).toBeNull();
+  });
+
+  it('lists every HR system with its approved mapping, keeps only fields Spectra uses, and reads again when a new one is chosen', async () => {
+    const ov = await S.adminAgent.get('/api/admin/integrations/hr').expect(200);
+    const cat = Object.fromEntries(ov.body.catalogue.map((c: { id: string }) => [c.id, c]));
+    expect(Object.keys(cat)).toEqual(['bamboohr', 'breathe', 'workable', 'zoho_people', 'factorialhr', 'bitrix24']);
+    expect(cat.zoho_people).toEqual(expect.objectContaining({ status: 'coming_soon', connect: 'sign_in' }));
+    const zohoRole = cat.zoho_people.mapping.find((m: { key: string }) => m.key === 'job_role');
+    expect(zohoRole).toEqual(expect.objectContaining({ from: 'Designation', required: true }));
+    expect(cat.bamboohr.mapping.find((m: { key: string }) => m.key === 'job_level')).toEqual(expect.objectContaining({ from: null, custom: true }));
+
+    // A field nobody uses is listed by name, never kept with values; personal data is not even listed.
+    hr.employees = hr.employees.map((x) => (x.id === '1' ? { ...x, costCentre: 'CC-7', mobilePhone: '+91 99999 00000' } : x));
+    await S.adminAgent.post('/api/admin/integrations/hr/fetch').expect(202);
+    await waitForRead(S.adminAgent);
+    const m = await S.adminAgent.get('/api/admin/integrations/hr/matching').expect(200);
+    const paths = m.body.catalogue.map((c: { path: string }) => c.path);
+    expect(paths).toContain('costCentre');
+    expect(paths).not.toContain('mobilePhone');
+    const before = m.body.health.find((h: { key: string }) => h.key === 'employee_id');
+    // Choosing it starts a fresh read so its values are kept; then the data check counts them.
+    const chose = await S.adminAgent.put('/api/admin/integrations/hr/matching').send({ fields: { employee_id: 'costCentre' } }).expect(200);
+    expect(chose.body.reading).toBe(true);
+    await waitForRead(S.adminAgent);
+    const after = await S.adminAgent.get('/api/admin/integrations/hr/matching').expect(200);
+    const id = after.body.health.find((h: { key: string }) => h.key === 'employee_id');
+    expect(id).toEqual(expect.objectContaining({ from: 'costCentre', filled: 1 }));
+    expect(before.from).not.toBe('costCentre');
+    await S.adminAgent.put('/api/admin/integrations/hr/matching').send({ fields: { employee_id: 'employeeNumber' } }).expect(200);
   });
 
   it('disconnects, leaving imported people as they are', async () => {

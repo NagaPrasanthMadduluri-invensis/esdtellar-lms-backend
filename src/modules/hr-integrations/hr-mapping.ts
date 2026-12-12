@@ -55,14 +55,43 @@ export const STATUS_LABELS: Record<HrStatus, string> = {
  * Paths never kept from an HR record: nothing the LMS needs, and the most
  * sensitive data an HR system holds. Dropped as soon as a record is read.
  */
-const SENSITIVE = /(^|\.)(ssn|sin|nin|nino|national_?insurance\w*|national_?id\w*|tax_?(id|code|number)\w*|bank\w*|iban|swift|sort_?code|account_?number|salary\w*|pay_?rate\w*|payrate\w*|pay\w*per\w*|compensation\w*|passport\w*|visa\w*|date_?of_?birth|dob|birth\w*|gender|sex|ethnicity|race|religion|marital\w*|health\w*|disabilit\w*|medical\w*|photo\w*|avatar\w*|image\w*)$/i;
+/**
+ * Personal data Spectra never reads, tested against EVERY part of a field's
+ * name (so `Present_Address.childValues.CITY` and `bank.iban` are caught).
+ * This is the first guard; the second is that only mapped or chosen fields
+ * are kept at all (keepOnly, owner 2026-12-12).
+ */
+const SENSITIVE = /^(ssn|sin|nin|nino|national_?insurance\w*|national_?id\w*|tax_?(id|code|number)\w*|bank\w*|iban|swift|sort_?code|account_?number|salary\w*|pay_?rate\w*|payrate\w*|pay\w*per\w*|compensation\w*|remuneration\w*|passport\w*|visa\w*|date_?of_?birth|dob|birth\w*|age|gender|sex|ethnicity|race|religion|nationality|marital\w*|health\w*|disabilit\w*|medical\w*|blood\w*|photo\w*|avatar\w*|image\w*|gravatar|\w*address\w*|address\d*|street\w*|pincode|postcode|zip\w*|mobile\w*|\w*phone\w*|home\w*|personal_?email|emergency\w*|dependent\w*|dependant\w*|education\w*|work_?experience|facebook|instagram|twitter\w*|linkedin|pinterest|ip)$/i;
+
+/** True when any part of the field's path is personal data Spectra never reads. */
+export function isSensitive(path: string): boolean {
+  return path.split(/[.[\]]+/).filter(Boolean).some((part) => SENSITIVE.test(part.trim().replace(/[\s-]+/g, '_')));
+}
 
 export function withoutSensitive(records: HrRecord[]): HrRecord[] {
   return records.map((r) => {
     const data: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(r.data)) if (!SENSITIVE.test(k)) data[k] = v;
+    for (const [k, v] of Object.entries(r.data)) if (!isSensitive(k)) data[k] = v;
     return { id: r.id, data };
   });
+}
+
+/**
+ * Data minimisation (owner 2026-12-12): of everything read, keep only the
+ * fields Spectra uses: the HR system's ready-made mapping, the admin's choices
+ * and the AI's. The field NAMES of the rest stay in the catalogue (with masked
+ * shapes) so an admin can pick one; picking it reads the employees again.
+ */
+export function keptPaths(provider: HrProvider, saved: FieldChoices, extra: (string | null | undefined)[] = []): Set<string> {
+  const keep = new Set<string>();
+  for (const paths of Object.values(provider.template)) for (const p of paths) keep.add(p);
+  for (const p of Object.values(saved)) if (p) keep.add(p);
+  for (const p of extra) if (p) keep.add(p);
+  return keep;
+}
+
+export function keepOnly(records: HrRecord[], keep: Set<string>): HrRecord[] {
+  return records.map((r) => ({ id: r.id, data: Object.fromEntries(Object.entries(r.data).filter(([k]) => keep.has(k))) }));
 }
 
 /* ── Masking (ported from hris-hub src/lib/ai/mask.ts) ───────────────── */
