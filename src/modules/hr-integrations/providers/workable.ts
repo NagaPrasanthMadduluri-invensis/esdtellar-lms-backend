@@ -10,7 +10,7 @@
  */
 import { HrError } from './errors';
 import { HrHttp } from './http';
-import { cleanSubdomain, flattenRecord, listIn, type HrProvider, type HrRecord } from './types';
+import { cleanSubdomain, flattenRecord, listIn, type HrProvider, type HrRecord, recordsFrom } from './types';
 
 const PAGE = 100;
 const MAX_PAGES = 500;
@@ -110,6 +110,12 @@ export const workable: HrProvider = {
     }
     return out;
   },
+
+  fromExport(data) {
+    return recordsFrom(listIn(data, 'employees', 'Workable'), this.idKeys);
+  },
+  idKeys: ['id', 'employee_number', 'Employee number'],
+  exportHelp: 'In Workable: People, then Export as CSV. A JSON answer of the Workable API works too.',
 
   template: {
     first_name: ['firstname'],

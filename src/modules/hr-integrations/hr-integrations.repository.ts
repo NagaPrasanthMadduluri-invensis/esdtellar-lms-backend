@@ -24,6 +24,8 @@ export interface HrConnectionRow {
   value_matches: Record<string, unknown>;
   /** What the AI matched automatically after the last read (0121). */
   ai_matches: unknown;
+  /** 'api' (read with the stored key) or 'file' (an uploaded export, 0123). */
+  source: 'api' | 'file';
   last_import_at: string | null;
   last_import_summary: unknown;
   created_at: string;
@@ -54,7 +56,7 @@ export class HrIntegrationsRepository {
              CASE WHEN staged_at > now() - make_interval(days => ${STAGED_MAX_DAYS}) THEN staged_count END AS staged_count,
              CASE WHEN staged_at > now() - make_interval(days => ${STAGED_MAX_DAYS}) THEN staged_at END AS staged_at,
              CASE WHEN staged_at > now() - make_interval(days => ${STAGED_MAX_DAYS}) THEN field_catalogue END AS field_catalogue,
-             field_matches, value_matches, ai_matches, last_import_at, last_import_summary, created_at, updated_at
+             field_matches, value_matches, ai_matches, source, last_import_at, last_import_summary, created_at, updated_at
         FROM organization_hr_connections
        WHERE organization_id = ${organizationId}
     `);
@@ -64,14 +66,15 @@ export class HrIntegrationsRepository {
   /** Save a new connection, or new details for the same one. A different provider starts afresh. */
   async saveConnection(
     organizationId: number,
-    input: { provider: string; credentialsEnc: string; config: Record<string, string>; keyLast4: string; accountName: string | null; summary: string; createdBy: number | null },
+    input: { provider: string; credentialsEnc: string; config: Record<string, string>; keyLast4: string; accountName: string | null; summary: string; createdBy: number | null; source?: 'api' | 'file' },
   ): Promise<void> {
     await this.db.run(sql`
       INSERT INTO organization_hr_connections
-        (organization_id, provider, credentials_enc, config, key_last4, account_name, connected_summary, created_by)
+        (organization_id, provider, credentials_enc, config, key_last4, account_name, connected_summary, created_by, source)
       VALUES (${organizationId}, ${input.provider}, ${input.credentialsEnc}, ${JSON.stringify(input.config)}::jsonb,
-              ${input.keyLast4}, ${input.accountName}, ${input.summary}, ${input.createdBy})
+              ${input.keyLast4}, ${input.accountName}, ${input.summary}, ${input.createdBy}, ${input.source ?? 'api'})
       ON CONFLICT (organization_id) DO UPDATE SET
+        source            = EXCLUDED.source,
         credentials_enc   = EXCLUDED.credentials_enc,
         config            = EXCLUDED.config,
         key_last4         = EXCLUDED.key_last4,

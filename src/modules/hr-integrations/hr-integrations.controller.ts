@@ -4,7 +4,7 @@ import { CurrentScope, CurrentUser, Permissions, Roles } from '@/common/decorato
 import type { AuthenticatedUser } from '@/common/types/authenticated-request';
 import type { OrgScope } from '@/database/org-scope';
 
-import { ConnectHrDto, PreviewHrImportDto, RunHrImportDto, SaveHrMatchesDto } from './dto/hr-integrations.dto';
+import { ConnectHrDto, PreviewHrImportDto, RunHrImportDto, SaveHrMatchesDto, UploadHrFileDto } from './dto/hr-integrations.dto';
 import { HrIntegrationsService } from './hr-integrations.service';
 
 /**
@@ -37,6 +37,13 @@ export class HrIntegrationsController {
   }
 
   /** Read the employees again (in the background; GET shows progress). */
+  /** Connect by file: an export from the HR system (JSON or CSV), read like an API read. */
+  @Post('upload')
+  @HttpCode(HttpStatus.ACCEPTED)
+  upload(@CurrentScope() scope: OrgScope, @CurrentUser() actor: AuthenticatedUser, @Body() dto: UploadHrFileDto) {
+    return this.hr.upload(scope, actor, dto);
+  }
+
   @Post('fetch')
   @HttpCode(HttpStatus.ACCEPTED)
   fetch(@CurrentScope() scope: OrgScope) {

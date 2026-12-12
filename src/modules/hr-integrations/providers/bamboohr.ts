@@ -8,7 +8,7 @@
  */
 import { HrError } from './errors';
 import { HrHttp } from './http';
-import { cleanSubdomain, flattenRecord, listIn, type HrProvider, type HrRecord } from './types';
+import { cleanSubdomain, flattenRecord, listIn, type HrProvider, type HrRecord, recordsFrom } from './types';
 
 interface MetaField {
   id: string | number;
@@ -105,6 +105,12 @@ export const bamboohr: HrProvider = {
     }
     return Object.entries(merged).map(([id, data]): HrRecord => ({ id, data: flattenRecord(data) }));
   },
+
+  fromExport(data) {
+    return recordsFrom(listIn(data, 'employees', 'BambooHR'), this.idKeys);
+  },
+  idKeys: ['id', 'employeeNumber', 'EEID', 'Employee #'],
+  exportHelp: 'In BambooHR: Reports, then a custom report with the fields you want, then Export as CSV. A JSON answer of the BambooHR API works too.',
 
   template: {
     first_name: ['firstName'],

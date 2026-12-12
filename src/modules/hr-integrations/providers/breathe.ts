@@ -10,7 +10,7 @@
  */
 import { HrError } from './errors';
 import { HrHttp } from './http';
-import { flattenRecord, listIn, type HrProvider, type HrRecord } from './types';
+import { flattenRecord, listIn, type HrProvider, type HrRecord, recordsFrom } from './types';
 
 const HOSTS = { production: 'https://api.breathehr.com/v1', sandbox: 'https://api.sandbox.breathehr.info/v1' } as const;
 const PER_PAGE = 100;
@@ -88,6 +88,12 @@ export const breathe: HrProvider = {
     }
     return out;
   },
+
+  fromExport(data) {
+    return recordsFrom(listIn(data, 'employees', 'Breathe HR'), this.idKeys);
+  },
+  idKeys: ['id', 'employee_ref', 'ref', 'Employee ref'],
+  exportHelp: 'In Breathe: Reports, then Employee report, then Export as CSV. A JSON answer of the Breathe API works too.',
 
   template: {
     first_name: ['first_name'],

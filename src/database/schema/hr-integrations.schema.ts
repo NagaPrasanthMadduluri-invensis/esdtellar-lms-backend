@@ -8,6 +8,7 @@ import { integer, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
 export const organizationHrConnections = pgTable('organization_hr_connections', {
   organizationId: integer('organization_id').primaryKey(),
   provider: text('provider').notNull(),
+  source: text('source').notNull().default('api'),
   credentialsEnc: text('credentials_enc').notNull(),
   config: jsonb('config').notNull(),
   keyLast4: text('key_last4').notNull(),

@@ -21,6 +21,7 @@ export const ACTIVITY_TYPES = {
   // Direct HR system import (0120): connect, disconnect and each import.
   'hr_connection.connected': { label: 'HR system connected', group: 'users' },
   'hr_connection.removed': { label: 'HR system disconnected', group: 'users' },
+  'hr_connection.uploaded': { label: 'HR export file uploaded', group: 'users' },
   'hr_import.completed': { label: 'People imported from HR', group: 'users' },
   /*
    * A platform admin opened a support session inside this tenant.

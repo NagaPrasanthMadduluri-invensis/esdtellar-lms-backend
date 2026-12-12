@@ -1,87 +1,57 @@
 /**
- * The HR system catalogue (owner, 2026-12-12): which HR systems Spectra knows,
- * how far each is built, and the ready-made field mapping each one gets on
- * connect. Every organization on the same HR system receives the same standard
- * fields, so these mappings are fixed here and reviewed like code; custom
- * fields (a company's own job level or grade) are still matched once per
- * company by the AI or the admin.
+ * The HR system catalogue (owner, 2026-12-12): every HR system Spectra
+ * connects to, how far each is proven, and the ready-made field mapping each
+ * one gets on connect. Every organization on the same HR system receives the
+ * same standard fields, so the mapping is fixed in the connector (its
+ * `template`) and reviewed like code; custom fields (a company's own job
+ * level or grade) are matched once per company by the AI or the admin.
  *
- * The mappings were taken from real API answers of each system (field names
- * only, never values) and approved by the owner on 2026-12-12. ActiveCampaign
- * was left out: a marketing tool, not an HR system.
+ * Mappings were taken from real API answers of each system (field names only)
+ * and approved by the owner on 2026-12-12. Every system can be connected by
+ * API or by uploading an export file. `ready_sample`: built and tested with
+ * recorded sample answers; becomes `ready` after a first live connection.
+ * ActiveCampaign is not listed: a marketing tool, not an HR system.
  */
 import { HR_PROVIDERS } from './index';
+import type { HrProviderId } from './types';
 
-export type HrCatalogueStatus = 'ready' | 'coming_soon';
+export type HrCatalogueStatus = 'ready' | 'ready_sample';
 
 export interface HrCatalogueEntry {
-  id: string;
+  id: HrProviderId;
   name: string;
   status: HrCatalogueStatus;
-  /** How an admin connects it. */
-  connect: 'api_key' | 'sign_in';
   /** One plain line shown on the card. */
   note: string;
   /** Spectra field -> the HR field(s) it comes from, best first. Empty = none. */
   preset: Record<string, string[]>;
   /** Spectra fields that are a per-company custom field in this system. */
-  custom?: string[];
-  /** Where the value needs an extra lookup in this system. */
-  lookups?: Record<string, string>;
+  custom: string[];
+  /** Where the value comes from a separate list in this system. */
+  lookups: Record<string, string>;
+  /** How to get an export file from this system. */
+  exportHelp: string;
 }
 
-const COMING_SOON: HrCatalogueEntry[] = [
-  {
-    id: 'zoho_people',
-    name: 'Zoho People',
-    status: 'coming_soon',
-    connect: 'sign_in',
-    note: 'Connects with "Sign in with Zoho" (no API key), in your Zoho region.',
-    preset: {
-      first_name: ['FirstName'], last_name: ['LastName'], email: ['EmailID'], employee_id: ['EmployeeID'],
-      department: ['Department'], location: ['Work_location'], job_level: [], job_role: ['Designation'],
-      manager: ['Reporting_To.ID'], status: ['Employeestatus'],
-    },
-    custom: ['job_level'],
-  },
-  {
-    id: 'factorialhr',
-    name: 'Factorial HR',
-    status: 'coming_soon',
-    connect: 'api_key',
-    note: 'Job titles, teams and locations come from separate Factorial lists.',
-    preset: {
-      first_name: ['first_name'], last_name: ['last_name'], email: ['email'], employee_id: ['id'],
-      department: ['team.name'], location: ['location.name'], job_level: [], job_role: ['job_position.name'],
-      manager: ['manager_id'], status: ['active'],
-    },
-    lookups: { department: 'teams', location: 'locations', job_role: 'job positions' },
-  },
-  {
-    id: 'bitrix24',
-    name: 'Bitrix24',
-    status: 'coming_soon',
-    connect: 'api_key',
-    note: 'Department names come from the Bitrix24 department list.',
-    preset: {
-      first_name: ['NAME'], last_name: ['LAST_NAME'], email: ['EMAIL'], employee_id: ['ID'],
-      department: ['department_name'], location: [], job_level: [], job_role: ['WORK_POSITION'],
-      manager: [], status: ['ACTIVE'],
-    },
-    lookups: { department: 'departments' },
-  },
-];
+const EXTRA: Record<HrProviderId, { status: HrCatalogueStatus; note: string; lookups?: Record<string, string> }> = {
+  bamboohr: { status: 'ready', note: 'Connect with your company subdomain and an API key, or upload a report export.' },
+  breathe: { status: 'ready', note: 'Connect with an API key (live or sandbox), or upload an employee report.' },
+  workable: { status: 'ready', note: 'Connect with your subdomain and an API access token, or upload a people export.' },
+  zoho_people: { status: 'ready_sample', note: 'Connect with a Zoho Self Client (client ID, secret and refresh token) in your Zoho region, or upload an employee export.' },
+  factorialhr: { status: 'ready_sample', note: 'Connect with an API key, or upload an employee export. Teams and locations come from their own lists.', lookups: { department: 'teams', location: 'locations' } },
+  bitrix24: { status: 'ready_sample', note: 'Connect with an inbound webhook address, or upload an employee export. Department names come from the department list.', lookups: { department: 'departments' } },
+};
 
-/** Every HR system: the built ones (their live mapping) first, then those coming soon. */
+/** Every HR system, in the order shown. */
 export function hrCatalogue(): HrCatalogueEntry[] {
-  const ready: HrCatalogueEntry[] = Object.values(HR_PROVIDERS).map((p) => ({
+  return Object.values(HR_PROVIDERS).map((p) => ({
     id: p.id,
     name: p.name,
-    status: 'ready',
-    connect: 'api_key',
-    note: 'Ready-made mapping: connect with an API key.',
+    status: EXTRA[p.id].status,
+    note: EXTRA[p.id].note,
     preset: p.template,
     custom: (p.template.job_level ?? []).length ? [] : ['job_level'],
+    lookups: EXTRA[p.id].lookups ?? {},
+    exportHelp: p.exportHelp,
   }));
-  return [...ready, ...COMING_SOON];
 }

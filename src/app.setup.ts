@@ -1,4 +1,4 @@
-import { text } from 'express';
+import { json, text } from 'express';
 import { join } from 'node:path';
 
 import { Logger, ValidationPipe } from '@nestjs/common';
@@ -57,6 +57,16 @@ export function configureApp(app: NestExpressApplication): void {
    * default parsers read JSON and forms only, so the State API route gets a
    * text parser for everything that is not JSON. Scoped to that one path.
    */
+  // HR export uploads (owner 2026-12-12) are larger than the default 100 KB
+  // JSON limit; this route only, capped just above the 4 MB file limit.
+  // Wrapped in its own named function on purpose: Nest skips registering its
+  // global JSON parser when a middleware named `jsonParser` is already in the
+  // stack, which would leave every other route without a parsed body.
+  const hrUploadJson = json({ limit: '5mb' });
+  app.use('/api/admin/integrations/hr/upload', function hrUploadBody(req: Parameters<typeof hrUploadJson>[0], res: Parameters<typeof hrUploadJson>[1], next: Parameters<typeof hrUploadJson>[2]) {
+    hrUploadJson(req, res, next);
+  });
+
   app.use(
     '/api/xapi/activities/state',
     text({ type: (req) => !/json/i.test(String(req.headers['content-type'] ?? '')), limit: '1mb' }),

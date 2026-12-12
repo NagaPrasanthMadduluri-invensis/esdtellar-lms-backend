@@ -1,7 +1,7 @@
 import { HrError } from './errors';
 import type { HrHttp } from './http';
 
-export type HrProviderId = 'bamboohr' | 'breathe' | 'workable';
+export type HrProviderId = 'bamboohr' | 'breathe' | 'workable' | 'zoho_people' | 'factorialhr' | 'bitrix24';
 
 /** Employment status as the import understands it (hris-plan.ts). */
 export type HrStatus = 'ACTIVE' | 'LEAVE' | 'PENDING' | 'INACTIVE';
@@ -53,6 +53,24 @@ export interface HrProvider {
   template: Record<string, string[]>;
   /** Lower-cased HR status value -> status, for the values the provider documents. */
   statuses: Record<string, HrStatus>;
+  /**
+   * Employees from an uploaded JSON export: the same shape the system's API
+   * answers with (owner 2026-12-12: every HR system can also be uploaded).
+   * Throws BAD_RESPONSE when the file holds no employee list.
+   */
+  fromExport(data: unknown): HrRecord[];
+  /** Column names that hold the HR id in a CSV export, best first (else the work email). */
+  idKeys: string[];
+  /** One plain line: how to get an export file from this system. */
+  exportHelp: string;
+}
+
+/** Records from a list of employee objects, the HR id read from the first present key. */
+export function recordsFrom(rows: Record<string, unknown>[], idKeys: string[]): HrRecord[] {
+  return rows.map((r, i) => {
+    const key = idKeys.find((k) => r[k] !== undefined && r[k] !== null && String(r[k]).trim() !== '');
+    return { id: key ? String(r[key]).trim() : `row-${i + 1}`, data: flattenRecord(r) };
+  });
 }
 
 /** Keep only primitive, non-empty values, flattening nested objects into dot paths. */

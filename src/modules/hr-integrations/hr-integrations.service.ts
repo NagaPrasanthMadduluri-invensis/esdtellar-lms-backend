@@ -22,7 +22,8 @@ import { HrisService } from '@/modules/hris/hris.service';
 import { SeatsService } from '@/modules/seats/seats.service';
 import { UsersService } from '@/modules/users/users.service';
 
-import type { ConnectHrDto, RunHrImportDto, SaveHrMatchesDto } from './dto/hr-integrations.dto';
+import type { ConnectHrDto, RunHrImportDto, SaveHrMatchesDto, UploadHrFileDto } from './dto/hr-integrations.dto';
+import { HrFileError, readExport } from './hr-file';
 import {
   analyse,
   catalogue,
@@ -155,8 +156,8 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
       id: e.id,
       name: e.name,
       status: e.status,
-      connect: e.connect,
       note: e.note,
+      export_help: e.exportHelp,
       mapping: LMS_FIELDS.map((f) => ({
         key: f.key,
         label: f.label,
@@ -182,6 +183,9 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
       account_name: row.account_name,
       summary: row.connected_summary,
       key_last4: row.key_last4,
+      /** 'api' or 'file' (an uploaded export: no key, nothing to read again). */
+      source: row.source ?? 'api',
+      file_name: row.source === 'file' ? (row.config?.file_name ?? null) : null,
       /** Non-secret settings, to prefill the form (subdomain, environment). */
       config: row.config ?? {},
       fetch: {
@@ -198,7 +202,7 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
   async connect(scope: OrgScope, actor: AuthenticatedUser, dto: ConnectHrDto) {
     this.assertCanStoreKeys();
     const provider = hrProvider(dto.provider);
-    if (!provider) throw new UnprocessableEntityException('Choose BambooHR, Breathe HR or Workable.');
+    if (!provider) throw new UnprocessableEntityException('Choose one of the HR systems listed.');
     const existing = await this.repository.connection(scope.organizationId);
     if (existing && existing.provider !== provider.id) {
       const other = hrProvider(existing.provider)?.name ?? existing.provider;
@@ -213,8 +217,11 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
       const v = dto.values?.[f.key];
       if (typeof v === 'string') raw[f.key] = v;
     }
-    // A blank key keeps the saved one (changing only the subdomain, say).
-    if (!raw.api_key?.trim() && existing) raw.api_key = this.decrypt(existing.credentials_enc).api_key ?? '';
+    // A blank secret keeps the saved one (changing only the subdomain, say).
+    if (existing && existing.source !== 'file') {
+      const saved = this.decrypt(existing.credentials_enc);
+      for (const f of provider.fields) if (f.secret && !raw[f.key]?.trim() && saved[f.key]) raw[f.key] = saved[f.key];
+    }
     const checked = provider.normalise(raw);
     if (!checked.ok) {
       throw new UnprocessableEntityException({ message: Object.values(checked.errors)[0], errors: checked.errors });
@@ -228,8 +235,11 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
       throw new UnprocessableEntityException({ message: e.sentence, code: `HR_${e.code}` });
     }
 
-    const key = checked.value.credentials.api_key;
+    // The last four characters of the first secret (API key, client secret, webhook code).
+    const firstSecret = provider.fields.find((f) => f.secret)?.key ?? 'api_key';
+    const key = (checked.value.credentials[firstSecret] ?? '').replace(/\/+$/, '');
     await this.repository.saveConnection(scope.organizationId, {
+      source: 'api',
       provider: provider.id,
       credentialsEnc: encryptSecret(JSON.stringify(checked.value.credentials), this.encryptionKey),
       config: checked.value.config,
@@ -245,6 +255,54 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
         actor,
       });
     }
+    return this.overview(scope);
+  }
+
+  /**
+   * Connect by file (owner 2026-12-12): an export from the HR system, read and
+   * staged exactly like an API read (sanitising, minimisation, AI matching).
+   * No key is stored; reading again means uploading a newer file.
+   */
+  async upload(scope: OrgScope, actor: AuthenticatedUser, dto: UploadHrFileDto) {
+    this.assertCanStoreKeys();
+    const provider = hrProvider(dto.provider);
+    if (!provider) throw new UnprocessableEntityException('Choose one of the HR systems listed.');
+    const existing = await this.repository.connection(scope.organizationId);
+    if (existing && existing.provider !== provider.id) {
+      const other = hrProvider(existing.provider)?.name ?? existing.provider;
+      throw new ConflictException({ message: `${other} is already connected. Disconnect it before connecting ${provider.name}.`, code: 'HR_OTHER_PROVIDER' });
+    }
+    if (existing?.fetch_state === 'running') {
+      throw new ConflictException({ message: 'Employees are already being read. This page updates when it is done.', code: 'HR_FETCH_RUNNING' });
+    }
+    const fileName = dto.file_name.trim().replace(/[\\/]/g, '_').slice(0, 120);
+    let records: HrRecord[];
+    try {
+      records = readExport(provider, fileName, dto.content);
+    } catch (error) {
+      if (error instanceof HrFileError) throw new UnprocessableEntityException({ message: error.message, code: 'HR_BAD_FILE', errors: { file: error.message } });
+      throw error;
+    }
+    await this.repository.saveConnection(scope.organizationId, {
+      source: 'file',
+      provider: provider.id,
+      credentialsEnc: encryptSecret(JSON.stringify({}), this.encryptionKey),
+      config: { file_name: fileName },
+      keyLast4: '',
+      accountName: null,
+      summary: `${records.length.toLocaleString('en-GB')} ${records.length === 1 ? 'employee' : 'employees'} in ${fileName}.`,
+      createdBy: actor.userId ?? null,
+    });
+    await this.activity.record(scope, {
+      type: 'hr_connection.uploaded',
+      detail: `Uploaded ${fileName} from ${provider.name}: ${records.length} ${records.length === 1 ? 'employee' : 'employees'}`,
+      actor,
+    });
+    if (!(await this.repository.startFetch(scope.organizationId))) {
+      throw new ConflictException({ message: 'Employees are already being read. This page updates when it is done.', code: 'HR_FETCH_RUNNING' });
+    }
+    const row = await this.requireConnection(scope);
+    void this.stage(scope.organizationId, provider, row, records);
     return this.overview(scope);
   }
 
@@ -265,6 +323,9 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
   async startFetch(scope: OrgScope) {
     const row = await this.requireConnection(scope);
     this.assertCanStoreKeys();
+    if (row.source === 'file') {
+      throw new ConflictException({ message: 'This HR system was connected with a file. Upload a newer export to read the employees again.', code: 'HR_FILE_SOURCE' });
+    }
     if (!(await this.repository.startFetch(scope.organizationId))) {
       throw new ConflictException({ message: 'Employees are already being read. This page updates when it is done.', code: 'HR_FETCH_RUNNING' });
     }
@@ -277,7 +338,19 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
     try {
       if (!provider) throw new Error(`Unknown provider ${row.provider}`);
       const conn = this.connInput(row);
-      const records = withoutSensitive(await provider.employees(this.client(provider, conn), conn));
+      await this.stage(organizationId, provider, row, await provider.employees(this.client(provider, conn), conn));
+    } catch (error) {
+      await this.readFailed(organizationId, error);
+    }
+  }
+
+  /**
+   * Stage what was read, from the API or a file: sanitise, list every field
+   * name, AI matching, then keep only the fields Spectra uses (encrypted).
+   */
+  private async stage(organizationId: number, provider: HrProvider, row: HrConnectionRow, raw: HrRecord[]): Promise<void> {
+    try {
+      const records = withoutSensitive(raw);
       const cat = catalogue(records);
       // Automatic AI matching (0121) before the read is shown as done, so the
       // admin opens a screen that is already matched as far as it safely can be.
@@ -297,13 +370,17 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
         catalogue: cat,
       });
     } catch (error) {
-      const view =
-        error instanceof HrError
-          ? error.view
-          : { code: 'UNEXPECTED', title: 'Reading employees stopped unexpectedly', fix: 'Try again. If it happens again, contact Edstellar support.', who: 'Try again later' };
-      if (!(error instanceof HrError)) this.logger.warn(`HR read failed for organization ${organizationId}: ${(error as Error).message}`);
-      await this.repository.failFetch(organizationId, view).catch(() => undefined);
+      await this.readFailed(organizationId, error);
     }
+  }
+
+  private async readFailed(organizationId: number, error: unknown): Promise<void> {
+    const view =
+      error instanceof HrError
+        ? error.view
+        : { code: 'UNEXPECTED', title: 'Reading employees stopped unexpectedly', fix: 'Try again. If it happens again, contact Edstellar support.', who: 'Try again later' };
+    if (!(error instanceof HrError)) this.logger.warn(`HR read failed for organization ${organizationId}: ${(error as Error).message}`);
+    await this.repository.failFetch(organizationId, view).catch(() => undefined);
   }
 
   /* ── Matching ───────────────────────────────────────────────────────── */
@@ -530,6 +607,7 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
     // employees again so they are. The screen follows the read as usual.
     const present = new Set(records.flatMap((r) => Object.keys(r.data)));
     const needs = Object.values(dto.fields ?? {}).some((p) => typeof p === 'string' && !present.has(p));
+    if (needs && row.source === 'file') return { ...(await this.matching(scope)), needs_upload: true };
     if (needs && (await this.repository.startFetch(scope.organizationId))) {
       const fresh = await this.requireConnection(scope);
       void this.runFetch(scope.organizationId, fresh);

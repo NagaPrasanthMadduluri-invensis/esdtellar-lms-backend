@@ -5,13 +5,13 @@ import { isSensitive, keepOnly, keptPaths } from '../hr-mapping';
 describe('HR system catalogue (owner-approved mappings, 2026-12-12)', () => {
   const byId = Object.fromEntries(hrCatalogue().map((e) => [e.id, e]));
 
-  it('lists the built systems as ready and the rest as coming soon; ActiveCampaign is not an HR system', () => {
+  it('lists all six systems: three proven live, three tested with sample data; ActiveCampaign is not an HR system', () => {
     expect(hrCatalogue().map((e) => [e.id, e.status])).toEqual([
       ['bamboohr', 'ready'], ['breathe', 'ready'], ['workable', 'ready'],
-      ['zoho_people', 'coming_soon'], ['factorialhr', 'coming_soon'], ['bitrix24', 'coming_soon'],
+      ['zoho_people', 'ready_sample'], ['factorialhr', 'ready_sample'], ['bitrix24', 'ready_sample'],
     ]);
     expect(byId.active_campaign).toBeUndefined();
-    expect(byId.zoho_people.connect).toBe('sign_in');
+    expect(byId.factorialhr.lookups).toEqual({ department: 'teams', location: 'locations' });
   });
 
   it('carries the approved field for each Spectra field', () => {

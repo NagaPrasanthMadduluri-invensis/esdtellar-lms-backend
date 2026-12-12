@@ -79,6 +79,8 @@ const REDACT = [
   // API keys (HR import connect `values.api_key`, HRIS Hub `api_key`): found
   // stored in clear on 2026-12-12, scrubbed by 0122.
   'api_key', 'apikey', 'api-key', 'private_key', 'privatekey', 'access_key', 'accesskey',
+  // Bitrix24 connects with a webhook address that carries its secret code (2026-12-12).
+  'webhook',
 ];
 
 const MAX_SUMMARY_BYTES = 4000;

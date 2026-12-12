@@ -106,7 +106,7 @@ describe('HR system import by the organization admin (0120)', () => {
   it('only an admin with Manage integrations, in their own organization', async () => {
     const empty = await S.adminAgent.get('/api/admin/integrations/hr').expect(200);
     expect(empty.body.connection).toBeNull();
-    expect(empty.body.providers.map((p: { id: string }) => p.id)).toEqual(['bamboohr', 'breathe', 'workable']);
+    expect(empty.body.providers.map((p: { id: string }) => p.id)).toEqual(['bamboohr', 'breathe', 'workable', 'zoho_people', 'factorialhr', 'bitrix24']);
     const learner = await signIn(app, fx.A.learner);
     await learner.get('/api/admin/integrations/hr').expect(403);
   });
@@ -335,7 +335,7 @@ describe('HR system import by the organization admin (0120)', () => {
     const ov = await S.adminAgent.get('/api/admin/integrations/hr').expect(200);
     const cat = Object.fromEntries(ov.body.catalogue.map((c: { id: string }) => [c.id, c]));
     expect(Object.keys(cat)).toEqual(['bamboohr', 'breathe', 'workable', 'zoho_people', 'factorialhr', 'bitrix24']);
-    expect(cat.zoho_people).toEqual(expect.objectContaining({ status: 'coming_soon', connect: 'sign_in' }));
+    expect(cat.zoho_people).toEqual(expect.objectContaining({ status: 'ready_sample' }));
     const zohoRole = cat.zoho_people.mapping.find((m: { key: string }) => m.key === 'job_role');
     expect(zohoRole).toEqual(expect.objectContaining({ from: 'Designation', required: true }));
     expect(cat.bamboohr.mapping.find((m: { key: string }) => m.key === 'job_level')).toEqual(expect.objectContaining({ from: null, custom: true }));

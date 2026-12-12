@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsIn, IsInt, IsObject, IsOptional, IsPositive } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsIn, IsInt, IsObject, IsOptional, IsPositive, IsString, MaxLength, MinLength } from 'class-validator';
 
 import { HR_PROVIDER_IDS } from '../providers';
 
@@ -10,11 +10,34 @@ import { HR_PROVIDER_IDS } from '../providers';
  * A blank `api_key` keeps the saved key.
  */
 export class ConnectHrDto {
-  @IsIn(HR_PROVIDER_IDS, { message: 'Choose BambooHR, Breathe HR or Workable.' })
+  @IsIn(HR_PROVIDER_IDS, { message: 'Choose one of the HR systems listed.' })
   provider!: string;
 
   @IsObject()
   values!: Record<string, string>;
+}
+
+/** Largest export file accepted (characters of JSON or CSV text). */
+export const MAX_UPLOAD_CHARS = 4_000_000;
+
+/**
+ * An export file from the HR system (owner 2026-12-12): the system's own JSON
+ * answer, or a CSV with a header row. Read by the provider's `fromExport` /
+ * the CSV reader, then staged exactly like an API read.
+ */
+export class UploadHrFileDto {
+  @IsIn(HR_PROVIDER_IDS, { message: 'Choose one of the HR systems listed.' })
+  provider!: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(200)
+  file_name!: string;
+
+  @IsString()
+  @MinLength(1, { message: 'The file is empty.' })
+  @MaxLength(MAX_UPLOAD_CHARS, { message: 'The file is larger than 4 MB. Export fewer fields or split it.' })
+  content!: string;
 }
 
 /**
