@@ -183,6 +183,10 @@ describe('AI tutor', () => {
     await ask({ user_message: 'And then?', conversation_id: id }, me).expect(200);
     const got = await me.get(`/api/learner/ai/tutor/conversations/${id}`).expect(200);
     expect(got.body.messages.map((m: { role: string }) => m.role)).toEqual(['learner', 'tutor', 'learner', 'tutor']);
+    expect(got.body.messages[0]).toEqual(expect.objectContaining({ role: 'learner', text: 'How does escalation start?' }));
+    expect(got.body.messages[1]).toEqual(expect.objectContaining({
+      role: 'tutor', answer_markdown: first.body.answer_markdown, citations: first.body.citations, grounded: true }));
+    expect(got.body.messages[1]).not.toHaveProperty('body');
     // The second turn carried the first as history.
     expect(JSON.stringify(lastTutorRequest()!.body)).toContain('<conversation>');
 

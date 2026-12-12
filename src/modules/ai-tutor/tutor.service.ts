@@ -306,7 +306,16 @@ export class TutorService {
   async conversation(scope: OrgScope, userId: number, id: string) {
     const conv = await this.repository.findConversation(scope, userId, id);
     if (!conv) throw new NotFoundException('Conversation not found');
-    const messages = await this.repository.messages(conv.id);
+    // Same field names as a live answer (doc 03), so the panel renders a
+    // re-opened conversation with the code it renders a new one.
+    const messages = (await this.repository.messages(conv.id)).map((m) =>
+      m.role === 'learner'
+        ? { id: m.id, role: m.role, text: m.body, created_at: m.created_at }
+        : {
+            id: m.id, role: m.role, answer_markdown: m.body, citations: m.citations ?? [],
+            grounded: m.grounded !== false, mode: m.mode ?? 'tutor', created_at: m.created_at,
+          },
+    );
     return { conversation_id: conv.id, messages };
   }
 
