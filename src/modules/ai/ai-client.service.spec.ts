@@ -128,4 +128,33 @@ describe('AiInsightsService', () => {
       }),
     );
   });
+
+  it('asks for usage and records tokens and cost for a call with a usage context, never the text', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch' as never).mockResolvedValue({
+      ok: true,
+      json: async () => ({ model: 'g/m', choices: [{ message: { content: 'hi' } }], usage: { prompt_tokens: 10, completion_tokens: 2, cost: 0.001 } }),
+    } as never);
+    const ledger = { record: jest.fn().mockResolvedValue(undefined) };
+    const svc = new AiClientService(makeConfig(enabledAi), ledger as any);
+    await svc.complete({ system: 's', user: 'secret question', usage: { organizationId: 7, userId: 5, feature: 'tutor' } });
+    const body = JSON.parse(((fetchSpy.mock.calls[0] as unknown) as [string, any])[1].body);
+    expect(body.usage).toEqual({ include: true });
+    expect(body).not.toHaveProperty('organizationId');
+    expect(JSON.stringify(body)).not.toContain('"feature"');
+    expect(ledger.record).toHaveBeenCalledWith(
+      { organizationId: 7, userId: 5, feature: 'tutor' },
+      { model: 'g/m', inputTokens: 10, outputTokens: 2, costUsd: 0.001 },
+    );
+    expect(JSON.stringify(ledger.record.mock.calls)).not.toContain('secret question');
+  });
+
+  it('a ledger failure never breaks the answer', async () => {
+    jest.spyOn(global, 'fetch' as never).mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 1 } }),
+    } as never);
+    const ledger = { record: jest.fn().mockRejectedValue(new Error('db down')) };
+    const svc = new AiClientService(makeConfig(enabledAi), ledger as any);
+    await expect(svc.complete({ system: 's', user: 'u', usage: { organizationId: 7, feature: 'tutor' } })).resolves.toBe('ok');
+  });
 });

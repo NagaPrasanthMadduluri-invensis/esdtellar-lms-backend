@@ -1,5 +1,5 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
-import { assertLessonUnlocked, completedOn, LearnerService } from './learner.service';
+import { assertLessonUnlocked, completedOn, LearnerService, unlockedLessonIds } from './learner.service';
 import { resolveRules } from '@/modules/leaderboard/points';
 import { BADGE_CATALOGUE } from '@/common/badges';
 
@@ -248,5 +248,78 @@ describe('LearnerService.streakNow (progress range, 0100)', () => {
   it('is zero with no activity', async () => {
     const { svc } = make([]);
     await expect(svc.streakNow(scope, 9)).resolves.toEqual({ current: 0, learnedToday: false });
+  });
+});
+
+
+describe('unlockedLessonIds (AI tutor search bound)', () => {
+  it('lists exactly the lessons assertLessonUnlocked would open', () => {
+    const all = [row(1, 10, true), row(2, 10), row(3, 10), row(4, 20)];
+    expect(unlockedLessonIds(all)).toEqual([1, 2]);
+    expect(unlockedLessonIds([row(1, 10, true), row(2, 10, true), row(4, 20)])).toEqual([1, 2, 4]);
+    expect(unlockedLessonIds([])).toEqual([]);
+  });
+});
+
+describe('LearnerService.lessonAccess (the lesson read and the AI tutor share it)', () => {
+  const scope = { organizationId: 7, platformOrganizationId: 1 } as any;
+  const lessons = [row(1, 10, true), row(2, 10), row(3, 10)];
+  function make(over: Record<string, any> = {}) {
+    const repo = {
+      findLessonWithModule: jest.fn().mockResolvedValue({ id: 2, module_id: 10, course_id: 5, title: 'Two', content_type: 'text' }),
+      isAssigned: jest.fn().mockResolvedValue(true),
+      lessonsWithStatus: jest.fn().mockResolvedValue(lessons),
+      lessonResources: jest.fn().mockResolvedValue([{ id: 1 }]),
+      recordLessonView: jest.fn(),
+      ...over,
+    } as any;
+    const journeys = { assertCourseUnlocked: jest.fn() } as any;
+    const overdueLock = { assertNotLocked: jest.fn() } as any;
+    const noop = {} as any;
+    const svc = new LearnerService(repo, noop, noop, noop, noop, journeys, noop, noop, noop, overdueLock);
+    return { svc, repo, journeys, overdueLock };
+  }
+
+  it('reads the lesson live-only (D10), checks every gate, writes nothing', async () => {
+    const { svc, repo, journeys, overdueLock } = make();
+    const r = await svc.lessonAccess(scope, 42, 2);
+    expect(repo.findLessonWithModule).toHaveBeenCalledWith(scope, 2, true);
+    expect(repo.isAssigned).toHaveBeenCalledWith(scope, 42, 5);
+    expect(journeys.assertCourseUnlocked).toHaveBeenCalledWith(scope, 42, 5);
+    expect(overdueLock.assertNotLocked).toHaveBeenCalledWith(scope, 42, 5);
+    expect(repo.recordLessonView).not.toHaveBeenCalled();
+    expect(repo.lessonResources).not.toHaveBeenCalled();
+    expect(r).toEqual(expect.objectContaining({ courseId: 5, moduleId: 10, unlockedLessonIds: [1, 2] }));
+  });
+
+  it('404s a lesson that is not live in scope, 403s a learner not on the course', async () => {
+    await expect(make({ findLessonWithModule: jest.fn().mockResolvedValue(null) }).svc.lessonAccess(scope, 42, 2))
+      .rejects.toBeInstanceOf(NotFoundException);
+    const notAssigned = make({ isAssigned: jest.fn().mockResolvedValue(false) });
+    await expect(notAssigned.svc.lessonAccess(scope, 42, 2)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(notAssigned.journeys.assertCourseUnlocked).not.toHaveBeenCalled();
+  });
+
+  it('refuses a lesson still locked by the in-course sequence', async () => {
+    const { svc } = make({ findLessonWithModule: jest.fn().mockResolvedValue({ id: 3, module_id: 10, course_id: 5 }) });
+    await expect(svc.lessonAccess(scope, 42, 3)).rejects.toThrow(/locked/);
+  });
+
+  it('passes a journey or due-date refusal straight through', async () => {
+    const m = make();
+    m.journeys.assertCourseUnlocked.mockRejectedValue(new ForbiddenException('journey'));
+    await expect(m.svc.lessonAccess(scope, 42, 2)).rejects.toThrow('journey');
+    const o = make();
+    o.overdueLock.assertNotLocked.mockRejectedValue(new ForbiddenException('overdue'));
+    await expect(o.svc.lessonAccess(scope, 42, 2)).rejects.toThrow('overdue');
+  });
+
+  it('the learner lesson read goes through it and still records the first view', async () => {
+    const { svc, repo } = make();
+    jest.spyOn(svc as any, 'shapeLesson').mockReturnValue({ ok: true });
+    await expect(svc.lesson(scope, 42, 2)).resolves.toEqual({ ok: true });
+    expect(repo.findLessonWithModule).toHaveBeenCalledWith(scope, 2, true);
+    expect(repo.lessonResources).toHaveBeenCalledWith(2);
+    expect(repo.recordLessonView).toHaveBeenCalledWith(scope, 42, 2);
   });
 });

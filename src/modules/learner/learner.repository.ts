@@ -764,7 +764,14 @@ export class LearnerRepository {
    * reads as 404 rather than the 403 it would otherwise throw for "not
    * assigned" — the correct code per the cross-org access rule.
    */
-  async findLessonWithModule(scope: OrgScope, lessonId: number) {
+  /**
+   * `live` (the learner read, D10 of the AI tutor plan, 2026-12-12): the
+   * lesson's module must be active and its course published, the same
+   * conditions the course page applies (`findActiveCourse`, `activeModules`).
+   * An archived course stays open — people already on it keep it (CONTEXT.md
+   * "Archived"). The Admin preview passes `live = false` to see drafts.
+   */
+  async findLessonWithModule(scope: OrgScope, lessonId: number, live = false) {
     const rows = await this.db.all<{
       id: number;
       module_id: number;
@@ -813,6 +820,7 @@ export class LearnerRepository {
       LEFT JOIN sessions s ON s.id = c.session_id
       LEFT JOIN scorm_packages sp ON sp.id = l.scorm_package_id
       WHERE l.id = ${lessonId} AND l.is_active = 1 AND ${contentScope('l', scope)}
+        ${live ? sql`AND cm.is_active = 1 AND c.is_active = 1` : sql``}
     `);
     return rows[0] ?? null;
   }
@@ -887,7 +895,9 @@ export class LearnerRepository {
              l.completion_method, l.completion_threshold, l.video_duration_seconds
       FROM lessons l
       JOIN course_modules cm ON cm.id = l.module_id
+      JOIN courses c ON c.id = cm.course_id
       WHERE l.id = ${lessonId} AND ${contentScope('l', scope)}
+        AND l.is_active = 1 AND cm.is_active = 1 AND c.is_active = 1
     `);
     return rows[0] ?? null;
   }

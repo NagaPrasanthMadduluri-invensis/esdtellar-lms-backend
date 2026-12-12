@@ -69,6 +69,9 @@ export * from './competencies.schema';
 /** Stored AI insights, one latest per (org, subject, kind) (0071). */
 export * from './ai-insights.schema';
 
+/** AI token/cost ledger and the tutor's per-learner daily counter (0124). */
+export * from './ai-usage.schema';
+
 /** Daily engagement (active time) accumulator, compared to learning hours (0072). */
 export * from './engagement.schema';
 

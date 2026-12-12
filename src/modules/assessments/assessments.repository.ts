@@ -637,6 +637,20 @@ export class AssessmentsRepository {
       .orderBy(desc(userAssessmentAttempts.submittedAt));
   }
 
+  /**
+   * Has this learner ever passed this assessment? The answer key is revealed
+   * only then (D9 of the AI tutor plan, 2026-12-12), so a failed attempt can't
+   * be used to collect the answers for the next one.
+   */
+  async hasPassed(scope: OrgScope, userId: number, assessmentId: number): Promise<boolean> {
+    const rows = await this.db.all<{ n: number | string }>(sql`
+      SELECT COUNT(*) AS n FROM user_assessment_attempts
+      WHERE user_id = ${userId} AND assessment_id = ${assessmentId}
+        AND organization_id = ${scope.organizationId} AND is_passed = 1
+    `);
+    return Number(rows[0]?.n ?? 0) > 0;
+  }
+
   async countAttempts(
     scope: OrgScope,
     userId: number,

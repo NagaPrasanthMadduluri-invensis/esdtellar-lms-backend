@@ -20,6 +20,7 @@ function makeService(repoOverrides: Record<string, any> = {}) {
     listQuestions: jest.fn().mockResolvedValue([]),
     listOptionsForAssessment: jest.fn().mockResolvedValue([]),
     countAttempts: jest.fn().mockResolvedValue(0),
+    hasPassed: jest.fn().mockResolvedValue(false),
     ...repoOverrides,
   } as any;
   const gate = { assertUnlocked: jest.fn().mockResolvedValue(undefined) } as any;
@@ -73,6 +74,42 @@ describe('AssessmentsService.submitAttempt', () => {
     } as any);
     expect(result.score).toBe(0);
     expect(repo.recordAttempt.mock.calls[0][1].answers[0]).toEqual({ question_id: 1, selected_option_id: 10, is_correct: 0, answer_text: null });
+  });
+
+  // D9 (AI tutor plan, owner 2026-12-12): the key only after a pass.
+  it('withholds the answer key after a failed attempt but keeps right/wrong', async () => {
+    const withExplanation = key.map((q) => ({ ...q, explanation: `why ${q.id}` }));
+    const { svc } = makeService({ answerKey: jest.fn().mockResolvedValue(withExplanation) });
+    const { result } = await svc.submitAttempt(scope, 3, 5, {
+      answers: [{ question_id: 1, selected_option_ids: [10] }, { question_id: 2, answer: 'Paris' }],
+    } as any);
+    expect(result.is_passed).toBe(false);
+    for (const q of result.questions_review) {
+      expect(q).toEqual(expect.objectContaining({
+        correct_option_id: null, correct_option_ids: [], correct_answer: null, correct_order: [], explanation: null,
+      }));
+    }
+    expect(result.questions_review[0].selected_option_ids).toEqual([10]);
+    expect(JSON.stringify(result)).not.toMatch(/Rome|why /);
+  });
+
+  it('reveals the key on a pass, and after a fail when the learner passed before', async () => {
+    const pass = makeService({ answerKey: jest.fn().mockResolvedValue(key) });
+    const passed = await pass.svc.submitAttempt(scope, 3, 5, {
+      answers: [
+        { question_id: 1, selected_option_ids: [10, 11] },
+        { question_id: 2, answer: 'Rome' },
+        { question_id: 3, answer: 'A = 1\nB = 2' },
+      ],
+    } as any);
+    expect(passed.result.is_passed).toBe(true);
+    expect(passed.result.questions_review[1].correct_answer).toBe('Rome');
+
+    const before = makeService({ answerKey: jest.fn().mockResolvedValue(key), hasPassed: jest.fn().mockResolvedValue(true) });
+    const failed = await before.svc.submitAttempt(scope, 3, 5, { answers: [] } as any);
+    expect(failed.result.is_passed).toBe(false);
+    expect(failed.result.questions_review[1].correct_answer).toBe('Rome');
+    expect(before.repo.hasPassed).toHaveBeenCalledWith(scope, 5, 3);
   });
 });
 
@@ -274,6 +311,7 @@ function makeGradingService(repoOverrides: Record<string, any> = {}) {
     createQuestion: jest.fn().mockResolvedValue({ id: 5 }),
     replaceOptions: jest.fn().mockResolvedValue(undefined),
     listOptionsForQuestion: jest.fn().mockResolvedValue([]),
+    hasPassed: jest.fn().mockResolvedValue(false),
     ...repoOverrides,
   } as any;
   const certificates = { autoIssue: jest.fn().mockResolvedValue(null), courseHasCompletionRule: jest.fn().mockResolvedValue(false) } as any;

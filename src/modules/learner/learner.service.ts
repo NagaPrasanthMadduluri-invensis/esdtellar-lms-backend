@@ -2,6 +2,7 @@ import { indiaDayOf, localDay } from '@/tz';
 import { learnedToday, streakFromDays } from '@/common/achievements';
 import { courseStage } from '@/common/course-stages';
 import { completionBlocker, effectiveCompletionMethod } from '@/common/lesson-completion';
+import { headingAnchors } from '@/common/lesson-html';
 import { lessonsRequired, normaliseCompletionRule } from '@/common/completion-rule';
 import { extensionSummary } from '@/common/due-date-extensions';
 import {
@@ -1489,7 +1490,39 @@ export class LearnerService {
   ───────────────────────────────────────────── */
 
   async lesson(scope: OrgScope, userId: number, lessonId: number) {
-    const lesson = await this.repository.findLessonWithModule(scope, lessonId);
+    const { lesson, all, resources } = await this.lessonAccess(scope, userId, lessonId, {
+      withResources: true,
+    });
+
+    // Starts the clock a `time_spent` completion method reads (0107). Only the
+    // first open counts; the Admin preview never reaches here.
+    await this.repository.recordLessonView(scope, userId, lessonId);
+
+    return this.shapeLesson(lesson, all, resources, lessonId, false);
+  }
+
+  /**
+   * THE learner's right to open one lesson, shared by the lesson read and the
+   * AI tutor (docs/ai-tutor/01 §3) so the two can never disagree. Throws
+   * 404/403 exactly as the lesson read always has; writes nothing.
+   *
+   *  1. the lesson is live in this org's content scope, its module active and
+   *     its course published (`findLessonWithModule(..., live = true)`, D10);
+   *  2. the learner is assigned the course in THEIR org;
+   *  3. the journey sequence and the due-date lock allow the course;
+   *  4. the in-course sequence allows the lesson.
+   *
+   * Returns the course's live lessons with completion state and the ids of the
+   * ones this learner may open now (`unlockedLessonIds`), which bounds what the
+   * tutor may search.
+   */
+  async lessonAccess(
+    scope: OrgScope,
+    userId: number,
+    lessonId: number,
+    options: { withResources?: boolean } = {},
+  ) {
+    const lesson = await this.repository.findLessonWithModule(scope, lessonId, true);
     if (!lesson) throw new NotFoundException('Lesson not found');
 
     if (!(await this.repository.isAssigned(scope, userId, Number(lesson.course_id)))) {
@@ -1514,16 +1547,19 @@ export class LearnerService {
     // the same render, so there is no reason to wait for one before the other.
     const [all, resources] = await Promise.all([
       this.repository.lessonsWithStatus(Number(lesson.course_id), userId),
-      this.repository.lessonResources(lessonId),
+      options.withResources ? this.repository.lessonResources(lessonId) : Promise.resolve([]),
     ]);
 
     assertLessonUnlocked(all, lessonId, Number(lesson.module_id));
 
-    // Starts the clock a `time_spent` completion method reads (0107). Only the
-    // first open counts; the Admin preview never reaches here.
-    await this.repository.recordLessonView(scope, userId, lessonId);
-
-    return this.shapeLesson(lesson, all, resources, lessonId, false);
+    return {
+      lesson,
+      all,
+      resources,
+      courseId: Number(lesson.course_id),
+      moduleId: Number(lesson.module_id),
+      unlockedLessonIds: unlockedLessonIds(all),
+    };
   }
 
   /**
@@ -1615,7 +1651,12 @@ export class LearnerService {
         document_size_bytes: lesson.document_size_bytes ?? null,
         // A text lesson's article (0106), sanitised when it was saved, so the
         // player can render it as-is. Null for every other type.
-        body_html: lesson.content_type === 'text' ? (lesson.body_html ?? null) : null,
+        // Headings carry stable anchors (`headingAnchors`) so a tutor citation
+        // can scroll to its section; the stored body keeps none.
+        body_html:
+          lesson.content_type === 'text' && lesson.body_html
+            ? headingAnchors(lesson.body_html).html
+            : null,
         // How this lesson completes (0107): the stored method or the type's
         // default, and its threshold (percent or minutes). `manual` means the
         // player shows a "Mark as complete" button instead of completing on open.
@@ -2846,6 +2887,27 @@ export function assertLessonUnlocked(
       }
     }
   }
+}
+
+/**
+ * The ids of the course's live lessons a learner may open now, by the SAME rule
+ * as `assertLessonUnlocked` (it is that function, asked per lesson). The AI
+ * tutor searches only these, so it can never reveal a lesson that is still
+ * locked.
+ */
+export function unlockedLessonIds(
+  all: Array<{ id: number; module_id: number; progress_status: string }>,
+): number[] {
+  return all
+    .filter((l) => {
+      try {
+        assertLessonUnlocked(all, Number(l.id), Number(l.module_id));
+        return true;
+      } catch {
+        return false;
+      }
+    })
+    .map((l) => Number(l.id));
 }
 
 /**

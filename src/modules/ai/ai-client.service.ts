@@ -1,7 +1,13 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import type { AppConfig } from '@/config/configuration';
+
+import {
+  AiUsageRepository,
+  usageFromResponse,
+  type AiUsageContext,
+} from './ai-usage.repository';
 
 export interface AiJsonSchema {
   name: string;
@@ -20,6 +26,13 @@ export interface AiCompletionParams {
   model?: string;
   /** OpenRouter's unified reasoning effort, for models that support it. */
   reasoningEffort?: 'low' | 'medium' | 'high';
+  /** Sampling temperature; defaults to 0.4. */
+  temperature?: number;
+  /**
+   * Whom the call is for, for the cost ledger (0124). Recorded after the call
+   * from OpenRouter's reported usage; never part of the request to the model.
+   */
+  usage?: AiUsageContext;
 }
 
 /**
@@ -68,7 +81,10 @@ export const AI_PROVIDER_POLICY = Object.freeze({
 export class AiClientService {
   private readonly logger = new Logger('AiClient');
 
-  constructor(private readonly config: ConfigService) {}
+  constructor(
+    private readonly config: ConfigService,
+    @Optional() private readonly usageLedger?: AiUsageRepository,
+  ) {}
 
   private get cfg(): AppConfig['ai'] {
     return this.config.getOrThrow<AppConfig['ai']>('ai');
@@ -112,8 +128,10 @@ export class AiClientService {
           { role: 'user', content: params.user },
         ],
         max_tokens: params.maxTokens ?? cfg.maxOutputTokens,
-        temperature: 0.4,
+        temperature: params.temperature ?? 0.4,
         provider: AI_PROVIDER_POLICY,
+        // Ask OpenRouter to report tokens and cost, for the ledger.
+        usage: { include: true },
       };
       if (params.reasoningEffort) body.reasoning = { effort: params.reasoningEffort };
       if (params.jsonSchema) {
@@ -152,6 +170,7 @@ export class AiClientService {
       const json = (await response.json()) as {
         choices?: { message?: { content?: unknown } }[];
       };
+      this.recordUsage(params, json, String(body.model));
       const content = json?.choices?.[0]?.message?.content;
       return typeof content === 'string' ? content : null;
     } catch (error) {
@@ -162,6 +181,18 @@ export class AiClientService {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** Best-effort ledger write; a failure is logged, never thrown. */
+  private recordUsage(params: AiCompletionParams, json: unknown, model: string): void {
+    if (!params.usage || !this.usageLedger) return;
+    const usage = usageFromResponse(json, model);
+    if (!usage) return;
+    this.usageLedger.record(params.usage, usage).catch((error: unknown) => {
+      this.logger.warn(
+        `AI usage not recorded: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
   }
 
   /**

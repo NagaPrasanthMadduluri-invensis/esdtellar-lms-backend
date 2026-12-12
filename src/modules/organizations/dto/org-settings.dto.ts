@@ -145,6 +145,12 @@ export class UpdateOrgSettingsDto {
   @IsOptional() @IsBoolean() community_enabled?: boolean;
 
   /**
+   * AI tutor switch (0124). Off by default: turning it on lets learners ask the
+   * lesson tutor, which sends their (redacted) questions to the AI provider.
+   */
+  @IsOptional() @IsBoolean() ai_tutor_enabled?: boolean;
+
+  /**
    * Leaderboard privacy (0064). The switch hides the learner leaderboard, the
    * Home podium and the kudos board; points and badges still accrue. The name
    * display decides how colleagues are named to each other there.

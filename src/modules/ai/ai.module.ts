@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { AiClientService } from './ai-client.service';
 import { AiInsightsRepository } from './ai-insights.repository';
 import { AiInsightsService } from './ai-insights.service';
+import { AiUsageRepository } from './ai-usage.repository';
 
 /**
  * The AI foundation (spec ai-insights.md Wave 1).
@@ -13,7 +14,7 @@ import { AiInsightsService } from './ai-insights.service';
  * `AiClientService`.
  */
 @Module({
-  providers: [AiClientService, AiInsightsService, AiInsightsRepository],
-  exports: [AiClientService, AiInsightsService],
+  providers: [AiClientService, AiInsightsService, AiInsightsRepository, AiUsageRepository],
+  exports: [AiClientService, AiInsightsService, AiUsageRepository],
 })
 export class AiModule {}

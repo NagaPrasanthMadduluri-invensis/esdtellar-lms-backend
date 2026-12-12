@@ -12,6 +12,18 @@ import {
   type InsightSubjectType,
 } from './ai-insights.repository';
 import { assertSameTenant, fenceSystemPrompt, tenantTag } from './ai-tenant';
+import type { AiUsageContext } from './ai-usage.repository';
+
+/**
+ * The ledger context for an insights call, from its subject tag: "learner=5 ..."
+ * is that learner's insight, anything else is organization-level.
+ */
+export function usageOf(scope: OrgScope, subject: string): AiUsageContext {
+  const learner = /^learner=(\d+)/.exec(subject);
+  return learner
+    ? { organizationId: scope.organizationId, userId: Number(learner[1]), feature: 'learner_insights' }
+    : { organizationId: scope.organizationId, userId: null, feature: 'admin_insights' };
+}
 
 /** A generation request, bound to one tenant. `contextOrgId` is the org the
  *  feature context was built for — asserted against the scope before the call. */
@@ -69,6 +81,7 @@ export class AiInsightsService {
       timeoutMs: params.timeoutMs,
       model: params.model,
       reasoningEffort: params.reasoningEffort,
+      usage: params.usage ?? usageOf(scope, params.subject),
     });
   }
 

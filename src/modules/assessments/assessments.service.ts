@@ -458,7 +458,13 @@ export class AssessmentsService {
         passing_score: passingScore,
         status: pending ? 'pending_review' : 'graded',
         pending_review: pending,
-        questions_review: this.reviewOf(key, scored, !pending),
+        // The key (correct answers, explanations) only once the learner has
+        // passed, this attempt or an earlier one (D9). A fail still says which
+        // answers were right or wrong.
+        questions_review: withheldUnlessPassed(
+          this.reviewOf(key, scored, !pending),
+          isPassed === 1 || (await this.repository.hasPassed(scope, userId, assessmentId)),
+        ),
       },
     };
   }
@@ -633,6 +639,8 @@ export class AssessmentsService {
       throw new NotFoundException('Attempt not found');
     }
     const graded = attempt.status === 'graded';
+    // D9: the key only after a pass (this attempt or any other).
+    const reveal = await this.repository.hasPassed(scope, userId, assessmentId);
     const answers = await this.repository.attemptAnswers(scope, attemptId);
     return {
       attempt: this.attemptSummary(attempt, false),
@@ -651,11 +659,12 @@ export class AssessmentsService {
           // Revealed after submit, like the other types' keys; the model
           // answer only once a person has graded the attempt.
           correct_answer:
-            isOptionBacked(row.question_type) || row.question_type === 'freetext'
+            !reveal || isOptionBacked(row.question_type) || row.question_type === 'freetext'
               ? null
               : row.correct_answer,
-          model_answer: graded && row.question_type === 'freetext' ? row.model_answer : null,
-          explanation: row.explanation,
+          model_answer:
+            reveal && graded && row.question_type === 'freetext' ? row.model_answer : null,
+          explanation: reveal ? row.explanation : null,
         };
       }),
     };
@@ -1153,4 +1162,33 @@ export class AssessmentsService {
       throw new ForbiddenException('Access denied');
     }
   }
+}
+
+/**
+ * A per-question review with the answer key removed unless `reveal` (D9 of the
+ * AI tutor plan, owner 2026-12-12). Keeps what the learner chose and whether
+ * each answer was right, so a failed attempt still shows where to revise;
+ * drops the correct options, expected answers, correct order, the grader's
+ * model answer and the explanation.
+ */
+export function withheldUnlessPassed<
+  T extends {
+    correct_option_id?: unknown;
+    correct_option_ids?: unknown[];
+    correct_answer?: unknown;
+    correct_order?: unknown[];
+    model_answer?: unknown;
+    explanation?: unknown;
+  },
+>(review: T[], reveal: boolean): T[] {
+  if (reveal) return review;
+  return review.map((q) => ({
+    ...q,
+    correct_option_id: null,
+    correct_option_ids: [],
+    correct_answer: null,
+    correct_order: [],
+    model_answer: null,
+    explanation: null,
+  }));
 }

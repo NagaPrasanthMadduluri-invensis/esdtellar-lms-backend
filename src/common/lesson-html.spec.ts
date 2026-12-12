@@ -1,4 +1,4 @@
-import { hasLessonBody, sanitizeLessonHtml } from './lesson-html';
+import { hasLessonBody, headingAnchors, sanitizeLessonHtml } from './lesson-html';
 
 const IMG = '/uploads/course-thumbnails/0b7c1e9a-5a8f-4d2e-9a51-1f8e1c2d3b4a.png';
 
@@ -41,5 +41,41 @@ describe('hasLessonBody', () => {
     expect(hasLessonBody(null)).toBe(false);
     expect(hasLessonBody('<p>Hello</p>')).toBe(true);
     expect(hasLessonBody(`<img src="${IMG}" />`)).toBe(true);
+  });
+});
+
+describe('headingAnchors', () => {
+  it('adds position + slug ids to H1–H3 only', () => {
+    const { html, headings } = headingAnchors(
+      '<h1>Intro</h1><p>x</p><h2>Core <em>concepts</em></h2><h4>Small</h4><h3>Café &amp; Tea</h3>',
+    );
+    expect(html).toBe(
+      '<h1 id="sec-1-intro">Intro</h1><p>x</p><h2 id="sec-2-core-concepts">Core <em>concepts</em></h2>'
+        + '<h4>Small</h4><h3 id="sec-3-cafe-tea">Café &amp; Tea</h3>',
+    );
+    expect(headings).toEqual([
+      { id: 'sec-1-intro', level: 1, text: 'Intro' },
+      { id: 'sec-2-core-concepts', level: 2, text: 'Core concepts' },
+      { id: 'sec-3-cafe-tea', level: 3, text: 'Café & Tea' },
+    ]);
+  });
+
+  it('is stable across calls and unique for repeated headings', () => {
+    const body = '<h2>Summary</h2><p>a</p><h2>Summary</h2>';
+    const a = headingAnchors(body);
+    expect(a.headings.map((h) => h.id)).toEqual(['sec-1-summary', 'sec-2-summary']);
+    expect(headingAnchors(body).html).toBe(a.html);
+  });
+
+  it('replaces any id already on a heading and handles empty or symbol-only text', () => {
+    const { html } = headingAnchors('<h2 id="evil">!!!</h2>');
+    expect(html).toBe('<h2 id="sec-1-section">!!!</h2>');
+    expect(headingAnchors(null)).toEqual({ html: '', headings: [] });
+  });
+
+  it('caps the slug at 40 characters without a trailing dash', () => {
+    const { headings } = headingAnchors(`<h2>${'word '.repeat(20)}</h2>`);
+    expect(headings[0].id.length).toBeLessThanOrEqual('sec-1-'.length + 40);
+    expect(headings[0].id.endsWith('-')).toBe(false);
   });
 });

@@ -88,3 +88,62 @@ export function hasLessonBody(html: string | null | undefined): boolean {
     .trim();
   return text.length > 0;
 }
+
+/** One H1–H3 heading of a text lesson, with the anchor it is served with. */
+export interface LessonHeading {
+  /** `sec-<n>-<slug>`: n is the heading's 1-based position among H1–H3. */
+  id: string;
+  level: 1 | 2 | 3;
+  text: string;
+}
+
+const HEADING = /<h([1-3])\b[^>]*>([\s\S]*?)<\/h\1>/gi;
+
+function headingText(inner: string): string {
+  return sanitizeHtml(inner, { allowedTags: [], allowedAttributes: {} })
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function slug(text: string): string {
+  const s = text
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+    .replace(/-+$/g, '');
+  return s || 'section';
+}
+
+/**
+ * Stable anchors for a text lesson's H1–H3 headings (AI tutor, docs/ai-tutor/02
+ * §6). The sanitiser keeps no `id`s, so anchors are added when the body is
+ * SERVED, never stored. The tutor's indexer calls this same function, so a
+ * citation's `heading_anchor_id` always matches the id on the page.
+ *
+ * The id is derived from the heading's position and text only: editing a
+ * heading's words or order changes ids from that heading on, and the indexer
+ * re-reads the lesson on every save, so stored citations follow.
+ */
+export function headingAnchors(html: string | null | undefined): {
+  html: string;
+  headings: LessonHeading[];
+} {
+  if (!html) return { html: html ?? '', headings: [] };
+  const headings: LessonHeading[] = [];
+  const out = html.replace(HEADING, (_whole, level: string, inner: string) => {
+    const text = headingText(inner);
+    const id = `sec-${headings.length + 1}-${slug(text)}`;
+    headings.push({ id, level: Number(level) as 1 | 2 | 3, text });
+    return `<h${level} id="${id}">${inner}</h${level}>`;
+  });
+  return { html: out, headings };
+}

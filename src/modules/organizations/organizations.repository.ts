@@ -126,6 +126,15 @@ export class OrganizationsRepository {
     return rows[0]?.v ?? 1;
   }
 
+  /** The AI tutor switch (0124). Off when the row is missing. */
+  async getAiTutorEnabled(id: number): Promise<number> {
+    const rows = await this.db
+      .select({ v: organizations.aiTutorEnabled })
+      .from(organizations)
+      .where(eq(organizations.id, id));
+    return rows[0]?.v ?? 0;
+  }
+
   async findPlatformOrganizationId(): Promise<number | null> {
     const rows = await this.db
       .select({ id: organizations.id })
@@ -340,6 +349,7 @@ export class OrganizationsRepository {
       certificateSignatoryName?: string | null;
       certificateSignatoryTitle?: string | null;
       communityEnabled?: number;
+      aiTutorEnabled?: number;
       leaderboardEnabled?: number;
       leaderboardNameDisplay?: string;
       defaultLocale?: string;
@@ -371,6 +381,8 @@ export class OrganizationsRepository {
     if (input.slug !== undefined) values.slug = input.slug;
     if (input.communityEnabled !== undefined)
       values.communityEnabled = input.communityEnabled;
+    if (input.aiTutorEnabled !== undefined)
+      values.aiTutorEnabled = input.aiTutorEnabled;
     if (input.leaderboardEnabled !== undefined)
       values.leaderboardEnabled = input.leaderboardEnabled;
     if (input.leaderboardNameDisplay !== undefined)

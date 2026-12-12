@@ -96,6 +96,9 @@ export const organizations = pgTable(
     // Per-tenant Learning Community switch (0049). Default 1 = on; an admin can
     // turn the whole module off from Organization settings.
     communityEnabled: integer('community_enabled').notNull().default(1),
+    // Per-tenant AI tutor switch (0124). Default 0 = off: the tutor sends
+    // learner questions to a model, so a tenant opts in deliberately.
+    aiTutorEnabled: integer('ai_tutor_enabled').notNull().default(0),
     /** Leaderboard switch + how colleagues are named on it (0064). */
     leaderboardEnabled: integer('leaderboard_enabled').notNull().default(1),
     leaderboardNameDisplay: text('leaderboard_name_display').notNull().default('initial'),
