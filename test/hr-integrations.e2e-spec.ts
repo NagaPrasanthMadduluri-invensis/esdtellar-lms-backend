@@ -147,6 +147,24 @@ describe('HR system import by the organization admin (0120)', () => {
   });
 
   it('blocks the import until every department, location, job level and status matches the organization\'s own', async () => {
+    // Automatic AI matching (0121) ran with the read: what it set is labelled, with its reason.
+    const first = await S.adminAgent.get('/api/admin/integrations/hr/matching').expect(200);
+    expect(first.body.ai).toEqual(expect.objectContaining({ state: 'done', model: 'google/gemini-3.5-flash' }));
+    expect(first.body.ai.applied).toBeGreaterThan(0);
+    const aiFields = first.body.fields.filter((f: { origin: string }) => f.origin === 'ai');
+    const lists = ['department', 'location', 'job_level', 'status'];
+    const aiValues = lists.flatMap((l) => first.body.values[l].filter((v: { origin: string }) => v.origin === 'ai').map((v: object) => ({ ...v, list: l })));
+    expect(aiFields.length + aiValues.length).toBe(first.body.ai.applied);
+    for (const x of [...aiFields, ...aiValues]) expect(x.ai).toEqual(expect.objectContaining({ confidence: expect.any(Number), reason: expect.any(String) }));
+    // An AI match only ever points at the organization's own entries.
+    for (const v of aiValues.filter((x: { list: string }) => x.list !== 'status')) expect(first.body.lists[v.list].map((e: { id: number }) => e.id)).toContain(v.match.id);
+    // The admin can undo every AI choice; the rest of this test matches by hand.
+    const undo: { fields: Record<string, null>; values: Record<string, Record<string, null>> } = { fields: {}, values: {} };
+    for (const f of aiFields) undo.fields[f.key] = null;
+    for (const v of aiValues) (undo.values[v.list] ??= {})[v.value] = null;
+    const undone = await S.adminAgent.put('/api/admin/integrations/hr/matching').send(undo).expect(200);
+    expect(undone.body.fields.filter((f: { origin: string }) => f.origin === 'ai')).toEqual([]);
+
     const m = await S.adminAgent.get('/api/admin/integrations/hr/matching').expect(200);
     const field = (k: string) => m.body.fields.find((f: { key: string }) => f.key === k);
     // The data check: mandatory fields (job role included), counts and next steps.
@@ -155,7 +173,10 @@ describe('HR system import by the organization admin (0120)', () => {
     expect(health.email).toEqual(expect.objectContaining({ required: true, state: 'ok' }));
     expect(health.employee_id.required).toBe(false);
     expect(field('job_role').required).toBe(true);
-    await S.adminAgent.put('/api/admin/integrations/hr/matching').send({ fields: { job_role: null } }).expect(422);
+    await S.adminAgent.put('/api/admin/integrations/hr/matching').send({ fields: { first_name: null } }).expect(422);
+    // Job role may be left to the review table (filled per person there), then matched again.
+    await S.adminAgent.put('/api/admin/integrations/hr/matching').send({ fields: { job_role: null } }).expect(200);
+    await S.adminAgent.put('/api/admin/integrations/hr/matching').send({ fields: { job_role: 'jobTitle' } }).expect(200);
     expect(field('first_name')).toEqual(expect.objectContaining({ from: 'firstName', origin: 'template', required: true }));
     expect(m.body.catalogue.map((c: { path: string }) => c.path)).not.toContain('ssn');
     expect(m.body.ready).toBe(false);
@@ -261,8 +282,25 @@ describe('HR system import by the organization admin (0120)', () => {
     expect(preview.body.plan.problems).toEqual(expect.arrayContaining([expect.objectContaining({ email: e('zed'), reason: expect.stringContaining('No job role') })]));
     // Asha: imported before, HR's level differs but the admin's edit is kept: up to date, with why.
     expect(preview.body.plan.unchanged_people).toEqual(expect.arrayContaining([expect.objectContaining({ email: e('asha'), reason: expect.stringContaining('job level') })]));
-    const res = await S.adminAgent.post('/api/admin/integrations/hr/import').send({ deactivate_user_ids: [] }).expect(200);
-    expect(res.body.summary).toEqual(expect.objectContaining({ leavers: 1, deactivated: 0, leavers_kept: 1 }));
+    // The review table: one row per HR person, with the outcome and what is missing.
+    const zedRow = preview.body.rows.find((r: { hr_id: string }) => r.hr_id === 'bamboohr:6');
+    expect(zedRow).toEqual(expect.objectContaining({ action: 'problem', missing: ['job_role'], email: e('zed') }));
+    expect(preview.body.rows.find((r: { hr_id: string }) => r.hr_id === 'bamboohr:1')).toEqual(expect.objectContaining({ action: 'unchanged', name: 'Asha Rao' }));
+    expect(preview.body.job_roles).toEqual(expect.arrayContaining(['Engineer']));
+    // A job role given in the table makes Zed importable; another organization's department is refused.
+    const fixed = await S.adminAgent.post('/api/admin/integrations/hr/preview').send({ overrides: { 'bamboohr:6': { job_role: 'Analyst' } } }).expect(200);
+    const zedFixed = fixed.body.rows.find((r: { hr_id: string }) => r.hr_id === 'bamboohr:6');
+    expect(zedFixed.action).not.toBe('problem');
+    expect(zedFixed).toEqual(expect.objectContaining({ given: ['job_role'], missing: [] }));
+    expect(zedFixed.values.job_role).toBe('Analyst');
+    await S.adminAgent.post('/api/admin/integrations/hr/preview').send({ overrides: { 'bamboohr:6': { department_id: ids.otherOrgLocation } } }).expect(422);
+
+    const res = await S.adminAgent.post('/api/admin/integrations/hr/import').send({ deactivate_user_ids: [], overrides: { 'bamboohr:1': { job_role: 'Lead Engineer' } } }).expect(200);
+    expect(res.body.summary).toEqual(expect.objectContaining({ leavers: 1, deactivated: 0, leavers_kept: 1, given_by_hand: 1 }));
+    // What the admin gave is written and locked, so later imports keep it.
+    const [ashaNow] = await dbQuery('SELECT job_role, hris_locked_fields FROM users WHERE email = $1', [e('asha')]);
+    expect(ashaNow.job_role).toBe('Lead Engineer');
+    expect(ashaNow.hris_locked_fields).toEqual(expect.arrayContaining(['job_role']));
     const rows = await dbQuery('SELECT email, is_active, job_level_id FROM users WHERE email IN ($1, $2)', [e('kim'), e('asha')]);
     const by = Object.fromEntries(rows.map((r) => [r.email.split('@')[0], r]));
     expect(by.kim.is_active).toBe(1);

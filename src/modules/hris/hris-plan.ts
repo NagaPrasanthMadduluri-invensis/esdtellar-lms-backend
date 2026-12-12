@@ -148,6 +148,8 @@ export interface PersonRef {
   email: string | null;
   reason?: string;
   user_id?: number;
+  /** The HR record this is about, when there is one (the review table's row key). */
+  hub_id?: string;
 }
 
 export interface HrisPlan {
@@ -248,7 +250,7 @@ export function buildPlan(input: PlanInput): HrisPlan {
 
     if (hasLeft(e)) {
       if (person && person.is_active) {
-        plan.leavers.push({ name: personName(person), email: person.email, user_id: person.id });
+        plan.leavers.push({ name: personName(person), email: person.email, user_id: person.id, hub_id: e.id });
       }
       continue;
     }
@@ -256,7 +258,7 @@ export function buildPlan(input: PlanInput): HrisPlan {
     // (empty) is treated as active: leaving someone out of training because
     // HR data is incomplete is the worse mistake.
     if (isPending(e)) {
-      plan.skipped_pending.push({ name, email });
+      plan.skipped_pending.push({ name, email, hub_id: e.id });
       continue;
     }
 
@@ -325,7 +327,8 @@ export function buildPlan(input: PlanInput): HrisPlan {
         const differs = jobLevel ? jobLevel.id !== current : current !== null;
         consider('job_level', 'job_level', current ? input.jobLevelNames?.get(current) ?? null : null, jobLevel?.name ?? null, jobLevel, differs);
       }
-      consider('job_role', 'job_role', person.job_role, jobRole, jobRole, jobRole !== (clean(person.job_role)));
+      // Direct HR imports never clear a job role (it is mandatory there): an empty one in HR is left as it is.
+      if (!(input.requireJobRole && !jobRole)) consider('job_role', 'job_role', person.job_role, jobRole, jobRole, jobRole !== (clean(person.job_role)));
       consider('employee_id', 'employee_id', person.employee_id, employeeId, employeeId, employeeId !== (clean(person.employee_id)));
 
       if (department?.id === null) newDepartments.add(department.name);
@@ -337,38 +340,38 @@ export function buildPlan(input: PlanInput): HrisPlan {
       if (update.link || update.changes.length > 0 || update.notes.length > 0) plan.update.push(update);
       else {
         plan.unchanged++;
-        plan.unchanged_people.push({ name: update.name, email: update.email, user_id: update.user_id, ...(update.kept.length ? { reason: `Kept your edits to ${update.kept.join(', ').replaceAll('_', ' ')}.` } : {}) });
+        plan.unchanged_people.push({ hub_id: e.id, name: update.name, email: update.email, user_id: update.user_id, ...(update.kept.length ? { reason: `Kept your edits to ${update.kept.join(', ').replaceAll('_', ' ')}.` } : {}) });
       }
       continue;
     }
 
     // A new person.
     if (!email) {
-      plan.problems.push({ name, email: null, reason: 'No work email in HR, so no account can be created. Check the Hub key may read personal data.' });
+      plan.problems.push({ hub_id: e.id, name, email: null, reason: 'No work email in HR, so no account can be created. Check the Hub key may read personal data.' });
       continue;
     }
     if (!firstName || !lastName) {
-      plan.problems.push({ name, email, reason: 'First or last name is missing in HR.' });
+      plan.problems.push({ hub_id: e.id, name, email, reason: 'First or last name is missing in HR.' });
       continue;
     }
     if (input.requireJobRole && !jobRole) {
-      plan.problems.push({ name, email, reason: 'No job role in HR. Spectra needs one: fill it in the HR system, then read the employees again.' });
+      plan.problems.push({ hub_id: e.id, name, email, reason: 'No job role in HR. Spectra needs one: fill it in the HR system, then read the employees again.' });
       continue;
     }
     if (claimedEmails.has(email)) {
-      plan.problems.push({ name, email, reason: 'Another HR record has the same work email.' });
+      plan.problems.push({ hub_id: e.id, name, email, reason: 'Another HR record has the same work email.' });
       continue;
     }
     if (input.emailsElsewhere.has(email)) {
-      plan.problems.push({ name, email, reason: 'This email is already used by an account in another organization.' });
+      plan.problems.push({ hub_id: e.id, name, email, reason: 'This email is already used by an account in another organization.' });
       continue;
     }
     if (byEmail.has(email)) {
-      plan.problems.push({ name, email, reason: 'This email belongs to someone here who is already linked to a different HR record.' });
+      plan.problems.push({ hub_id: e.id, name, email, reason: 'This email belongs to someone here who is already linked to a different HR record.' });
       continue;
     }
     if (seats !== null && seats <= 0) {
-      plan.no_seat.push({ name, email });
+      plan.no_seat.push({ name, email, hub_id: e.id });
       continue;
     }
     if (seats !== null) seats--;

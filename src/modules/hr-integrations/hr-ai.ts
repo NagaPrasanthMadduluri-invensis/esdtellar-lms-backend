@@ -70,7 +70,7 @@ export function buildRequest(input: HrAiInput) {
   const context = {
     hr_system: input.providerName,
     lms_fields_to_fill: LMS_FIELDS.filter((f) => open.fields.includes(f.key)).map((f) => ({ key: f.key, label: f.label, hint: f.hint ?? null })),
-    hr_fields: input.catalogue.slice(0, MAX_CATALOGUE).map((c) => ({ path: c.path, filled: `${Math.round(c.fill * 100)}%`, different_values: c.distinct, looks_like: c.examples })),
+    hr_fields: input.catalogue.slice(0, MAX_CATALOGUE).map((c) => ({ path: c.path, holds: c.kind ?? 'text', filled: `${Math.round(c.fill * 100)}%`, different_values: c.distinct, looks_like: c.examples })),
     values_to_match: open.values,
     organization_lists: {
       department: input.lists.department.map((e) => e.name),
@@ -82,7 +82,7 @@ export function buildRequest(input: HrAiInput) {
 
   const system = [
     'You match fields and values from an HR system to a learning platform.',
-    'For each LMS field in lms_fields_to_fill, choose the single HR field path that holds it, judging by the path name, fill rate and the masked shape of its values. Skip a field when no HR field clearly fits.',
+    'For each LMS field in lms_fields_to_fill, choose the single HR field path that holds it, judging by the path name, what it holds, fill rate and the masked shape of its values. Never choose a yes/no, date or number field for a name, department, location, job role or job level, and never a worker-type or category field for a job role. Skip a field when no HR field clearly fits.',
     'For each item in values_to_match, choose the organization\'s own entry with the same meaning (e.g. "Engg" -> "Engineering", "Blr" -> "Bengaluru"); for list "status" choose ACTIVE, LEAVE, PENDING or INACTIVE. Skip a value when nothing has the same meaning: never guess a different team or place.',
     'confidence is 0 to 1. reason is one short plain-English sentence.',
   ].join(' ');

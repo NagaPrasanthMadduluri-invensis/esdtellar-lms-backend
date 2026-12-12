@@ -25,6 +25,8 @@ export interface LmsField {
   hint?: string;
   /** What Spectra uses it for, shown in the data check. */
   use?: string;
+  /** Mandatory, but can be given per person in the review table when HR doesn't hold it. */
+  fillInReview?: boolean;
 }
 
 export const LMS_FIELDS: LmsField[] = [
@@ -36,7 +38,7 @@ export const LMS_FIELDS: LmsField[] = [
   { key: 'location', label: 'Location', required: false, list: 'location', use: 'Used for reports and assigning courses by location.' },
   { key: 'job_level', label: 'Job level', required: false, list: 'job_level', use: 'Used for reports and level-based learning paths.' },
   // Mandatory for imports (owner, 2026-12-11: "make the job role mandatory").
-  { key: 'job_role', label: 'Job role', required: true, use: 'Spectra needs it: courses, learning paths and suggestions are given by role.' },
+  { key: 'job_role', label: 'Job role', required: true, fillInReview: true, use: 'Spectra needs it: courses, learning paths and suggestions are given by role.' },
   { key: 'manager', label: 'Manager', required: false, hint: 'The HR field that holds the manager\'s HR employee ID.', use: 'Lets managers see and support their team\'s learning.' },
   { key: 'status', label: 'Employment status', required: false, hint: 'Tells current staff from leavers and future starters. Not matched: everyone counts as current.' },
 ];
@@ -108,14 +110,45 @@ export interface CatalogueField {
   examples: string[];
   /** How many different values: a small number marks a list field. */
   distinct: number;
+  /** What the field holds, judged from its values (no values are kept). */
+  kind?: ValueKind;
+}
+
+export type ValueKind = 'text' | 'number' | 'date' | 'email' | 'yes/no';
+
+/** The kind of one value. */
+export function kindOf(v: unknown): ValueKind {
+  if (typeof v === 'boolean') return 'yes/no';
+  const s = String(v).trim();
+  if (/^(true|false|yes|no)$/i.test(s)) return 'yes/no';
+  const t = inferType(s);
+  if (t === 'email') return 'email';
+  if (t === 'date') return 'date';
+  if (t === 'number') return 'number';
+  return 'text';
+}
+
+/** The most common kind among values (ties go to text). */
+export function mainKind(values: unknown[]): ValueKind | null {
+  if (!values.length) return null;
+  const n = new Map<ValueKind, number>();
+  for (const v of values) { const k = kindOf(v); n.set(k, (n.get(k) ?? 0) + 1); }
+  let best: ValueKind = 'text';
+  let most = -1;
+  for (const [k, c] of n) if (c > most || (c === most && k === 'text')) { best = k; most = c; }
+  return best;
 }
 
 export function catalogue(records: HrRecord[]): CatalogueField[] {
   const filled = new Map<string, number>();
   const seen = new Map<string, Set<string>>();
+  const raw = new Map<string, unknown[]>();
   for (const r of records) {
     for (const [k, v] of Object.entries(r.data)) {
       filled.set(k, (filled.get(k) ?? 0) + 1);
+      const list = raw.get(k) ?? [];
+      if (list.length < 200) list.push(v);
+      raw.set(k, list);
       const set = seen.get(k) ?? new Set<string>();
       if (set.size < 1000) set.add(String(v));
       seen.set(k, set);
@@ -130,6 +163,7 @@ export function catalogue(records: HrRecord[]): CatalogueField[] {
         fill: Math.round((n / total) * 1000) / 1000,
         examples: [...new Set(values.slice(0, 12).map(maskValue))].slice(0, 3),
         distinct: values.length,
+        kind: mainKind(raw.get(path) ?? []) ?? 'text',
       };
     })
     .sort((a, b) => a.path.localeCompare(b.path));
@@ -204,7 +238,8 @@ export type FieldHealthState =
   | 'not_filled' //    the HR system has the field, but it is empty for everyone
   | 'not_in_system' // the HR system doesn't store it at all
   | 'not_chosen' //    left as "Don't import" (or not found) while the HR system has candidates
-  | 'id_chosen'; //    an internal ID number chosen for a list field that has a name next to it
+  | 'id_chosen' //     an internal ID number chosen for a list field that has a name next to it
+  | 'looks_wrong'; //  the chosen field can't hold this (yes/no, a date, numbers, a kind of worker)
 
 export interface FieldHealth {
   key: string;
@@ -221,6 +256,8 @@ export interface FieldHealth {
   message: string;
   /** The next step, or null when nothing is needed. */
   action: string | null;
+  /** True when this stops the import until it is fixed. */
+  blocking: boolean;
 }
 
 export interface Analysis {
@@ -267,7 +304,7 @@ export function analyse(input: {
   const present = new Set<string>();
   for (const r of records) for (const k of Object.keys(r.data)) present.add(k);
   for (const f of LMS_FIELDS) {
-    if (f.required && !from.get(f.key)) {
+    if (f.required && !from.get(f.key) && !f.fillInReview) {
       const known = provider.template[f.key] ?? [];
       const emptyInHr = records.length > 0 && known.length > 0 && !known.some((p) => present.has(p));
       problems.push({
@@ -359,9 +396,16 @@ export function analyse(input: {
   }
 
   const health = fieldHealth(provider, records.length ? imported : records, from);
+  for (const h of health) {
+    if (h.state !== 'looks_wrong') continue;
+    const isList = (LIST_KEYS as string[]).includes(h.key);
+    // A list field fed from the wrong HR field: one clear problem about the field, not one per odd value.
+    if (isList) for (let i = problems.length - 1; i >= 0; i--) if (problems[i].field === h.key && problems[i].value !== undefined) problems.splice(i, 1);
+    if (h.required || isList) problems.push({ field: h.key, message: `${h.label}: ${h.message} ${h.action ?? ''}`.trim() });
+  }
 
   // An optional field with no HR field is left alone by the import (never cleared).
-  const skipped = LMS_FIELDS.filter((f) => !f.required && !from.get(f.key)).map((f) => f.key);
+  const skipped = LMS_FIELDS.filter((f) => (!f.required || f.fillInReview) && !from.get(f.key)).map((f) => f.key);
   const ready = problems.length === 0 && records.length > 0;
   const employees: HubEmployee[] = [];
   if (ready) {
@@ -403,6 +447,27 @@ export function analyse(input: {
   };
 }
 
+/** What each Spectra field may hold. */
+const EXPECTS: Record<string, ValueKind[]> = {
+  first_name: ['text'], last_name: ['text'], email: ['email'], employee_id: ['text', 'number'],
+  department: ['text'], location: ['text'], job_level: ['text', 'number'], job_role: ['text'],
+  manager: ['text', 'number'], status: ['text'],
+};
+const KIND_TEXT: Record<ValueKind, string> = {
+  'yes/no': 'only holds yes/no values', date: 'holds dates', number: 'holds numbers (often an internal ID)', email: 'holds email addresses', text: 'holds text',
+};
+/** Field names that describe the kind of worker, not the job. */
+const WORKER_TYPE = /(^|[._])(person|employee|employment|worker|staff|contract|contractor)?_?(type|category|class|classification|kind)$/i;
+
+/** Why a chosen field can't hold this Spectra field, or null when it can. */
+export function looksWrong(key: string, path: string, values: unknown[]): string | null {
+  const kind = mainKind(values);
+  const allowed = EXPECTS[key];
+  if (kind && allowed && !allowed.includes(kind)) return KIND_TEXT[kind];
+  if (key === 'job_role' && WORKER_TYPE.test(path)) return 'says what kind of worker someone is (for example employee or contractor), not their job';
+  return null;
+}
+
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** The data check for every Spectra field (see FieldHealth). */
@@ -413,7 +478,19 @@ export function fieldHealth(provider: HrProvider, people: HrRecord[], from: Map<
   for (const r of people) for (const k of Object.keys(r.data)) present.add(k);
   const inProfile = (label: string) => `In ${hr}, open each person's profile and fill in ${label}, then select Read again here.`;
 
-  return LMS_FIELDS.map((f) => {
+  const reviewNote = (label: string) => ` Or give each person's ${label} in the review table before importing.`;
+  return LMS_FIELDS.map((f): FieldHealth => {
+    const h = one(f);
+    const isList = !!f.list;
+    const blocking =
+      (h.state === 'looks_wrong' && (f.required || isList)) ||
+      (h.state === 'id_chosen' && isList) ||
+      (f.required && !f.fillInReview && ['not_chosen', 'not_filled', 'empty'].includes(h.state));
+    if (f.fillInReview && ['not_chosen', 'not_filled', 'empty', 'partly'].includes(h.state) && h.action) h.action += reviewNote(f.label.toLowerCase());
+    return { ...h, blocking };
+  });
+
+  function one(f: LmsField): Omit<FieldHealth, 'blocking'> {
     const path = from.get(f.key) ?? null;
     const label = f.label.toLowerCase();
     const base = { key: f.key, label: f.label, required: f.required, use: f.use ?? f.hint ?? '', from: path, people: n };
@@ -424,7 +501,7 @@ export function fieldHealth(provider: HrProvider, people: HrRecord[], from: Map<
       return {
         ...base, filled: 0, state: 'not_filled' as const,
         message: `${hr} has a ${label} field, but it's empty for all ${plural(n, 'person', 'people')}.`,
-        action: f.required ? `${inProfile(label)} Spectra needs it: nobody can be imported until it's filled.` : inProfile(label),
+        action: f.required ? `${inProfile(label)}${f.fillInReview ? '' : " Spectra needs it: nobody can be imported until it's filled."}` : inProfile(label),
       };
     }
     if (!path) {
@@ -449,6 +526,19 @@ export function fieldHealth(provider: HrProvider, people: HrRecord[], from: Map<
       const better = path.replace(/\.id$/i, '.name');
       return { ...base, filled, state: 'id_chosen' as const, message: `"${path}" is ${hr}'s internal ID number, which can't match your ${label} names.`, action: `Choose "${better}" for ${f.label} instead.` };
     }
+    const wrong = looksWrong(f.key, path, people.map((r) => r.data[path]).filter((v) => v !== null && v !== undefined && String(v).trim() !== ''));
+    if (wrong) {
+      const better = known.find((p) => p !== path && present.has(p));
+      return {
+        ...base, filled, state: 'looks_wrong' as const,
+        message: `"${path}" ${wrong}, so it can't be the ${label}.`,
+        action: better
+          ? `Choose "${better}" for ${f.label} instead.`
+          : f.required
+            ? `${hr}'s ${label} field is empty or missing. ${inProfile(label)} Spectra needs it.`
+            : `Choose "Don't import", or another field that holds the ${label}.`,
+      };
+    }
     if (n === 0 || filled === n) {
       return { ...base, filled, state: 'ok' as const, message: n ? `All ${plural(n, 'person', 'people')} have it.` : 'Nobody to import yet.', action: null };
     }
@@ -457,7 +547,7 @@ export function fieldHealth(provider: HrProvider, people: HrRecord[], from: Map<
       return {
         ...base, filled, state: 'empty' as const,
         message: `"${path}" is empty for all ${plural(n, 'person', 'people')}.`,
-        action: f.required ? `${inProfile(label)} Without it nobody can be imported.` : `${inProfile(label)} Or choose another field.`,
+        action: f.required ? `${inProfile(label)}${f.fillInReview ? '' : ' Without it nobody can be imported.'}` : `${inProfile(label)} Or choose another field.`,
       };
     }
     return {
@@ -467,5 +557,5 @@ export function fieldHealth(provider: HrProvider, people: HrRecord[], from: Map<
         ? `${inProfile(label)} Until then ${missing === 1 ? 'that person is' : 'those people are'} left out of the import.`
         : `${inProfile(label)} Optional: they're imported without it.`,
     };
-  });
+  }
 }

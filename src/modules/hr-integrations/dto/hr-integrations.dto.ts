@@ -34,7 +34,22 @@ export class SaveHrMatchesDto {
 }
 
 /** Run the import. Only leavers listed here are deactivated. */
+/**
+ * Per-person values the admin gives in the review table, keyed by the HR
+ * record id (`<provider>:<id>`): { job_role?, department_id?, location_id?,
+ * job_level_id? }. Checked in the service (own organization's entries only).
+ */
+export class PreviewHrImportDto {
+  @IsOptional()
+  @IsObject()
+  overrides?: Record<string, unknown>;
+}
+
 export class RunHrImportDto {
+  @IsOptional()
+  @IsObject()
+  overrides?: Record<string, unknown>;
+
   @IsArray()
   @ArrayMaxSize(10000)
   @IsInt({ each: true })

@@ -22,6 +22,8 @@ export interface HrConnectionRow {
   field_catalogue: unknown;
   field_matches: Record<string, string | null>;
   value_matches: Record<string, unknown>;
+  /** What the AI matched automatically after the last read (0121). */
+  ai_matches: unknown;
   last_import_at: string | null;
   last_import_summary: unknown;
   created_at: string;
@@ -52,7 +54,7 @@ export class HrIntegrationsRepository {
              CASE WHEN staged_at > now() - make_interval(days => ${STAGED_MAX_DAYS}) THEN staged_count END AS staged_count,
              CASE WHEN staged_at > now() - make_interval(days => ${STAGED_MAX_DAYS}) THEN staged_at END AS staged_at,
              CASE WHEN staged_at > now() - make_interval(days => ${STAGED_MAX_DAYS}) THEN field_catalogue END AS field_catalogue,
-             field_matches, value_matches, last_import_at, last_import_summary, created_at, updated_at
+             field_matches, value_matches, ai_matches, last_import_at, last_import_summary, created_at, updated_at
         FROM organization_hr_connections
        WHERE organization_id = ${organizationId}
     `);
@@ -111,6 +113,51 @@ export class HrIntegrationsRepository {
     await this.db.run(sql`
       UPDATE organization_hr_connections
          SET fetch_state = 'failed', fetch_error = ${JSON.stringify(error)}::jsonb, updated_at = now()
+       WHERE organization_id = ${organizationId}
+    `);
+  }
+
+  /**
+   * Values an admin gave in the review table: written to the person and locked
+   * (hris_locked_fields), so later imports keep them like any admin edit.
+   */
+  async applyOverride(organizationId: number, hubId: string, set: { job_role?: string; department_id?: number; location_id?: number; job_level_id?: number }, locks: string[]): Promise<number | null> {
+    const parts = [
+      set.job_role !== undefined ? sql`job_role = ${set.job_role}` : null,
+      set.department_id !== undefined ? sql`department_id = ${set.department_id}` : null,
+      set.location_id !== undefined ? sql`location_id = ${set.location_id}` : null,
+      set.job_level_id !== undefined ? sql`job_level_id = ${set.job_level_id}` : null,
+    ].filter((p): p is NonNullable<typeof p> => p !== null);
+    if (parts.length === 0) return null;
+    const rows = await this.db.all<{ id: number }>(sql`
+      UPDATE users
+         SET ${sql.join(parts, sql`, `)},
+             hris_locked_fields = ARRAY(
+               SELECT DISTINCT f FROM unnest(hris_locked_fields || ARRAY[${sql.join(locks.map((f) => sql`${f}`), sql`, `)}]::text[]) AS f ORDER BY f)
+       WHERE organization_id = ${organizationId} AND hub_id = ${hubId}
+      RETURNING id
+    `);
+    return rows[0]?.id ?? null;
+  }
+
+  /** Job roles already used in the organization: suggestions for the review table. */
+  async jobRoles(organizationId: number): Promise<string[]> {
+    const rows = await this.db.all<{ job_role: string }>(sql`
+      SELECT DISTINCT job_role FROM users
+       WHERE organization_id = ${organizationId} AND job_role IS NOT NULL AND btrim(job_role) <> ''
+       ORDER BY job_role LIMIT 300
+    `);
+    return rows.map((r) => r.job_role);
+  }
+
+  /** Automatic AI matching after a read (0121): the merged choices and what the AI did. */
+  async saveAiMatches(organizationId: number, fields: Record<string, string | null>, values: Record<string, unknown>, ai: unknown): Promise<void> {
+    await this.db.run(sql`
+      UPDATE organization_hr_connections
+         SET field_matches = ${JSON.stringify(fields)}::jsonb,
+             value_matches = ${JSON.stringify(values)}::jsonb,
+             ai_matches = ${JSON.stringify(ai)}::jsonb,
+             updated_at = now()
        WHERE organization_id = ${organizationId}
     `);
   }

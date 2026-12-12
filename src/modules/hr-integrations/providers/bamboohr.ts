@@ -8,7 +8,7 @@
  */
 import { HrError } from './errors';
 import { HrHttp } from './http';
-import { cleanSubdomain, flattenRecord, type HrProvider, type HrRecord } from './types';
+import { cleanSubdomain, flattenRecord, listIn, type HrProvider, type HrRecord } from './types';
 
 interface MetaField {
   id: string | number;
@@ -93,12 +93,12 @@ export const bamboohr: HrProvider = {
     const fields = Array.from(new Set(['id', ...ids]));
     const merged: Record<string, Record<string, unknown>> = {};
     for (const part of chunk(fields, 150)) {
-      const data = await http.request<{ employees?: Record<string, unknown>[] }>('reports/custom', {
+      const data = await http.request<unknown>('reports/custom', {
         method: 'POST',
         query: { format: 'JSON', onlyCurrent: 'false' },
         body: { title: 'Spectra LMS import', fields: Array.from(new Set(['id', ...part])) },
       });
-      for (const e of data?.employees ?? []) {
+      for (const e of listIn(data, 'employees', 'BambooHR')) {
         const id = String(e.id);
         merged[id] = { ...(merged[id] ?? {}), ...e };
       }

@@ -4,7 +4,7 @@ import { CurrentScope, CurrentUser, Permissions, Roles } from '@/common/decorato
 import type { AuthenticatedUser } from '@/common/types/authenticated-request';
 import type { OrgScope } from '@/database/org-scope';
 
-import { ConnectHrDto, RunHrImportDto, SaveHrMatchesDto } from './dto/hr-integrations.dto';
+import { ConnectHrDto, PreviewHrImportDto, RunHrImportDto, SaveHrMatchesDto } from './dto/hr-integrations.dto';
 import { HrIntegrationsService } from './hr-integrations.service';
 
 /**
@@ -63,8 +63,8 @@ export class HrIntegrationsController {
   /** What an import would do. Writes nothing. */
   @Post('preview')
   @HttpCode(HttpStatus.OK)
-  preview(@CurrentScope() scope: OrgScope) {
-    return this.hr.preview(scope);
+  preview(@CurrentScope() scope: OrgScope, @Body() dto: PreviewHrImportDto) {
+    return this.hr.preview(scope, dto?.overrides);
   }
 
   @Post('import')

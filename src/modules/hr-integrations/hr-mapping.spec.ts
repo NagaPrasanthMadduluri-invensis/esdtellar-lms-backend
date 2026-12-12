@@ -133,12 +133,16 @@ describe('data check: what is wrong with the HR data, and what to do (owner 2026
     expect(h.department).toEqual(expect.objectContaining({ required: false, state: 'not_filled', message: "Breathe HR has a department field, but it's empty for all 2 people." }));
     const fields = fieldMatches(breathe, new Set(catalogue(records).map((c) => c.path)), {});
     const blocked = analyse({ provider: breathe, records, fields, values: {}, lists: { department: [], location: [{ id: 1, name: 'Pune' }], job_level: [] } });
-    expect(blocked.ready).toBe(false);
-    expect(blocked.problems.map((p) => p.message)).toContain("Spectra needs job role, and it's empty in Breathe HR for everyone. Fill it in Breathe HR, then select Read again.");
+    // Job role can be given per person in the review table, so an empty one in HR doesn't block matching.
+    expect(blocked.ready).toBe(true);
+    expect(blocked.skipped).toContain('job_role'); // and the import never clears it from HR
+    const role = blocked.health.find((x) => x.key === 'job_role')!;
+    expect(role).toEqual(expect.objectContaining({ required: true, blocking: false }));
+    expect(role.action).toContain('review table');
     expect(h.department.action).toContain('Read again');
     // Job role is mandatory (owner 2026-12-11): empty in HR blocks the import, with the reason.
     expect(h.job_role).toEqual(expect.objectContaining({ required: true, state: 'not_filled' }));
-    expect(h.job_role.action).toContain('nobody can be imported');
+    expect(h.job_role.action).toContain('review table');
     expect(h.job_level).toEqual(expect.objectContaining({ state: 'not_in_system', message: "Breathe HR doesn't store job level." }));
   });
 
@@ -146,5 +150,38 @@ describe('data check: what is wrong with the HR data, and what to do (owner 2026
     const h = check({ location: 'location.id' });
     expect(h.location.state).toBe('id_chosen');
     expect(h.location.action).toBe('Choose "location.name" for Location instead.');
+  });
+});
+
+describe('a chosen field that cannot be right (real Breathe sandbox mapping, 2026-12-11)', () => {
+  // The live sandbox person: no job title or department; person_type, hr and is_line_manager are filled.
+  const rec = { id: '1', data: { first_name: 'J', last_name: 'S', email: 'e@x.test', person_type: 'Employee', hr: true, is_line_manager: false, join_date: '2024-01-02', status: 'Current employee', 'location.name': 'Sandbox' } };
+  const run = (choices: Record<string, string | null>) => {
+    const fields = fieldMatches(breathe, new Set(catalogue([rec]).map((c) => c.path)), choices);
+    return analyse({ provider: breathe, records: [rec], fields, values: {}, lists: { department: [{ id: 1, name: 'Customer Support' }], location: [{ id: 2, name: 'Sandbox' }], job_level: [] } });
+  };
+
+  it('labels each HR field with what it holds', () => {
+    const kinds = Object.fromEntries(catalogue([rec]).map((c) => [c.path, c.kind]));
+    expect(kinds).toEqual(expect.objectContaining({ hr: 'yes/no', is_line_manager: 'yes/no', join_date: 'date', email: 'email', person_type: 'text' }));
+  });
+
+  it('says why, and what to do, for a yes/no department and manager and a worker-type job role', () => {
+    const a = run({ job_role: 'person_type', department: 'hr', manager: 'is_line_manager' });
+    const h = Object.fromEntries(a.health.map((x) => [x.key, x]));
+    expect(h.department).toEqual(expect.objectContaining({ state: 'looks_wrong', message: '"hr" only holds yes/no values, so it can\'t be the department.' }));
+    expect(h.manager.state).toBe('looks_wrong');
+    expect(h.job_role).toEqual(expect.objectContaining({ required: true, state: 'looks_wrong' }));
+    expect(h.job_role.message).toContain('kind of worker');
+    expect(h.job_role.action).toContain('Spectra needs it');
+    // A mandatory field, or a list field (its values could never match), that looks wrong blocks the import.
+    expect(a.ready).toBe(false);
+    expect(a.problems.map((p) => p.field).sort()).toEqual(['department', 'job_role']);
+    expect(a.problems.find((p) => p.field === 'department')!.message).toContain('only holds yes/no values');
+  });
+
+  it('a date or number never passes as a name', () => {
+    const h = Object.fromEntries(run({ job_role: 'join_date' }).health.map((x) => [x.key, x]));
+    expect(h.job_role.message).toBe('"join_date" holds dates, so it can\'t be the job role.');
   });
 });

@@ -10,7 +10,7 @@
  */
 import { HrError } from './errors';
 import { HrHttp } from './http';
-import { flattenRecord, type HrProvider, type HrRecord } from './types';
+import { flattenRecord, listIn, type HrProvider, type HrRecord } from './types';
 
 const HOSTS = { production: 'https://api.breathehr.com/v1', sandbox: 'https://api.sandbox.breathehr.info/v1' } as const;
 const PER_PAGE = 100;
@@ -81,8 +81,8 @@ export const breathe: HrProvider = {
   async employees(http) {
     const out: HrRecord[] = [];
     for (let page = 1; page <= MAX_PAGES; page++) {
-      const data = await http.get<{ employees?: Record<string, unknown>[] } | Record<string, unknown>[]>('employees', { page, per_page: PER_PAGE });
-      const rows = (Array.isArray(data) ? data : data?.employees) ?? [];
+      const data = await http.get<unknown>('employees', { page, per_page: PER_PAGE });
+      const rows = listIn(data, 'employees', 'Breathe HR');
       for (const r of rows) out.push({ id: String(r.id), data: flattenRecord(r) });
       if (rows.length < PER_PAGE) break;
     }

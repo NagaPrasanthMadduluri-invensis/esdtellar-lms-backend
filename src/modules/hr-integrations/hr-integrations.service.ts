@@ -16,7 +16,7 @@ import type { OrgScope } from '@/database/org-scope';
 import { ActivityService } from '@/modules/activity/activity.service';
 import { AiClientService } from '@/modules/ai/ai-client.service';
 import { fenceSystemPrompt, tenantTag } from '@/modules/ai/ai-tenant';
-import { buildPlan, planCounts, type ListRef } from '@/modules/hris/hris-plan';
+import { buildPlan, planCounts, type HrisPlan, type HubEmployee, type ListRef, type LmsPerson } from '@/modules/hris/hris-plan';
 import { HrisRepository } from '@/modules/hris/hris.repository';
 import { HrisService } from '@/modules/hris/hris.service';
 import { SeatsService } from '@/modules/seats/seats.service';
@@ -33,10 +33,29 @@ import {
   STATUS_LABELS,
   withoutSensitive,
   type CatalogueField,
+  type ListEntry,
   type ListKey,
   type ValueChoices,
 } from './hr-mapping';
-import { buildRequest, checkAnswer } from './hr-ai';
+import { buildRequest, checkAnswer, type AiFieldSuggestion, type AiValueSuggestion, type HrAiInput } from './hr-ai';
+
+interface AiMatches {
+  state: 'off' | 'failed' | 'done';
+  at: string;
+  model?: string | null;
+  applied?: number;
+  fields?: Record<string, { from: string; confidence: number; reason: string }>;
+  values?: Record<string, Record<string, { value: string; match: unknown; confidence: number; reason: string }>>;
+  suggestions?: { fields: AiFieldSuggestion[]; values: AiValueSuggestion[] };
+}
+
+/** Per-person values from the review table, keyed by HR record id. */
+type Overrides = Record<string, { job_role?: string; department_id?: number; location_id?: number; job_level_id?: number }>;
+/** Rows shown in the review table at most. */
+const ROW_CAP = 2000;
+
+/** Automatic AI matches at or above this confidence are applied; the rest are shown as suggestions. */
+export const AUTO_APPLY = 0.75;
 import { HrIntegrationsRepository, STAGED_MAX_DAYS, type HrConnectionRow } from './hr-integrations.repository';
 import {
   HR_PROVIDERS,
@@ -230,10 +249,19 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
       if (!provider) throw new Error(`Unknown provider ${row.provider}`);
       const conn = this.connInput(row);
       const records = withoutSensitive(await provider.employees(this.client(provider, conn), conn));
+      const cat = catalogue(records);
+      // Automatic AI matching (0121) before the read is shown as done, so the
+      // admin opens a screen that is already matched as far as it safely can be.
+      // Best-effort: a failed AI call never fails the read.
+      const auto = await this.autoMatch(organizationId, provider, records, cat, row).catch((e: Error) => {
+        this.logger.warn(`HR AI matching failed for organization ${organizationId}: ${e.message}`);
+        return null;
+      });
+      if (auto) await this.repository.saveAiMatches(organizationId, auto.fields, auto.values, auto.ai);
       await this.repository.finishFetch(organizationId, {
         stagedEnc: encryptSecret(JSON.stringify(records), this.encryptionKey),
         count: records.length,
-        catalogue: catalogue(records),
+        catalogue: cat,
       });
     } catch (error) {
       const view =
@@ -249,7 +277,8 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
 
   private async matchState(scope: OrgScope) {
     const { row, provider, records } = await this.staged(scope);
-    const cat = (row.field_catalogue as CatalogueField[] | null) ?? catalogue(records);
+    // Rebuilt from the staged records so every field carries its kind (catalogues saved before kinds lack it).
+    const cat = catalogue(records);
     const paths = new Set(cat.map((c) => c.path));
     const fields = fieldMatches(provider, paths, row.field_matches ?? {});
     const lists = await this.repository.lists(scope.organizationId);
@@ -260,17 +289,56 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
   async matching(scope: OrgScope) {
     const { row, records, cat, fields, lists, result } = await this.matchState(scope);
     const byKey = new Map(fields.map((f) => [f.key, f]));
+    const ai = (row.ai_matches ?? null) as AiMatches | null;
+    // A choice is "ai" while it is still exactly what the AI set; once the
+    // admin changes it, it is theirs.
+    const fieldAi = (key: string, from: string | null) => {
+      const a = ai?.fields?.[key];
+      return a && from && a.from === from ? { confidence: a.confidence, reason: a.reason } : null;
+    };
+    const valueAi = (list: string, value: string, match: unknown) => {
+      const a = ai?.values?.[list]?.[normalise(value)];
+      if (!a || match === null) return null;
+      const same = list === 'status' ? a.match === match : (a.match as { id: number } | null)?.id === (match as { id: number }).id;
+      return same ? { confidence: a.confidence, reason: a.reason } : null;
+    };
+    const fieldRows = LMS_FIELDS.map((f) => {
+      const from = byKey.get(f.key)?.from ?? null;
+      const by = fieldAi(f.key, from);
+      return { ...f, from, origin: by ? 'ai' : byKey.get(f.key)?.origin ?? 'none', ai: by };
+    });
+    const valueRow = (list: string) => (v: { value: string; count: number; match: unknown; origin: string | null }) => {
+      const by = valueAi(list, v.value, v.match);
+      return { ...v, origin: by ? 'ai' : v.origin, ai: by };
+    };
+    const lists_ = Object.fromEntries(
+      LIST_KEYS.map((k) => [k, result.values[k].map((v) => valueRow(k)({ value: v.value, count: v.count, match: v.match ? { id: v.match.id, name: v.match.name } : null, origin: v.origin }))]),
+    );
+    const status = result.values.status.map((v) => valueRow('status')(v));
+    // Less certain AI answers, only for what is still open.
+    const openField = new Set(fieldRows.filter((f) => !f.from).map((f) => f.key));
+    const openValue = new Set(
+      [...LIST_KEYS.flatMap((k) => (lists_[k] as { value: string; match: unknown }[]).filter((v) => !v.match).map((v) => `${k}|${normalise(v.value)}`)),
+       ...status.filter((v) => !v.match).map((v) => `status|${normalise(v.value)}`)],
+    );
     return {
       employees: records.length,
       read_at: row.staged_at,
-      fields: LMS_FIELDS.map((f) => ({ ...f, from: byKey.get(f.key)?.from ?? null, origin: byKey.get(f.key)?.origin ?? 'none' })),
+      fields: fieldRows,
       catalogue: cat,
-      values: {
-        ...Object.fromEntries(
-          LIST_KEYS.map((k) => [k, result.values[k].map((v) => ({ value: v.value, count: v.count, match: v.match ? { id: v.match.id, name: v.match.name } : null, origin: v.origin }))]),
-        ),
-        status: result.values.status,
-      },
+      values: { ...lists_, status },
+      ai: ai
+        ? {
+            state: ai.state,
+            at: ai.at,
+            model: ai.model ?? null,
+            applied: ai.applied ?? 0,
+            suggestions: {
+              fields: (ai.suggestions?.fields ?? []).filter((f) => openField.has(f.key)),
+              values: (ai.suggestions?.values ?? []).filter((v) => openValue.has(`${v.list}|${normalise(v.value)}`)),
+            },
+          }
+        : null,
       lists,
       statuses: HR_STATUSES.map((s) => ({ value: s, label: STATUS_LABELS[s] })),
       problems: result.problems,
@@ -292,22 +360,83 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
     }
     const { provider, cat, fields, lists, result } = await this.matchState(scope);
     const input = { providerName: provider.name, catalogue: cat, fields, values: result.values, lists };
+    const out = await this.askAi(input, tenantTag(scope, 'hr-matching'));
+    if (out === null) {
+      throw new ServiceUnavailableException({ message: "The AI didn't answer. Try again in a minute, or match the items yourself.", code: 'HR_AI_FAILED' });
+    }
+    return out;
+  }
+
+  private get aiModel(): string {
+    return this.config.get<string>('ai.hrModel') ?? this.ai.model;
+  }
+
+  /** One AI matching call: checked suggestions, or null when the AI didn't answer. */
+  private async askAi(input: HrAiInput, tag: string): Promise<{ fields: AiFieldSuggestion[]; values: AiValueSuggestion[]; model: string | null } | null> {
     const req = buildRequest(input);
     if (!req.open.fields.length && !req.open.values.length) return { fields: [], values: [], model: null };
-    const model = this.config.get<string>('ai.hrModel') ?? this.ai.model;
     const answer = await this.ai.completeJson<Parameters<typeof checkAnswer>[1]>({
       system: fenceSystemPrompt(req.system),
       user: req.user,
       jsonSchema: { name: 'hr_matching', schema: req.schema },
-      model,
+      model: this.aiModel,
       maxTokens: 4000,
       reasoningEffort: 'low',
     });
     if (answer === null) {
-      this.logger.warn(`HR AI suggestions failed (${tenantTag(scope, 'hr-matching')})`);
-      throw new ServiceUnavailableException({ message: "The AI didn't answer. Try again in a minute, or match the items yourself.", code: 'HR_AI_FAILED' });
+      this.logger.warn(`HR AI matching got no answer (${tag})`);
+      return null;
     }
-    return { ...checkAnswer(input, answer), model };
+    return { ...checkAnswer(input, answer), model: this.aiModel };
+  }
+
+  /**
+   * Automatic AI matching after a read (owner, 2026-12-11: "add AI to map the
+   * fields automatically"). Applies what the AI is at least AUTO_APPLY sure
+   * of, only where the admin has made no choice (an admin's choice, "Don't
+   * import" included, is never overwritten); keeps less certain answers as
+   * suggestions. Every choice stays visible and changeable on the screen.
+   */
+  private async autoMatch(organizationId: number, provider: HrProvider, records: HrRecord[], cat: CatalogueField[], row: HrConnectionRow) {
+    const savedFields = { ...(row.field_matches ?? {}) };
+    const savedValues = JSON.parse(JSON.stringify(row.value_matches ?? {})) as ValueChoices;
+    const at = new Date().toISOString();
+    if (!this.ai.isEnabled() || records.length === 0) {
+      return { fields: savedFields, values: savedValues as Record<string, unknown>, ai: { state: 'off', at } };
+    }
+    const fields = fieldMatches(provider, new Set(cat.map((c) => c.path)), savedFields);
+    const lists = await this.repository.lists(organizationId);
+    const result = analyse({ provider, records, fields, values: savedValues, lists });
+    const input = { providerName: provider.name, catalogue: cat, fields, values: result.values, lists };
+    const out = await this.askAi(input, `org=${organizationId} hr-auto-matching`);
+    if (out === null) return { fields: savedFields, values: savedValues as Record<string, unknown>, ai: { state: 'failed', at } };
+
+    const aiFields: Record<string, { from: string; confidence: number; reason: string }> = {};
+    const aiValues: Record<string, Record<string, { value: string; match: unknown; confidence: number; reason: string }>> = {};
+    const suggestions: { fields: AiFieldSuggestion[]; values: AiValueSuggestion[] } = { fields: [], values: [] };
+    for (const f of out.fields) {
+      if (f.key in savedFields) continue;
+      if (f.confidence >= AUTO_APPLY) {
+        savedFields[f.key] = f.from;
+        aiFields[f.key] = { from: f.from, confidence: f.confidence, reason: f.reason };
+      } else suggestions.fields.push(f);
+    }
+    for (const v of out.values) {
+      const k = normalise(v.value);
+      const group = (savedValues as Record<string, Record<string, unknown> | undefined>)[v.list] ?? {};
+      if (k in group) continue;
+      if (v.confidence >= AUTO_APPLY) {
+        group[k] = v.list === 'status' ? v.match : (v.match as { id: number }).id;
+        (savedValues as Record<string, unknown>)[v.list] = group;
+        (aiValues[v.list] ??= {})[k] = { value: v.value, match: v.match, confidence: v.confidence, reason: v.reason };
+      } else suggestions.values.push(v);
+    }
+    const applied = Object.keys(aiFields).length + Object.values(aiValues).reduce((n, g) => n + Object.keys(g).length, 0);
+    return {
+      fields: savedFields,
+      values: savedValues as Record<string, unknown>,
+      ai: { state: 'done', at, model: out.model, applied, fields: aiFields, values: aiValues, suggestions },
+    };
   }
 
   async saveMatching(scope: OrgScope, dto: SaveHrMatchesDto) {
@@ -324,7 +453,7 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
       if (from === null) {
-        if (def.required) errors[key] = `${def.label} is needed: choose the HR field that holds it.`;
+        if (def.required && !def.fillInReview) errors[key] = `${def.label} is needed: choose the HR field that holds it.`;
         else fields[key] = null;
       } else if (typeof from === 'string' && paths.has(from)) {
         fields[key] = from;
@@ -370,12 +499,108 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
 
   /* ── Preview and import ─────────────────────────────────────────────── */
 
-  async preview(scope: OrgScope) {
-    const { plan, people } = await this.plan(scope);
-    return { counts: planCounts(plan), plan: this.shownPlan(plan, people) };
+  async preview(scope: OrgScope, rawOverrides?: unknown) {
+    const { plan, people, employees, lists, overrides, provider } = await this.plan(scope, rawOverrides);
+    const jobRoles = await this.repository.jobRoles(scope.organizationId);
+    const hrTitles = employees.map((e) => (e.job_title ?? '').trim()).filter(Boolean);
+    return {
+      counts: planCounts(plan),
+      plan: this.shownPlan(plan, people),
+      rows: this.rows(plan, people, employees, lists, overrides, provider),
+      job_roles: [...new Set([...jobRoles, ...hrTitles])].sort((a, b) => a.localeCompare(b)).slice(0, 300),
+      lists,
+    };
+  }
+
+  /**
+   * The review table: one row per HR person with what the import does to them,
+   * the values Spectra will hold, which mandatory values are missing, and what
+   * the admin gave by hand. Leavers are rows too (with their LMS account).
+   */
+  private rows(plan: HrisPlan, people: LmsPerson[], employees: HubEmployee[], lists: Record<ListKey, ListEntry[]>, overrides: Overrides, provider: HrProvider) {
+    type Outcome = { action: string; reason?: string; user_id?: number; changes?: unknown[]; kept?: string[] };
+    const out = new Map<string, Outcome>();
+    for (const c of plan.create) out.set(c.hub_id, { action: 'create' });
+    for (const u of plan.update) out.set(u.hub_id, { action: u.link ? 'link' : 'update', user_id: u.user_id, changes: u.changes, kept: u.kept });
+    for (const x of plan.unchanged_people) if (x.hub_id) out.set(x.hub_id, { action: 'unchanged', user_id: x.user_id, reason: x.reason });
+    for (const x of plan.skipped_pending) if (x.hub_id) out.set(x.hub_id, { action: 'pending' });
+    for (const x of plan.no_seat) if (x.hub_id) out.set(x.hub_id, { action: 'no_seat' });
+    for (const x of plan.problems) if (x.hub_id) out.set(x.hub_id, { action: 'problem', reason: x.reason });
+    for (const x of plan.leavers) if (x.hub_id) out.set(x.hub_id, { action: 'leaver', user_id: x.user_id });
+    const role = new Map(people.map((p) => [p.id, p.role]));
+    const named = (key: ListKey, id: string | null | undefined) => {
+      if (!id) return null;
+      const e = lists[key].find((x) => String(x.id) === String(id));
+      return e ? { id: e.id, name: e.name } : null;
+    };
+    const nameOf = new Map(employees.map((e) => [e.id, `${e.first_name ?? ''} ${e.last_name ?? ''}`.trim() || e.display_name || null]));
+    return employees.slice(0, ROW_CAP).map((e) => {
+      const o = out.get(e.id) ?? { action: 'ignored' };
+      const job = (e.job_title ?? '').trim() || null;
+      const missing = [
+        !(e.first_name ?? '').trim() ? 'first_name' : null,
+        !(e.last_name ?? '').trim() ? 'last_name' : null,
+        !(e.work_email ?? '').trim() ? 'email' : null,
+        !job ? 'job_role' : null,
+      ].filter((x): x is string => x !== null);
+      return {
+        hr_id: e.id,
+        name: nameOf.get(e.id) ?? e.work_email ?? 'No name in HR',
+        email: e.work_email ?? null,
+        action: o.action,
+        reason: o.reason ?? null,
+        user_id: o.user_id ?? null,
+        can_deactivate: o.action === 'leaver' && !!o.user_id && role.get(o.user_id) === 'learner',
+        values: {
+          employee_id: e.employee_number ?? null,
+          job_role: job,
+          department: named('department', e.department_id),
+          location: named('location', e.location_id),
+          job_level: named('job_level', e.job_level_id),
+          manager: e.manager_id ? nameOf.get(e.manager_id) ?? null : null,
+        },
+        missing,
+        given: Object.keys(overrides[e.id] ?? {}),
+        changes: o.changes ?? [],
+        kept: o.kept ?? [],
+        provider: provider.id,
+      };
+    });
+  }
+
+  /** Checks the review table's per-person values: own organization's entries only. */
+  private readOverrides(raw: unknown, lists: Record<ListKey, ListEntry[]>, ids: Set<string>): Overrides {
+    if (raw === undefined || raw === null) return {};
+    if (typeof raw !== 'object' || Array.isArray(raw)) throw new UnprocessableEntityException({ message: 'Overrides must be an object.' });
+    const out: Overrides = {};
+    const errors: Record<string, string> = {};
+    const own = (key: ListKey, v: unknown) => typeof v === 'number' && lists[key].some((e) => e.id === v);
+    for (const [hubId, val] of Object.entries(raw as Record<string, unknown>).slice(0, 10000)) {
+      if (!ids.has(hubId)) continue; // not in this read any more: ignore
+      if (!val || typeof val !== 'object') continue;
+      const v = val as Record<string, unknown>;
+      const o: Overrides[string] = {};
+      if (v.job_role !== undefined && v.job_role !== null) {
+        const t = String(v.job_role).trim();
+        if (!t || t.length > 120) errors[`${hubId}.job_role`] = 'A job role is 1 to 120 characters.';
+        else o.job_role = t;
+      }
+      for (const [k, key] of [['department_id', 'department'], ['location_id', 'location'], ['job_level_id', 'job_level']] as const) {
+        if (v[k] === undefined || v[k] === null) continue;
+        if (own(key, v[k])) o[k] = v[k] as number;
+        else errors[`${hubId}.${k}`] = "Choose one of your organization's own entries.";
+      }
+      if (Object.keys(o).length) out[hubId] = o;
+    }
+    if (Object.keys(errors).length) throw new UnprocessableEntityException({ message: Object.values(errors)[0], errors });
+    return out;
   }
 
   async runImport(scope: OrgScope, actor: AuthenticatedUser, dto: RunHrImportDto) {
+    return this.runImportWith(scope, actor, dto);
+  }
+
+  private async runImportWith(scope: OrgScope, actor: AuthenticatedUser, dto: RunHrImportDto) {
     const orgId = scope.organizationId;
     if (this.importing.has(orgId)) {
       throw new ConflictException({ message: 'An import for this organization is already running.', code: 'HR_IMPORT_RUNNING' });
@@ -384,8 +609,17 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
     try {
       // Recomputed from the same staged read, so the import does what the
       // preview showed unless the organization changed in between.
-      const { plan, people, provider } = await this.plan(scope);
+      const { plan, people, provider, overrides } = await this.plan(scope, dto.overrides);
       const result = await this.hris.applyPlan(orgId, plan, people);
+
+      // Values the admin gave in the review table: written and locked, so later imports keep them.
+      const touched = new Set([...plan.create.map((c) => c.hub_id), ...plan.update.map((u) => u.hub_id), ...plan.unchanged_people.map((u) => u.hub_id ?? '')]);
+      let given = 0;
+      for (const [hubId, o] of Object.entries(overrides)) {
+        if (!touched.has(hubId)) continue;
+        const locks = [o.job_role !== undefined ? 'job_role' : null, o.department_id !== undefined ? 'department' : null, o.location_id !== undefined ? 'location' : null, o.job_level_id !== undefined ? 'job_level' : null].filter((x): x is string => !!x);
+        if (await this.repository.applyOverride(orgId, hubId, o, locks)) given++;
+      }
 
       // Leavers: only those the admin ticked, only if still leavers now, only learners.
       const wanted = new Set(dto.deactivate_user_ids ?? []);
@@ -412,6 +646,7 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
         ...result.counts,
         deactivated,
         leavers_kept: plan.leavers.length - deactivated,
+        given_by_hand: given,
         failed: failed.length,
       };
       await this.repository.saveImport(orgId, summary);
@@ -426,10 +661,10 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async plan(scope: OrgScope) {
+  private async plan(scope: OrgScope, rawOverrides?: unknown) {
     const orgId = scope.organizationId;
     const { row, provider, records } = await this.staged(scope);
-    const cat = (row.field_catalogue as CatalogueField[] | null) ?? catalogue(records);
+    const cat = catalogue(records);
     const fields = fieldMatches(provider, new Set(cat.map((c) => c.path)), row.field_matches ?? {});
     const lists = await this.repository.lists(orgId);
     const result = analyse({ provider, records, fields, values: (row.value_matches ?? {}) as ValueChoices, lists });
@@ -440,17 +675,32 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
+    // The admin's per-person values from the review table go into the records
+    // before planning, so the plan (and a person without a job role in HR) sees them.
+    const overrides = this.readOverrides(rawOverrides, lists, new Set(result.employees.map((e) => e.id)));
+    const employees: HubEmployee[] = result.employees.map((e) => {
+      const o = overrides[e.id];
+      if (!o) return e;
+      return {
+        ...e,
+        ...(o.job_role !== undefined ? { job_title: o.job_role } : {}),
+        ...(o.department_id !== undefined ? { department_id: String(o.department_id) } : {}),
+        ...(o.location_id !== undefined ? { location_id: String(o.location_id) } : {}),
+        ...(o.job_level_id !== undefined ? { job_level_id: String(o.job_level_id) } : {}),
+      };
+    });
+
     const refs = (key: ListKey) => new Map<string, ListRef>(lists[key].map((e) => [String(e.id), { id: e.id, name: e.name }]));
     const [names, people, scopeSeats] = await Promise.all([
       this.repository.listNames(orgId),
       this.hrisRepository.people(orgId),
       this.seats.usage(scope),
     ]);
-    const emails = [...new Set(result.employees.map((e) => (e.work_email ?? '').trim().toLowerCase()).filter(Boolean))];
+    const emails = [...new Set(employees.map((e) => (e.work_email ?? '').trim().toLowerCase()).filter(Boolean))];
     const emailsElsewhere = await this.hrisRepository.emailsElsewhere(orgId, emails);
 
     const plan = buildPlan({
-      employees: result.employees,
+      employees,
       people,
       departments: refs('department'),
       locations: refs('location'),
@@ -463,7 +713,7 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
       skip: new Set(result.skipped),
       requireJobRole: true,
     });
-    return { plan, people, provider };
+    return { plan, people, provider, employees, lists, overrides };
   }
 
   private shownPlan(plan: ReturnType<typeof buildPlan>, people: { id: number; role?: string }[]) {

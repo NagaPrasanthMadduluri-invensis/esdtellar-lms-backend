@@ -10,7 +10,7 @@
  */
 import { HrError } from './errors';
 import { HrHttp } from './http';
-import { cleanSubdomain, flattenRecord, type HrProvider, type HrRecord } from './types';
+import { cleanSubdomain, flattenRecord, listIn, type HrProvider, type HrRecord } from './types';
 
 const PAGE = 100;
 const MAX_PAGES = 500;
@@ -90,7 +90,7 @@ export const workable: HrProvider = {
     const member = conn.config.member_id;
     const departments = new Map<string, string>();
     try {
-      const rows = (await http.get<Row[]>('departments')) ?? [];
+      const rows = listIn<Row>(await http.get<unknown>('departments'), 'departments', 'Workable');
       for (const d of rows) if (d.id !== undefined && typeof d.name === 'string') departments.set(String(d.id), d.name);
     } catch (e) {
       // Without r_account the department names cannot be read; the ids stay.
@@ -98,13 +98,14 @@ export const workable: HrProvider = {
     }
     const out: HrRecord[] = [];
     for (let page = 0, offset = 0; page < MAX_PAGES; page++, offset += PAGE) {
-      const data = await http.get<{ employees?: Row[]; total_count?: number; totalCount?: number }>('employees', { limit: PAGE, offset, member_id: member });
-      const rows = data?.employees ?? [];
+      const data = await http.get<unknown>('employees', { limit: PAGE, offset, member_id: member });
+      const rows = listIn<Row>(data, 'employees', 'Workable');
+      const meta = (data && !Array.isArray(data) ? data : {}) as { total_count?: number; totalCount?: number };
       for (const r of rows) {
         const dep = r.department_id !== undefined && r.department_id !== null ? departments.get(String(r.department_id)) : undefined;
         out.push({ id: String(r.id), data: flattenRecord(dep ? { ...r, department_name: dep } : r) });
       }
-      const total = data?.total_count ?? data?.totalCount;
+      const total = meta.total_count ?? meta.totalCount;
       if (rows.length < PAGE || (typeof total === 'number' && offset + rows.length >= total)) break;
     }
     return out;

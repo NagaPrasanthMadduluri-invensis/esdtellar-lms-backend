@@ -1,3 +1,4 @@
+import { HrError } from './errors';
 import type { HrHttp } from './http';
 
 export type HrProviderId = 'bamboohr' | 'breathe' | 'workable';
@@ -82,4 +83,26 @@ export function cleanSubdomain(raw: string | undefined, domain: string): string 
     .replace(new RegExp(`\\.${domain.replace(/\./g, '\\.')}.*$`), '')
     .replace(/\/.*$/, '');
   return SUBDOMAIN.test(s) ? s : null;
+}
+
+/**
+ * The list inside an HR system's answer, whether it is sent bare
+ * (`[ {...}, {...} ]`) or wrapped (`{ "employees": [ ... ] }`). An empty
+ * answer is an empty list; any other shape is BAD_RESPONSE, never a silent
+ * "0 people".
+ */
+export function listIn<T = Record<string, unknown>>(data: unknown, key: string, provider: string): T[] {
+  if (data === null || data === undefined || data === '') return [];
+  if (Array.isArray(data)) return data as T[];
+  if (typeof data === 'object') {
+    const inner = (data as Record<string, unknown>)[key];
+    if (Array.isArray(inner)) return inner as T[];
+    if (inner === undefined || inner === null) {
+      // Some systems wrap once more, e.g. { "data": { "employees": [...] } } or { "data": [...] }.
+      const d = (data as Record<string, unknown>).data;
+      if (Array.isArray(d)) return d as T[];
+      if (d && typeof d === 'object' && Array.isArray((d as Record<string, unknown>)[key])) return (d as Record<string, unknown>)[key] as T[];
+    }
+  }
+  throw new HrError('BAD_RESPONSE', { provider });
 }
