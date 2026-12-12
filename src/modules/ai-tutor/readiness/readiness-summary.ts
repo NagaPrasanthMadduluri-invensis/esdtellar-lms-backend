@@ -14,6 +14,9 @@ export interface ReadinessSourceFacts {
   pages: number;
   sections: number;
   seconds: number;
+  /** Slides / pages / lessons read inside a SCORM package, and their kind (null when mixed). */
+  units?: number;
+  unitKind?: string | null;
   /** From the owning row, for the label. */
   documentName?: string | null;
   fileName?: string | null;
@@ -22,6 +25,11 @@ export interface ReadinessSourceFacts {
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** The word for a SCORM unit kind ('au' reads as "part"). */
+export function unitWord(kind: string | null | undefined): string {
+  return kind === 'slide' || kind === 'page' || kind === 'lesson' || kind === 'block' ? kind : 'part';
+}
 
 function kindWord(contentType: string): string {
   switch (contentType) {
@@ -52,10 +60,20 @@ export function sourceLabel(s: ReadinessSourceFacts): string {
 export function readinessSummary(sources: ReadinessSourceFacts[], scope = 'this lesson'): string {
   if (!sources.length) return `The tutor hasn't read ${scope} yet.`;
   const readable = sources.filter((s) => (s.status === 'ready' || s.status === 'partial') && s.chunkCount > 0);
-  const pages = readable.reduce((n, s) => n + s.pages, 0);
+  let pages = readable.reduce((n, s) => n + s.pages, 0);
   const sections = readable.reduce((n, s) => n + s.sections, 0);
   const minutes = readable.reduce((n, s) => n + Math.ceil(s.seconds / 60), 0);
   const units: string[] = [];
+  // Package units by kind: "24 slides", "6 lessons".
+  const packageUnits = new Map<string, number>();
+  for (const s of readable) {
+    if (!s.units) continue;
+    const w = unitWord(s.unitKind);
+    packageUnits.set(w, (packageUnits.get(w) ?? 0) + s.units);
+  }
+  pages += packageUnits.get('page') ?? 0;
+  packageUnits.delete('page');
+  for (const [w, n] of packageUnits) units.push(plural(n, w));
   if (pages) units.push(plural(pages, 'page'));
   if (sections) units.push(plural(sections, 'section'));
   if (minutes) units.push(`${plural(minutes, 'minute')} of captions`);
@@ -68,7 +86,9 @@ export function readinessSummary(sources: ReadinessSourceFacts[], scope = 'this 
   const count = (pred: (s: ReadinessSourceFacts) => boolean) => sources.filter(pred).length;
   const tail: string[] = [];
   const leftOut = sources.reduce((n, s) => n + s.quarantinedBlocks, 0);
-  if (leftOut) tail.push(`${leftOut} left out (answer key)`);
+  const quiz = sources.filter((s) => s.contentType === 'scorm').reduce((n, s) => n + s.quarantinedBlocks, 0);
+  if (leftOut - quiz) tail.push(`${leftOut - quiz} left out (answer key)`);
+  if (quiz) tail.push(`${quiz} left out (quiz)`);
   const busy = count((s) => s.status === 'queued' || s.status === 'running');
   if (busy) tail.push(`still reading ${plural(busy, 'item')}`);
   const cannot = count((s) => s.status === 'unsupported');

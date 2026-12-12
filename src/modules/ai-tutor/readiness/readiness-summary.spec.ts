@@ -31,6 +31,19 @@ describe('tutor readiness wording', () => {
     );
   });
 
+  it('counts what a SCORM package gave in its own units, and quiz questions left out', () => {
+    expect(sourceLabel(src({ assetRef: 'lesson:1:scorm', contentType: 'scorm' }))).toBe('SCORM package');
+    expect(readinessSummary([
+      src({ assetRef: 'lesson:1:scorm', contentType: 'scorm', status: 'partial', units: 24, unitKind: 'slide', quarantinedBlocks: 10 }),
+    ])).toBe('The tutor can read 24 slides · 10 left out (quiz) · 1 item read in part');
+    expect(readinessSummary([
+      src({ assetRef: 'lesson:1:scorm', contentType: 'scorm', units: 3, unitKind: 'page' }),
+      src({ assetRef: 'resource:2', contentType: 'pdf', pages: 2, quarantinedBlocks: 1 }),
+    ])).toBe('The tutor can read 5 pages · 1 left out (answer key)');
+    expect(readableAmount({ pages: 0, seconds: 0, sections: 0, chunkCount: 9, units: 6, unitKind: 'lesson' })).toEqual({ readable_count: 6, readable_unit: 'lessons' });
+    expect(readableAmount({ pages: 0, seconds: 0, sections: 0, chunkCount: 9, units: 1, unitKind: 'au' })).toEqual({ readable_count: 1, readable_unit: 'part' });
+  });
+
   it('nothing readable / nothing read yet', () => {
     expect(readinessSummary([])).toBe("The tutor hasn't read this lesson yet.");
     expect(readinessSummary([src({ status: 'unsupported', chunkCount: 0 }), src({ status: 'failed', chunkCount: 0 })])).toBe(

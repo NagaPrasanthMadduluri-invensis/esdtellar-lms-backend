@@ -20,6 +20,18 @@ describe('tutor content vocabulary', () => {
     expect(citationLabel('weird', {})).toBe('Lesson');
   });
 
+  it('names the place inside a SCORM package without pretending to jump', () => {
+    const at = (unit_kind: string, unit_index: number, unit_title: string | null) =>
+      citationLabel('scorm', { package_id: 9, sco_id: 'ITEM-1', sco_title: 'Course', unit_kind, unit_index, unit_title, tool: 'storyline' });
+    expect(at('slide', 7, 'Escalation steps')).toBe('Slide 7: Escalation steps');
+    expect(at('page', 4, 'Scoring')).toBe('Page 4: Scoring');
+    expect(at('lesson', 3, 'Data privacy')).toBe('Lesson 3: Data privacy');
+    expect(at('au', 2, null)).toBe('Part 2');
+    expect(at('slide', 1, 'y'.repeat(80)).length).toBeLessThanOrEqual('Slide 1: '.length + 40);
+    // An unknown kind falls back to the older slide shape.
+    expect(at('scene', 1, 'Intro')).toBe('Course module');
+  });
+
   it('clips long titles', () => {
     expect(citationLabel('article', { section_title: 'x'.repeat(80) }).length).toBeLessThanOrEqual('Section: '.length + 40);
   });

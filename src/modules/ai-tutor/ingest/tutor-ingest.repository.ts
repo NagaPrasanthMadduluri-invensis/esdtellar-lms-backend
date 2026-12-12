@@ -50,13 +50,15 @@ export class TutorIngestRepository {
       SELECT l.id, l.organization_id, l.course_id, l.module_id, l.title, l.content_type,
              l.content_url, l.video_key, l.caption_key, l.document_key, l.document_name,
              l.document_mime, md5(NULLIF(l.body_html, '')) AS body_md5, l.is_active,
-             l.scorm_package_id, c.name AS course_name, cm.title AS module_title,
+             l.scorm_package_id, sp.storage_prefix AS scorm_storage_prefix, sp.title AS scorm_title,
+             sp.entry_point AS scorm_entry_point, c.name AS course_name, cm.title AS module_title,
              (o.ai_tutor_enabled = 1 OR co.is_platform) AS gate_open
       FROM lessons l
       JOIN courses c ON c.id = l.course_id
       JOIN organizations o ON o.id = l.organization_id
       JOIN organizations co ON co.id = c.organization_id
       LEFT JOIN course_modules cm ON cm.id = l.module_id
+      LEFT JOIN scorm_packages sp ON sp.id = l.scorm_package_id
       WHERE l.id IN ${idList(lessonIds)}
     `);
     return rows.map((r) => ({
@@ -75,6 +77,9 @@ export class TutorIngestRepository {
       bodyMd5: (r.body_md5 as string | null) ?? null,
       isActive: Number(r.is_active),
       scormPackageId: r.scorm_package_id === null ? null : Number(r.scorm_package_id),
+      scormStoragePrefix: (r.scorm_storage_prefix as string | null) ?? null,
+      scormTitle: (r.scorm_title as string | null) ?? null,
+      scormEntryPoint: (r.scorm_entry_point as string | null) ?? null,
       courseName: String(r.course_name),
       moduleTitle: (r.module_title as string | null) ?? null,
       gateOpen: r.gate_open === true,
@@ -258,6 +263,38 @@ export class TutorIngestRepository {
   async lessonBody(lessonId: number): Promise<string | null> {
     const rows = await this.db.all<{ body_html: string | null }>(sql`SELECT body_html FROM lessons WHERE id = ${lessonId}`);
     return rows[0]?.body_html ?? null;
+  }
+
+  /**
+   * A cached package read (ai_asset_cache). SCORM packages are never changed in
+   * place, so the key is the package's storage prefix: a duplicated course
+   * (which shares its original's package row) reuses the first read.
+   */
+  async cachedOutput(contentHash: string, extractor: string): Promise<unknown> {
+    const rows = await this.db.all<{ output: unknown }>(sql`
+      SELECT output FROM ai_asset_cache WHERE content_hash = ${contentHash} AND extractor = ${extractor} AND model = 'static'
+    `);
+    return rows[0]?.output ?? null;
+  }
+
+  async storeOutput(contentHash: string, extractor: string, output: unknown): Promise<void> {
+    await this.db.run(sql`
+      INSERT INTO ai_asset_cache (content_hash, extractor, model, output)
+      VALUES (${contentHash}, ${extractor}, 'static', ${JSON.stringify(output)}::jsonb)
+      ON CONFLICT (content_hash, extractor, model) DO UPDATE SET output = EXCLUDED.output, created_at = now()
+    `);
+  }
+
+  /** Cached package reads of packages since deleted, or from an older reader. */
+  async deleteStaleScormCache(currentExtractor: string): Promise<number> {
+    const rows = await this.db.all(sql`
+      DELETE FROM ai_asset_cache c
+      WHERE c.extractor LIKE 'scorm-reader@%'
+        AND (c.extractor <> ${currentExtractor}
+             OR NOT EXISTS (SELECT 1 FROM scorm_packages p WHERE 'scorm:' || p.storage_prefix = c.content_hash))
+      RETURNING c.content_hash
+    `);
+    return rows.length;
   }
 
   /**

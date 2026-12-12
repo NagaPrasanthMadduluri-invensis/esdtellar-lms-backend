@@ -3,8 +3,8 @@
  * Pure: the same plan drives the enqueue hooks, the worker and the nightly
  * reconcile, so the three can never disagree (v2 docs/ai-tutor/01 §4, 02 §1).
  *
- * Phase 1 reads text only: article bodies, WebVTT captions, PDFs and plain
- * .txt/.csv files. Everything else still gets a source row — status
+ * Phase 1 reads text only: article bodies, WebVTT captions, PDFs, plain
+ * .txt/.csv files and SCORM / xAPI / cmi5 packages (doc 08). Everything else still gets a source row — status
  * 'unsupported' with a plain reason — so admins can see what the tutor cannot
  * read yet. Quiz and session lessons are never planned at all (02 §9), nor are
  * inactive or staged (no module) lessons.
@@ -15,6 +15,7 @@ import { assetRef, type TutorContentType } from '@/common/tutor-content';
 import { isDocumentLike } from '@/common/lesson-content';
 
 import { isQuarantineFileName } from './quarantine';
+import { SCORM_READER_VERSION } from './scorm/scorm.types';
 
 /**
  * Bumped when an extractor changes what it produces: every stored
@@ -46,6 +47,10 @@ export interface LessonPlanRow {
   bodyMd5: string | null;
   isActive: number;
   scormPackageId: number | null;
+  /** The package's key prefix in object storage (null: never uploaded there). */
+  scormStoragePrefix?: string | null;
+  scormTitle?: string | null;
+  scormEntryPoint?: string | null;
 }
 
 export interface ResourcePlanRow {
@@ -67,6 +72,7 @@ export type ReadPlan =
   | { kind: 'captions'; key: string }
   | { kind: 'pdf'; key: string }
   | { kind: 'text'; key: string; csv: boolean }
+  | { kind: 'scorm'; packageId: number; storagePrefix: string; title: string; entryPoint: string | null }
   | { kind: 'unsupported'; reason: string }
   | { kind: 'quarantined'; reason: string };
 
@@ -89,7 +95,8 @@ export const REASONS = {
   videoNoCaptions: "The tutor can't watch videos without captions yet. Upload captions to this lesson and it will read them.",
   externalVideo: "The tutor can't see inside videos on YouTube, Vimeo or other sites. Upload the video with captions instead.",
   link: "The tutor can't open web links.",
-  scorm: "The tutor can't read SCORM packages yet.",
+  scormNone: "This lesson has no package yet.",
+  scormLocal: "This package was uploaded before packages were kept in cloud storage. Upload it again so the tutor can read it.",
   slides: "The tutor can't read PowerPoint files yet.",
   word: "The tutor can't read Word documents yet.",
   sheet: "The tutor can't read spreadsheets yet.",
@@ -168,7 +175,16 @@ export function planLesson(l: LessonPlanRow, resources: ResourcePlanRow[] = []):
       out.push(linkAsset('video', EXTERNAL_VIDEO.test(l.contentUrl) ? REASONS.externalVideo : REASONS.videoNoCaptions));
     }
   } else if (type === 'scorm') {
-    out.push({ ...base, assetRef: extraAssetRef.lessonScorm(l.id), contentType: 'scorm', sourceVersion: v('scorm', l.scormPackageId), read: { kind: 'unsupported', reason: REASONS.scorm } });
+    // Packages are never changed in place (a new upload is a new package), so
+    // the package id + its key prefix version the content; the reader
+    // version re-reads every package when a reader improves.
+    const prefix = l.scormStoragePrefix ?? null;
+    const read: ReadPlan = l.scormPackageId === null
+      ? { kind: 'unsupported', reason: REASONS.scormNone }
+      : !prefix
+        ? { kind: 'unsupported', reason: REASONS.scormLocal }
+        : { kind: 'scorm', packageId: l.scormPackageId, storagePrefix: prefix, title: l.scormTitle ?? l.title, entryPoint: l.scormEntryPoint ?? null };
+    out.push({ ...base, assetRef: extraAssetRef.lessonScorm(l.id), contentType: 'scorm', sourceVersion: v('scorm', l.scormPackageId, prefix, SCORM_READER_VERSION), read });
   } else if (isDocumentLike(type)) {
     if (l.documentKey) {
       const f = readFile(l.documentKey, l.documentMime, l.documentName);

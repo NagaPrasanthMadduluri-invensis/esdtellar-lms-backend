@@ -17,6 +17,8 @@ import { extractCaptions } from './extractors/captions.extractor';
 import { extractPdf, PdfUnavailableError } from './extractors/pdf.extractor';
 import { extractPlainText } from './extractors/plain-text.extractor';
 import type { Chunk, Extraction } from './ingest.types';
+import type { PackageSource } from './scorm/package-files';
+import { extractScorm, SCORM_READER_VERSION } from './scorm/scorm.extractor';
 import { TutorIngestQueue, type TutorIngestJob } from './tutor-ingest.queue';
 import { TutorIngestRepository } from './tutor-ingest.repository';
 
@@ -46,7 +48,21 @@ export const READ_REASONS = {
   allQuarantined: 'Everything here looks like an answer key, solutions, rubric or instructor notes, so it was left out.',
   noText: 'There is no text in it to read.',
   semanticLater: 'Search by meaning is not ready for this yet (keyword search works); it is retried tonight.',
+  packageMissing: "The package's files are missing from storage. Upload the package again.",
+  packageBroken: "The tutor couldn't read this package. It may be damaged; try uploading it again.",
 } as const;
+
+/** ai_asset_cache extractor name for package reads (versioned with the readers). */
+export const SCORM_CACHE_EXTRACTOR = `scorm-reader@${SCORM_READER_VERSION}`;
+
+/** A storage failure while reading a package: thrown on, so pg-boss retries the job. */
+class PackageStorageError extends Error {}
+
+/** What a cached package read holds. */
+interface CachedScormRead {
+  extraction: Extraction;
+  contentHash: string;
+}
 
 /**
  * The AI tutor's ingestion worker (v2 docs/ai-tutor/02 §1): one job = one
@@ -136,15 +152,18 @@ export class TutorIngestService {
       chunks = chunks.slice(0, max);
     }
     const q = extraction.quarantinedBlocks;
-    const leftOut = q > 0
+    const leftOut = extraction.leftOutReason !== undefined ? extraction.leftOutReason : q > 0
       ? `Left out ${q} ${asset.contentType === 'pdf' ? (q === 1 ? 'page' : 'pages') : q === 1 ? 'section' : 'sections'} that look like an answer key, solutions, rubric or instructor notes.`
       : null;
 
-    if (!chunks.length) {
-      const scanned = (extraction.needsVision ?? 0) > 0;
+    if (extraction.unsupportedReason || !chunks.length) {
+      const unsupported = !!extraction.unsupportedReason || (extraction.needsVision ?? 0) > 0;
+      const reason = extraction.unsupportedReason
+        ?? ((extraction.needsVision ?? 0) > 0 ? READ_REASONS.scanned
+          : q > 0 ? extraction.emptyReason ?? READ_REASONS.allQuarantined : READ_REASONS.noText);
       return {
-        status: scanned ? 'unsupported' : 'empty',
-        statusReason: scanned ? READ_REASONS.scanned : q > 0 ? READ_REASONS.allQuarantined : READ_REASONS.noText,
+        status: unsupported ? 'unsupported' : 'empty',
+        statusReason: [reason, ...(extraction.leftOutReason ? [extraction.leftOutReason] : [])].join(' '),
         contentHash, chunks: [], quarantinedBlocks: q, embeddings: null, embeddingModel: null,
       };
     }
@@ -163,7 +182,7 @@ export class TutorIngestService {
     }
 
     const partial = extraction.partialReasons.length > 0 || reasons.some((r) => r.startsWith('Only the first'));
-    const statusReason = [...reasons, ...(leftOut ? [leftOut] : [])].join(' ') || null;
+    const statusReason = [...(extraction.summary ? [extraction.summary] : []), ...reasons, ...(leftOut ? [leftOut] : [])].join(' ') || null;
     return {
       status: partial ? 'partial' : 'ready',
       statusReason,
@@ -210,10 +229,55 @@ export class TutorIngestService {
           return { ok: false, status: 'failed', reason: READ_REASONS.pdfBroken, contentHash };
         }
       }
+      case 'scorm': {
+        if (!this.storage.isConfigured) return { ok: false, status: 'failed', reason: READ_REASONS.storageOff };
+        const key = `scorm:${read.storagePrefix}`;
+        const cached = (await this.repository.cachedOutput(key, SCORM_CACHE_EXTRACTOR)) as CachedScormRead | null;
+        if (cached?.extraction && Array.isArray(cached.extraction.blocks)) {
+          return { ok: true, extraction: cached.extraction, contentHash: cached.contentHash };
+        }
+        const source = this.packageSource(read.storagePrefix);
+        if (!(await source.list()).length) return { ok: false, status: 'failed', reason: READ_REASONS.packageMissing };
+        let result: Awaited<ReturnType<typeof extractScorm>>;
+        try {
+          result = await extractScorm(source, { packageId: read.packageId, title: read.title, entryPoint: read.entryPoint });
+        } catch (error) {
+          if (error instanceof PackageStorageError) throw error.cause ?? error;
+          // A package shape no reader expected: recorded, not retried forever.
+          this.logger.warn(`SCORM ${asset.assetRef} unreadable: ${error instanceof Error ? error.message : String(error)}`);
+          return { ok: false, status: 'failed', reason: READ_REASONS.packageBroken };
+        }
+        const { tool, unitsRead, unitsTotal, contentHash, ...extraction } = result;
+        this.logger.log(`SCORM ${asset.assetRef}: ${tool ?? 'unknown'} package, ${unitsRead}/${unitsTotal} units with text.`);
+        await this.repository.storeOutput(key, SCORM_CACHE_EXTRACTOR, { extraction, contentHash } satisfies CachedScormRead);
+        return { ok: true, extraction, contentHash };
+      }
       default:
         // unsupported / quarantined are written by the queue without a job.
         return { ok: false, status: 'failed', reason: READ_REASONS.noText };
     }
+  }
+
+  /**
+   * A package's files in object storage, read with the same byte cap as
+   * every other file. The listing is taken once per read.
+   */
+  private packageSource(prefix: string): PackageSource {
+    let listing: Promise<string[]> | null = null;
+    return {
+      list: () => {
+        listing ??= this.storage.listPrefix(prefix).then((keys) => keys.filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length)));
+        return listing;
+      },
+      read: async (path, cap) => {
+        const got = await this.bytes(`${prefix}${path}`, cap).catch((error: unknown) => {
+          throw new PackageStorageError('storage', { cause: error });
+        });
+        if ('missing' in got) return null;
+        if ('tooLarge' in got) return { tooLarge: true };
+        return { bytes: got.bytes };
+      },
+    };
   }
 
   /** Read an object with a byte cap, never buffering more than the cap. */
@@ -244,11 +308,13 @@ export class TutorIngestService {
    *  2. re-plan every indexable lesson and course file whose gate is open and
    *     queue what changed, failed, or was lost in the queue;
    *  3. re-queue sources whose chunks lack vectors from the current model
-   *     (semantic search switched on later, or a failed embedding call).
+   *     (semantic search switched on later, or a failed embedding call);
+   *  4. drop cached package reads of deleted packages or older readers.
    */
   async reconcile(): Promise<{ removed: number; queued: number }> {
     let removed = await this.repository.deleteIneligibleLessonSources();
     removed += await this.repository.deleteOrphanResourceSources();
+    await this.repository.deleteStaleScormCache(SCORM_CACHE_EXTRACTOR);
     let queued = 0;
     if (!this.ai.enabled) return { removed, queued };
 

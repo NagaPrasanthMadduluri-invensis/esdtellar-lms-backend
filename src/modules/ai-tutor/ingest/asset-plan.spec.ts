@@ -1,4 +1,5 @@
-import { lessonIndexable, parseAssetRef, planLesson, planResource, REASONS, type LessonPlanRow, type ResourcePlanRow } from './asset-plan';
+import { INGEST_VERSION, lessonIndexable, parseAssetRef, planLesson, planResource, REASONS, type LessonPlanRow, type ResourcePlanRow } from './asset-plan';
+import { SCORM_READER_VERSION } from './scorm/scorm.types';
 
 const lesson = (over: Partial<LessonPlanRow> = {}): LessonPlanRow => ({
   id: 12, organizationId: 7, courseId: 3, moduleId: 4, title: 'L', contentType: 'text', contentUrl: null,
@@ -47,7 +48,13 @@ describe('asset plan', () => {
     );
     expect(doc('image/png', 'a.png').read).toEqual({ kind: 'unsupported', reason: REASONS.image });
     expect(doc('application/pdf', 'Answer key.pdf').read).toEqual({ kind: 'quarantined', reason: REASONS.answerKeyFile });
-    expect(planLesson(lesson({ contentType: 'scorm', scormPackageId: 9 }))[0].read).toEqual({ kind: 'unsupported', reason: REASONS.scorm });
+    // A package in object storage is read (doc 08); one without a prefix or a lesson without one is not.
+    const pkg = planLesson(lesson({ contentType: 'scorm', scormPackageId: 9, scormStoragePrefix: 'tenants/1/scorm/abc/', scormTitle: 'Safety', scormEntryPoint: 'index.html' }))[0];
+    expect(pkg).toEqual(expect.objectContaining({ assetRef: 'lesson:12:scorm', contentType: 'scorm' }));
+    expect(pkg.read).toEqual({ kind: 'scorm', packageId: 9, storagePrefix: 'tenants/1/scorm/abc/', title: 'Safety', entryPoint: 'index.html' });
+    expect(pkg.sourceVersion).toBe(`${INGEST_VERSION}|scorm|9|tenants/1/scorm/abc/|${SCORM_READER_VERSION}`);
+    expect(planLesson(lesson({ contentType: 'scorm', scormPackageId: 9 }))[0].read).toEqual({ kind: 'unsupported', reason: REASONS.scormLocal });
+    expect(planLesson(lesson({ contentType: 'scorm' }))[0].read).toEqual({ kind: 'unsupported', reason: REASONS.scormNone });
     expect(planLesson(lesson({ contentType: 'link', contentUrl: 'https://example.test' }))[0].read).toEqual({ kind: 'unsupported', reason: REASONS.link });
   });
 

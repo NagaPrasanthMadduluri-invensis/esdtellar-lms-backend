@@ -1,0 +1,43 @@
+/** Shapes shared by the SCORM readers (v2 docs/ai-tutor/08). Pure data. */
+import type { ScormUnitKind } from '@/common/tutor-content';
+
+import type { VisibleBlock } from './html-visible';
+import type { ManifestSco } from './manifest';
+import type { PackageFiles } from './package-files';
+import type { QuizTally } from './scorm-quarantine';
+
+/** Bumped when a SCORM reader changes what it produces: every package is read again. */
+export const SCORM_READER_VERSION = 's1';
+
+/** The authoring tool, detected statically from file names and data markers (doc 08 step 1). */
+export type ScormTool =
+  | 'storyline' | 'rise' | 'h5p' | 'captivate' | 'ispring' | 'lectora' | 'video' | 'hosted' | 'html';
+
+/** One place a learner can be sent to: a slide, page, lesson or AU. */
+export interface ScormUnit {
+  scoId: string;
+  scoTitle: string | null;
+  kind: ScormUnitKind;
+  /** 1-based position in the SCO as the player shows it (quiz slides keep their numbers). */
+  index: number;
+  title: string | null;
+  /** The tool's own id (Storyline slide id, Rise lesson id). */
+  toolRef?: string | null;
+  blocks: VisibleBlock[];
+}
+
+/** What a tool reader returns. */
+export interface ReaderOutput {
+  /** False when the tool's data could not be found or parsed: the generic reader takes over. */
+  found: boolean;
+  units: ScormUnit[];
+  /** Plain-words notes that make the read partial (e.g. "2 H5P items of a kind the tutor can't read yet were skipped."). */
+  partialReasons: string[];
+}
+
+export interface ReaderContext {
+  files: PackageFiles;
+  /** The SCO the tool's content belongs to. */
+  sco: ManifestSco;
+  tally: QuizTally;
+}

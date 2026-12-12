@@ -36,6 +36,14 @@ export interface Extraction {
   partialReasons: string[];
   /** Units that need vision/OCR (phase 2) — PDF pages without a text layer. */
   needsVision?: number;
+  /** First sentence of the status reason (SCORM: "Read 24 of 31 slides (Storyline)."). */
+  summary?: string;
+  /** Replaces the default "Left out N sections …" sentence (SCORM: "Left out 10 quiz questions."). */
+  leftOutReason?: string | null;
+  /** Nothing here can be read (content on another site, no text at all): status 'unsupported'. */
+  unsupportedReason?: string;
+  /** Why nothing is left when everything was quarantined. */
+  emptyReason?: string;
 }
 
 /** Final source statuses (CHECK constraint in 0125). */
