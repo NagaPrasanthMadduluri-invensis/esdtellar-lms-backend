@@ -138,6 +138,30 @@ describe('HR system import by the organization admin (0120)', () => {
     expect(row.staged_enc).not.toContain('Asha');
     expect(row.cat).not.toMatch(/Asha|ssn/);
 
+    // The Activity Log never stores the key (it once did, 2026-12-12)...
+    await new Promise((r) => setTimeout(r, 300));
+    const audit = await dbQuery("SELECT summary::text AS s FROM audit_log WHERE path = '/api/admin/integrations/hr' AND method = 'PUT' AND organization_id = $1", [S.id]);
+    const withKey = audit.filter((a) => a.s.includes('api_key'));
+    expect(withKey.length).toBeGreaterThan(0);
+    for (const a of audit) expect(a.s).not.toContain(KEY);
+    for (const a of withKey) expect(JSON.parse(a.s).values.api_key).toBe('[redacted]');
+    // ...and 0122 scrubs keys stored before the fix (HR import and HRIS Hub shapes).
+    const leaked = 'leaked_key_for_test_0122';
+    await dbQuery(
+      `INSERT INTO audit_log (organization_id, actor_name, method, route, path, action, status_code, outcome, summary) VALUES
+        ($1, 'Old row', 'PUT', '/api/admin/integrations/hr', '/api/admin/integrations/hr', 'update', 200, 'success', $2::jsonb),
+        ($1, 'Old row', 'PUT', '/api/platform/organizations/:organizationId/hris', '/api/platform/organizations/7/hris', 'update', 200, 'success', $3::jsonb)`,
+      [S.id, JSON.stringify({ provider: 'breathe', values: { api_key: leaked, environment: 'sandbox' } }), JSON.stringify({ api_key: leaked, hub_tenant: 'x' })],
+    );
+    await dbQuery(readFileSync(join(__dirname, '../src/database/migrations/0122_audit_redact_api_keys.sql'), 'utf8'));
+    const old = await dbQuery("SELECT summary::text AS s FROM audit_log WHERE actor_name = 'Old row' AND organization_id = $1", [S.id]);
+    expect(old).toHaveLength(2);
+    for (const o of old) expect(o.s).not.toContain(leaked);
+    expect(old.map((o) => JSON.parse(o.s))).toEqual(expect.arrayContaining([
+      { provider: 'breathe', values: { api_key: '[redacted]', environment: 'sandbox' } },
+      { api_key: '[redacted]', hub_tenant: 'x' },
+    ]));
+
     // Another organization sees nothing of it.
     const other = await adminA.get('/api/admin/integrations/hr').expect(200);
     expect(other.body.connection?.account_name ?? null).not.toBe(SUB);
