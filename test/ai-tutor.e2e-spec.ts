@@ -29,13 +29,15 @@ async function addChunk(course: BuiltCourse, lessonId: number, text: string, loc
   );
 }
 
+const setTutor = (orgId: number, on: boolean) =>
+  dbQuery('UPDATE organizations SET ai_tutor_enabled = $2 WHERE id = $1', [orgId, on ? 1 : 0]);
+
 const lastTutorRequest = () => [...fakeAi.requests()].reverse().find((r) => r.body?.response_format?.json_schema?.name === 'tutor_answer');
 
 describe('AI tutor', () => {
   let app: NestExpressApplication;
   const fx = fixtures();
   let adminA: Agent;
-  let adminB: Agent;
   let course: BuiltCourse;
   let other: BuiltCourse;
   let person: Person;
@@ -56,7 +58,11 @@ describe('AI tutor', () => {
   beforeAll(async () => {
     app = await createTestApp();
     adminA = await signIn(app, fx.A.admin);
-    adminB = await signIn(app, fx.B.admin);
+    // This spec writes the index itself, so the real reader must not touch
+    // these courses: the switch is set in the database (the admin switch
+    // re-reads every course in the background and would race these rows; it
+    // has its own tests in ai-tutor-foundation and ai-tutor-ingest).
+    await setTutor(fx.A.id, false);
     course = await buildCourse(adminA, { lessons: 2 });
     other = await buildCourse(adminA);
     person = await newPerson(adminA, fx.A);
@@ -67,8 +73,8 @@ describe('AI tutor', () => {
     coursePub = course.publicId;
   });
   afterAll(async () => {
-    await adminA.patch('/api/admin/organization').send({ ai_tutor_enabled: false });
-    await adminB.patch('/api/admin/organization').send({ ai_tutor_enabled: false });
+    await setTutor(fx.A.id, false);
+    await setTutor(fx.B.id, false);
     await app.close();
   });
 
@@ -77,7 +83,7 @@ describe('AI tutor', () => {
     expect(s.body).toEqual(expect.objectContaining({ available: false, reason_code: 'TUTOR_DISABLED' }));
     const r = await ask({ user_message: 'hello' }).expect(403);
     expect(r.body.code).toBe('TUTOR_DISABLED');
-    await adminA.patch('/api/admin/organization').send({ ai_tutor_enabled: true }).expect(200);
+    await setTutor(fx.A.id, true);
   });
 
   it('says it has nothing to read when the lesson is not indexed', async () => {
@@ -165,7 +171,7 @@ describe('AI tutor', () => {
     const stranger = await signIn(app, await newPerson(adminA, fx.A));
     expect((await ask({ user_message: 'escalation?' }, stranger)).status).toBe(403);
     // Another org's learner, with the tutor on in their org too: the lesson isn't theirs.
-    await adminB.patch('/api/admin/organization').send({ ai_tutor_enabled: true }).expect(200);
+    await setTutor(fx.B.id, true);
     const learnerB = await signIn(app, fx.B.learner);
     expect((await ask({ user_message: 'escalation?' }, learnerB)).status).toBe(404);
     const { agent } = await enrolled();
