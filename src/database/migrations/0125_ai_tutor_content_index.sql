@@ -109,7 +109,7 @@ BEGIN
       SELECT 1 FROM information_schema.columns
       WHERE table_name = 'ai_content_chunks' AND column_name = 'embedding'
     ) THEN
-      EXECUTE 'ALTER TABLE ai_content_chunks ADD COLUMN embedding vector(__DIMS__)';
+      EXECUTE 'ALTER TABLE ai_content_chunks ADD COLUMN embedding vector(1536)';
       EXECUTE 'CREATE INDEX IF NOT EXISTS ai_content_chunks_embedding ON ai_content_chunks USING hnsw (embedding vector_cosine_ops)';
     END IF;
   ELSE

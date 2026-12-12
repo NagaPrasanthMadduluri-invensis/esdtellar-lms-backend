@@ -142,6 +142,7 @@ export class MyDataService {
       badges,
       externalCertifications,
       progressShares,
+      tutorMessages,
       sessionRoster,
       sessionWaitlist,
       sessionAttendance,
@@ -170,6 +171,7 @@ export class MyDataService {
       this.repository.badges(userId),
       this.repository.externalCertifications(userId),
       this.repository.progressShares(userId),
+      this.repository.tutorMessages(userId),
       this.repository.sessionRoster(userId),
       this.repository.sessionWaitlist(userId),
       this.repository.sessionAttendance(userId),
@@ -210,6 +212,7 @@ export class MyDataService {
         badges,
         external_certifications: externalCertifications,
         progress_shares: progressShares,
+        ai_tutor_messages: tutorMessages,
       },
       sessions: {
         roster: sessionRoster,

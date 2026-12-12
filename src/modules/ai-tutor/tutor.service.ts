@@ -1,0 +1,355 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+
+import { approxTokens, citationLabel } from '@/common/tutor-content';
+import type { AppConfig } from '@/config/configuration';
+import type { OrgScope } from '@/database/org-scope';
+import { PublicIdService } from '@/database/public-id.service';
+import { AiClientService } from '@/modules/ai/ai-client.service';
+import { fenceSystemPrompt } from '@/modules/ai/ai-tenant';
+import { AiUsageRepository } from '@/modules/ai/ai-usage.repository';
+import { LearnerService } from '@/modules/learner/learner.service';
+import { localDay } from '@/tz';
+
+import { redactPii } from './pii-redact';
+import { cleanFollowups, groundAnswer, type RetrievedForCitation, type TutorCitation } from './tutor-grounding';
+import {
+  FALLBACK_NO_CONTENT,
+  FALLBACK_NOT_COVERED,
+  TUTOR_ANSWER_SCHEMA,
+  TUTOR_PROMPT_VERSION,
+  tutorSystemPrompt,
+  tutorUserMessage,
+  type TutorMode,
+} from './tutor.prompt';
+import { TutorRepository, type ChunkHit } from './tutor.repository';
+
+/** Optional semantic search: the ingest module provides it; keyword search works without it. */
+export const TUTOR_EMBEDDER = Symbol('TUTOR_EMBEDDER');
+export interface TutorEmbedder {
+  embed(texts: string[], usage: { organizationId: number; userId?: number | null; feature: string }): Promise<number[][] | null>;
+}
+
+export interface AskInput {
+  lessonId: string;
+  courseId: string;
+  activeLocator?: { timestamp?: number; page?: number; section_id?: string } | null;
+  selectedText?: string | null;
+  pageContext: 'learning' | 'graded_assessment';
+  assessmentId?: string | null;
+  conversationId?: string | null;
+  message: string;
+}
+
+const MAX_CHUNKS = 8;
+const MAX_CONTEXT_TOKENS = 6000;
+const HISTORY_TURNS = 6;
+
+/** A tutor refusal the v2 panel recognises by `code` (doc 03 §3). */
+function tutorError(status: number, code: string, message: string, extra: Record<string, unknown> = {}) {
+  return new HttpException({ statusCode: status, code, message, ...extra }, status);
+}
+
+/** Reciprocal-rank fusion of keyword and vector hits (k = 60). */
+export function fuseHits(lists: ChunkHit[][], limit: number): ChunkHit[] {
+  const score = new Map<number, { hit: ChunkHit; s: number }>();
+  for (const list of lists) {
+    list.forEach((hit, rank) => {
+      const prev = score.get(hit.id);
+      const add = 1 / (60 + rank + 1);
+      score.set(hit.id, { hit: prev?.hit ?? hit, s: (prev?.s ?? 0) + add });
+    });
+  }
+  return [...score.values()].sort((a, b) => b.s - a.s || a.hit.id - b.hit.id).slice(0, limit).map((x) => x.hit);
+}
+
+/** Next India midnight as an ISO instant, for "try again after". */
+export function nextIndiaMidnight(now = new Date()): string {
+  const start = new Date(`${localDay(now)}T00:00:00+05:30`).getTime();
+  return new Date(start + 86_400_000).toISOString();
+}
+
+@Injectable()
+export class TutorService {
+  private readonly logger = new Logger('Tutor');
+
+  constructor(
+    private readonly repository: TutorRepository,
+    private readonly learner: LearnerService,
+    private readonly ai: AiClientService,
+    private readonly usageLedger: AiUsageRepository,
+    private readonly publicId: PublicIdService,
+    private readonly config: ConfigService,
+    @Optional() @Inject(TUTOR_EMBEDDER) private readonly embedder?: TutorEmbedder,
+  ) {}
+
+  private get cfg(): AppConfig['ai'] {
+    return this.config.getOrThrow<AppConfig['ai']>('ai');
+  }
+
+  /** Server AI on + this org switched the tutor on. */
+  private async assertEnabled(scope: OrgScope): Promise<void> {
+    if (!this.ai.isEnabled() || !(await this.repository.orgTutorEnabled(scope.organizationId))) {
+      throw tutorError(HttpStatus.FORBIDDEN, 'TUTOR_DISABLED', "Your organisation hasn't turned on the tutor.");
+    }
+  }
+
+  private async resolveLesson(lessonIdParam: string): Promise<number> {
+    return this.publicId.resolveIdOrThrow('lessons', lessonIdParam);
+  }
+
+  /** GET status: is the tutor here, in which mode, what can it read. Never calls a model. */
+  async status(scope: OrgScope, userId: number, lessonIdParam: string, impersonating: boolean) {
+    const base = { available: false, mode: 'unavailable' as const, can_read: [] as { label: string; content_type: string }[], messages_left_today: 0 };
+    if (impersonating) return { ...base, reason_code: 'TUTOR_DISABLED' };
+    if (!this.ai.isEnabled() || !(await this.repository.orgTutorEnabled(scope.organizationId))) {
+      return { ...base, reason_code: 'TUTOR_DISABLED' };
+    }
+    const lessonId = await this.resolveLesson(lessonIdParam);
+    let access;
+    try {
+      access = await this.learner.lessonAccess(scope, userId, lessonId);
+    } catch (error) {
+      if (error instanceof NotFoundException || error instanceof ForbiddenException) {
+        return { ...base, reason_code: 'TUTOR_LOCKED' };
+      }
+      throw error;
+    }
+    const sources = await this.repository.lessonIndexState(access.courseId, lessonId);
+    const readable = sources.filter((s) => (s.status === 'ready' || s.status === 'partial') && s.chunk_count > 0);
+    const pending = sources.some((s) => s.status === 'queued' || s.status === 'running');
+    const left = Math.max(0, this.cfg.tutor.dailyMessages - (await this.repository.messagesToday(userId, localDay())));
+    const can_read = readable.map((s) => ({ content_type: s.content_type, label: sourceLabel(s.asset_ref, s.content_type) }));
+    if (!readable.length) {
+      return { ...base, reason_code: pending ? 'TUTOR_NOT_READY' : 'TUTOR_NO_CONTENT', messages_left_today: left };
+    }
+    return { available: true, mode: 'tutor' as TutorMode, can_read, messages_left_today: left };
+  }
+
+  /** POST messages: one tutor turn (doc 03 §2–3, doc 04). */
+  async ask(scope: OrgScope, userId: number, input: AskInput, impersonating: boolean) {
+    if (impersonating) {
+      throw tutorError(HttpStatus.FORBIDDEN, 'TUTOR_DISABLED', 'The tutor is not available during a support session.');
+    }
+    await this.assertEnabled(scope);
+
+    const lessonId = await this.resolveLesson(input.lessonId);
+    // THE access rule (doc 01 §3): 404/403 exactly as the lesson read.
+    const access = await this.learner.lessonAccess(scope, userId, lessonId);
+    const courseId = await this.publicId.resolveIdOrThrow('courses', input.courseId);
+    if (courseId !== access.courseId) throw new BadRequestException('The lesson is not in that course.');
+
+    let conversationId: string | null = null;
+    if (input.conversationId) {
+      const conv = await this.repository.findConversation(scope, userId, input.conversationId);
+      if (!conv) throw new NotFoundException('Conversation not found');
+      if (conv.course_id !== courseId) throw new BadRequestException('That conversation belongs to another course.');
+      conversationId = conv.id;
+    }
+
+    // Limits (doc 04 §8): the durable daily cap, then the org's monthly budget.
+    const day = localDay();
+    const cap = this.cfg.tutor.dailyMessages;
+    if (!(await this.repository.takeMessage(scope, userId, day, cap))) {
+      throw tutorError(HttpStatus.TOO_MANY_REQUESTS, 'TUTOR_LIMIT_REACHED',
+        `You've asked ${cap} questions today. You can ask more tomorrow.`, { resets_at: nextIndiaMidnight() });
+    }
+    const monthly = this.cfg.tutor.orgMonthlyTokens;
+    if (monthly > 0) {
+      const since = `${day.slice(0, 7)}-01T00:00:00+05:30`;
+      if ((await this.usageLedger.tokensSince(scope.organizationId, 'tutor', since)) >= monthly) {
+        await this.repository.refundMessage(userId, day);
+        throw tutorError(HttpStatus.TOO_MANY_REQUESTS, 'TUTOR_LIMIT_REACHED',
+          "Your organisation has used this month's tutor allowance.", { scope: 'organization' });
+      }
+    }
+
+    // Integrity lock (doc 04 §4): the client can only make the mode stricter.
+    let mode: TutorMode = 'tutor';
+    if (input.pageContext === 'graded_assessment') mode = 'hint_only';
+    if (input.assessmentId) {
+      const assessmentId = await this.publicId.resolveIdOrThrow('assessments', input.assessmentId);
+      if (await this.repository.assessmentOpenAndUnpassed(scope, userId, courseId, assessmentId)) mode = 'hint_only';
+    }
+
+    // Privacy (doc 04 §7): redact before anything is stored or sent.
+    const names = await this.repository.namesToRedact(scope, userId);
+    const question = redactPii(input.message.trim(), names);
+    const selection = input.selectedText ? redactPii(input.selectedText.trim(), names) : null;
+
+    // Retrieval inside the lessons this learner may open (+ course-wide files).
+    const lessonIds = access.unlockedLessonIds;
+    const query = selection ? `${question}\n${selection}` : question;
+    const [keyword, vector, atPosition] = await Promise.all([
+      this.repository.keywordSearch(scope, courseId, lessonIds, lessonId, query, 20),
+      this.semantic(scope, userId, courseId, lessonIds, lessonId, query),
+      this.repository.chunksAtPosition(scope, courseId, lessonId, positionOf(input.activeLocator)),
+    ]);
+    const fused = fuseHits([keyword, vector], MAX_CHUNKS);
+    const picked: ChunkHit[] = [];
+    let budget = MAX_CONTEXT_TOKENS;
+    for (const hit of [...atPosition, ...fused]) {
+      if (picked.some((p) => p.id === hit.id) || picked.length >= MAX_CHUNKS) continue;
+      const cost = approxTokens(hit.chunk_text);
+      if (cost > budget) continue;
+      budget -= cost;
+      picked.push(hit);
+    }
+
+    const history = conversationId ? await this.repository.recentTurns(conversationId, HISTORY_TURNS) : [];
+    conversationId ??= await this.repository.createConversation(scope, userId, courseId, lessonId);
+
+    const finish = async (body: string, grounded: boolean, citations: TutorCitation[], followups: string[], model: string | null) => {
+      await this.repository.addMessage(scope, userId, conversationId!, { role: 'learner', body: question, lessonId, mode });
+      const saved = await this.repository.addMessage(scope, userId, conversationId!, {
+        role: 'tutor', body, lessonId, mode, grounded, citations, followups,
+        promptVersion: TUTOR_PROMPT_VERSION, model: model ?? undefined,
+      });
+      const used = await this.repository.messagesToday(userId, day);
+      return {
+        conversation_id: conversationId,
+        message_id: saved.id,
+        mode,
+        answer_markdown: body,
+        grounded,
+        citations,
+        suggested_followups: followups,
+        usage: { messages_left_today: Math.max(0, cap - used) },
+      };
+    };
+
+    if (!picked.length) {
+      const state = await this.repository.lessonIndexState(courseId, lessonId);
+      const anyReadable = state.some((s) => s.chunk_count > 0);
+      return finish(anyReadable || keyword.length ? FALLBACK_NOT_COVERED : FALLBACK_NO_CONTENT, false, [], [], null);
+    }
+
+    const retrieved: RetrievedForCitation[] = picked.map((hit, i) => ({
+      handle: `c${i + 1}`,
+      label: citationLabel(hit.content_type, hit.locator),
+      contentType: hit.content_type,
+      lessonId: Number(hit.lesson_id ?? lessonId),
+      lessonPublicId: hit.lesson_public_id,
+      assetRef: hit.asset_ref,
+      locator: hit.locator,
+      text: hit.chunk_text,
+    }));
+    const position = input.activeLocator ? positionLabel(input.activeLocator) : null;
+    const user = tutorUserMessage({
+      courseTitle: String(access.lesson.course_name ?? ''),
+      lessonTitle: String(access.lesson.title ?? ''),
+      chunks: picked.map((hit, i) => ({
+        handle: retrieved[i].handle,
+        contentType: hit.content_type,
+        label: retrieved[i].label,
+        lessonTitle: hit.lesson_title ?? '',
+        text: hit.chunk_text,
+        suspicious: hit.suspicious,
+      })),
+      history: history.map((t) => ({ role: t.role, text: t.body })),
+      position,
+      selection,
+      question,
+    });
+
+    // Per-model settings from the research (doc 07): no temperature, reasoning
+    // off in each vendor's own words, a larger cap for the wordier fallback.
+    const call = (model: string, fallback: boolean) =>
+      this.ai.completeJson<{ answer_markdown?: unknown; followups?: unknown }>({
+        system: fenceSystemPrompt(tutorSystemPrompt(mode)),
+        user,
+        jsonSchema: TUTOR_ANSWER_SCHEMA,
+        model,
+        maxTokens: fallback ? this.cfg.tutor.fallbackMaxOutputTokens : this.cfg.tutor.maxOutputTokens,
+        timeoutMs: this.cfg.tutor.timeoutMs,
+        temperature: null,
+        reasoning: reasoningOff(model),
+        usage: { organizationId: scope.organizationId, userId, feature: 'tutor' },
+      });
+    let model = this.cfg.tutorModel;
+    let reply = await call(model, false);
+    if (!reply && this.cfg.tutorFallbackModel && this.cfg.tutorFallbackModel !== model) {
+      model = this.cfg.tutorFallbackModel;
+      reply = await call(model, true);
+    }
+    if (!reply) {
+      await this.repository.refundMessage(userId, day);
+      this.logger.warn(`tutor model gave no answer org=${scope.organizationId}`);
+      throw new ServiceUnavailableException({ code: 'TUTOR_UPSTREAM', message: "The tutor didn't answer. Try again in a minute." });
+    }
+
+    const grounded = groundAnswer(typeof reply.answer_markdown === 'string' ? reply.answer_markdown : '', retrieved);
+    if (!grounded.grounded) {
+      return finish(FALLBACK_NOT_COVERED, false, [], [], model);
+    }
+    return finish(grounded.answer, true, grounded.citations, cleanFollowups(reply.followups), model);
+  }
+
+  private async semantic(scope: OrgScope, userId: number, courseId: number, lessonIds: number[], lessonId: number, query: string) {
+    if (!this.embedder || !(await this.repository.hasVectorColumn())) return [];
+    const vectors = await this.embedder.embed([query], { organizationId: scope.organizationId, userId, feature: 'tutor' });
+    if (!vectors?.[0]) return [];
+    return this.repository.vectorSearch(scope, courseId, lessonIds, lessonId, vectors[0], 20);
+  }
+
+  async conversation(scope: OrgScope, userId: number, id: string) {
+    const conv = await this.repository.findConversation(scope, userId, id);
+    if (!conv) throw new NotFoundException('Conversation not found');
+    const messages = await this.repository.messages(conv.id);
+    return { conversation_id: conv.id, messages };
+  }
+
+  async deleteConversation(scope: OrgScope, userId: number, id: string) {
+    if (!(await this.repository.deleteConversation(scope, userId, id))) {
+      throw new NotFoundException('Conversation not found');
+    }
+    return { deleted: true };
+  }
+}
+
+/**
+ * "Reasoning off" in each vendor's words (model research 2026-12-12): OpenAI
+ * takes effort none, Anthropic enabled false, Gemini only effort minimal.
+ */
+export function reasoningOff(model: string): { effort?: 'none' | 'minimal'; enabled?: boolean } | undefined {
+  if (model.startsWith('openai/')) return { effort: 'none' };
+  if (model.startsWith('anthropic/')) return { enabled: false };
+  if (model.startsWith('google/')) return { effort: 'minimal' };
+  return undefined;
+}
+
+function positionOf(locator: AskInput['activeLocator']) {
+  if (!locator) return {};
+  if (typeof locator.timestamp === 'number') return { seconds: Math.max(0, Math.floor(locator.timestamp)) };
+  if (typeof locator.page === 'number') return { page: Math.max(1, Math.floor(locator.page)) };
+  if (typeof locator.section_id === 'string') return { sectionId: locator.section_id };
+  return {};
+}
+
+function positionLabel(locator: NonNullable<AskInput['activeLocator']>) {
+  if (typeof locator.timestamp === 'number') return { contentType: 'video', label: citationLabel('video', { start_seconds: locator.timestamp }) };
+  if (typeof locator.page === 'number') return { contentType: 'pdf', label: `Page ${Math.floor(locator.page)}` };
+  if (typeof locator.section_id === 'string') return { contentType: 'article', label: 'Current section' };
+  return null;
+}
+
+/** Plain label for a readable source in the status read. */
+export function sourceLabel(assetRef: string, contentType: string): string {
+  if (assetRef.endsWith(':body')) return 'Lesson text';
+  if (assetRef.endsWith(':captions')) return 'Video captions';
+  if (assetRef.endsWith(':document')) return contentType === 'pdf' ? 'Lesson PDF' : 'Lesson document';
+  if (assetRef.startsWith('course_resource:')) return 'Course file';
+  if (assetRef.startsWith('resource:')) return 'Lesson file';
+  return 'Lesson content';
+}

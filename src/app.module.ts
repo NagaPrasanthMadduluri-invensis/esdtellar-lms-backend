@@ -44,6 +44,7 @@ import { BadgesModule } from './modules/badges/badges.module';
 import { CertificatesModule } from './modules/certificates/certificates.module';
 import { CompetenciesModule } from './modules/competencies/competencies.module';
 import { AiInsightsModule } from './modules/ai-insights/ai-insights.module';
+import { AiTutorModule } from './modules/ai-tutor/ai-tutor.module';
 import { EngagementModule } from './modules/engagement/engagement.module';
 import { CoursesModule } from './modules/courses/courses.module';
 import { CourseResourcesModule } from './modules/course-resources/course-resources.module';
@@ -84,6 +85,7 @@ import { AuditMiddleware } from '@/modules/audit/audit.middleware';
     CertificatesModule,
     CompetenciesModule,
     AiInsightsModule,
+    AiTutorModule,
     EngagementModule,
     LearnerModule,
     ScormModule,

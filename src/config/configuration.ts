@@ -261,6 +261,19 @@ export interface AppConfig {
     reportModel: string;
     /** The model for HR import matching suggestions (AI_HR_MODEL). */
     hrModel: string;
+    /** AI tutor (v2 docs/ai-tutor/07-model-selection.md). */
+    tutorModel: string;
+    tutorFallbackModel: string;
+    visionModel: string;
+    embeddingModel: string;
+    embeddingDims: number;
+    tutor: {
+      dailyMessages: number;
+      orgMonthlyTokens: number;
+      maxOutputTokens: number;
+      fallbackMaxOutputTokens: number;
+      timeoutMs: number;
+    };
     baseUrl: string;
     timeoutMs: number;
     maxOutputTokens: number;
@@ -366,6 +379,7 @@ export default (): AppConfig => ({
       removed_community_posts: Number(process.env.RETENTION_REMOVED_COMMUNITY_DAYS ?? 30),
       removed_community_replies: Number(process.env.RETENTION_REMOVED_COMMUNITY_DAYS ?? 30),
       stale_referrals: Number(process.env.RETENTION_REFERRAL_DAYS ?? 365),
+      ai_tutor_conversations: Number(process.env.TUTOR_RETENTION_DAYS ?? 30),
       certificate_files: Number(process.env.RETENTION_CERTIFICATE_FILE_DAYS ?? 365),
     },
   },
@@ -467,5 +481,24 @@ export default (): AppConfig => ({
     // reasoning plus a structured recommendation; raise it for longer outputs.
     maxOutputTokens: Number(process.env.AI_MAX_OUTPUT_TOKENS ?? 3000),
     appTitle: process.env.AI_APP_TITLE ?? 'Spectra LMS',
+    // AI tutor models, chosen by a scenario benchmark on 2026-12-12 (v2
+    // docs/ai-tutor/07-model-selection.md): ZDR-eligible, no long reasoning,
+    // no hint-only leaks. Changing one means re-running that benchmark; the
+    // client sends no temperature and a per-vendor "reasoning off" setting.
+    tutorModel: process.env.AI_TUTOR_MODEL ?? 'openai/gpt-6-luna',
+    tutorFallbackModel: process.env.AI_TUTOR_FALLBACK_MODEL ?? 'anthropic/claude-haiku-5.5',
+    visionModel: process.env.AI_VISION_MODEL ?? 'google/gemini-3.8-flash',
+    // The 0125 `embedding vector(1536)` column matches these dimensions.
+    embeddingModel: process.env.AI_EMBEDDING_MODEL ?? 'google/gemini-embedding-001',
+    embeddingDims: Number(process.env.AI_EMBEDDING_DIMS ?? 1536),
+    tutor: {
+      dailyMessages: Number(process.env.TUTOR_DAILY_MESSAGES ?? 40),
+      // 0 = no organization-wide monthly cap.
+      orgMonthlyTokens: Number(process.env.TUTOR_ORG_MONTHLY_TOKENS ?? 0),
+      maxOutputTokens: Number(process.env.TUTOR_MAX_OUTPUT_TOKENS ?? 900),
+      // Haiku is wordier: at 900 its JSON was cut off on "explain in detail".
+      fallbackMaxOutputTokens: Number(process.env.TUTOR_FALLBACK_MAX_OUTPUT_TOKENS ?? 1500),
+      timeoutMs: Number(process.env.TUTOR_TIMEOUT_MS ?? 30000),
+    },
   },
 });

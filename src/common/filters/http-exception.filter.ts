@@ -103,11 +103,12 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     if (typeof payload === 'string') return { message: payload };
 
-    const { message, code, errors, share } = payload as {
+    const { message, code, errors, share, resets_at } = payload as {
       message?: string | string[];
       code?: unknown;
       errors?: unknown;
       share?: unknown;
+      resets_at?: unknown;
     };
     // A service may throw `new XException({ message, code })` so the client can
     // branch on something that is not prose. Besides those, only a plain-object
@@ -118,6 +119,14 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const minimalShare =
       exception.getStatus() === HttpStatus.GONE ? toMinimalShare(share) : null;
     const withShare = minimalShare ? { share: minimalShare } : {};
+    // On a 429 only: when a daily allowance comes back (AI tutor), as an ISO
+    // instant. Anything that isn't one is dropped.
+    const withReset =
+      exception.getStatus() === HttpStatus.TOO_MANY_REQUESTS &&
+      typeof resets_at === 'string' &&
+      !Number.isNaN(Date.parse(resets_at))
+        ? { resets_at }
+        : {};
 
     // class-validator returns one string per failed constraint.
     if (Array.isArray(message)) {
@@ -129,6 +138,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
       ...withCode,
       ...(fieldErrors ? { errors: fieldErrors } : {}),
       ...withShare,
+      ...withReset,
     };
   }
 }

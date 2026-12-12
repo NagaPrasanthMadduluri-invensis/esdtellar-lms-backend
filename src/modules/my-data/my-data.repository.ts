@@ -181,6 +181,24 @@ export class MyDataRepository {
     `);
   }
 
+  /**
+   * AI tutor conversations (0125), kept 30 days: what the person asked (as
+   * stored, with contact details already masked) and the tutor's answers.
+   * Retrieved lesson excerpts and model names are internal and omitted.
+   */
+  async tutorMessages(userId: number) {
+    return this.db.all<Record<string, unknown>>(sql`
+      SELECT c.id AS conversation_id, co.name AS course_name, l.title AS lesson_title,
+             m.role, m.body, m.created_at
+        FROM ai_tutor_messages m
+        JOIN ai_tutor_conversations c ON c.id = m.conversation_id
+        LEFT JOIN courses co ON co.id = c.course_id
+        LEFT JOIN lessons l ON l.id = c.lesson_id
+       WHERE c.user_id = ${userId}
+       ORDER BY m.created_at DESC, m.id DESC
+    `);
+  }
+
   /** External certifications. The uploaded file PATH is internal and omitted. */
   async externalCertifications(userId: number) {
     return this.db.all<Record<string, unknown>>(sql`

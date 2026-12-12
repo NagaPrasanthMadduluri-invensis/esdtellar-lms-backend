@@ -210,6 +210,9 @@ export class RetentionRepository {
                      AND (${contains(sql`coalesce(title, '')`)} OR ${contains(sql`coalesce(body, '')`)}
                           OR ${contains(sql`coalesce(actor_name, '')`)})`);
 
+      /* AI tutor: the person's questions and the answers to them (0125) */
+      await q(sql`DELETE FROM ai_tutor_conversations WHERE user_id = ${userId}`);
+
       /* email queue */
       await q(sql`DELETE FROM email_outbox WHERE user_id = ${userId}`);
       await q(sql`UPDATE email_outbox
@@ -343,6 +346,8 @@ export class RetentionRepository {
         return { table: 'community_replies', where: sql`deleted_at IS NOT NULL AND deleted_at < ${before}` };
       case 'removed_community_posts':
         return { table: 'community_posts', where: sql`deleted_at IS NOT NULL AND deleted_at < ${before}` };
+      case 'ai_tutor_conversations':
+        return { table: 'ai_tutor_conversations', where: sql`updated_at < ${before}` };
       case 'stale_referrals':
         return {
           table: 'referrals',

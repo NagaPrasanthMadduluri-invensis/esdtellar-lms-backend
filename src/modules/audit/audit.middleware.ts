@@ -81,6 +81,9 @@ const REDACT = [
   'api_key', 'apikey', 'api-key', 'private_key', 'privatekey', 'access_key', 'accesskey',
   // Bitrix24 connects with a webhook address that carries its secret code (2026-12-12).
   'webhook',
+  // AI tutor (2026-12-12): what a learner asks or highlights is never copied
+  // into the audit log; the request itself is still recorded.
+  'user_message', 'selected_text',
 ];
 
 const MAX_SUMMARY_BYTES = 4000;

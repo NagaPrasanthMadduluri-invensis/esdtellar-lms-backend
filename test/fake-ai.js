@@ -51,6 +51,18 @@ function start(port) {
           out.recommendations = pool.slice(0, 3).map((name) => ({ ...out.recommendations[0], name }));
         }
       } catch {}
+      // The AI tutor (0125): answer from the first excerpt it was sent, citing
+      // its handle, so grounding and citations are tested for real. Magic words
+      // in the question drive the refusal paths.
+      if (parsed.response_format?.json_schema?.name === 'tutor_answer') {
+        const user = (parsed.messages || []).find((m) => m.role === 'user')?.content || '';
+        const handle = (user.match(/<lesson_context id="(c\d+)"/) || [])[1];
+        const q = (user.match(/<learner_question>([\s\S]*?)<\/learner_question>/) || [])[1] || '';
+        if (/E2E_NOT_COVERED/.test(q) || !handle) out.answer_markdown = 'NOT_COVERED';
+        else if (/E2E_FAKE_HANDLE/.test(q)) out.answer_markdown = 'Made up fact [[c9]].';
+        else out.answer_markdown = `The lesson explains this [[${handle}]]. What would you try first?`;
+        out.followups = ['What comes next?'];
+      }
       const content = JSON.stringify(out);
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ id: 'e2e', choices: [{ message: { role: 'assistant', content } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));

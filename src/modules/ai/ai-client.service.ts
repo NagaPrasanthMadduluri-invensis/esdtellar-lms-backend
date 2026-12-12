@@ -26,8 +26,18 @@ export interface AiCompletionParams {
   model?: string;
   /** OpenRouter's unified reasoning effort, for models that support it. */
   reasoningEffort?: 'low' | 'medium' | 'high';
-  /** Sampling temperature; defaults to 0.4. */
-  temperature?: number;
+  /**
+   * Sampling temperature; defaults to 0.4. `null` sends none: most current
+   * ZDR endpoints (GPT-6, Claude 5.5, Gemini 3.6+) reject the parameter, and
+   * with `require_parameters` that is a 404 (model research 2026-12-12).
+   */
+  temperature?: number | null;
+  /**
+   * OpenRouter's reasoning object as-is, for models whose "off" switch differs
+   * by vendor: `{ effort: 'none' }` (OpenAI), `{ enabled: false }` (Anthropic),
+   * `{ effort: 'minimal' }` (Gemini). Wins over `reasoningEffort`.
+   */
+  reasoning?: { effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high'; enabled?: boolean };
   /**
    * Whom the call is for, for the cost ledger (0124). Recorded after the call
    * from OpenRouter's reported usage; never part of the request to the model.
@@ -128,12 +138,13 @@ export class AiClientService {
           { role: 'user', content: params.user },
         ],
         max_tokens: params.maxTokens ?? cfg.maxOutputTokens,
-        temperature: params.temperature ?? 0.4,
         provider: AI_PROVIDER_POLICY,
         // Ask OpenRouter to report tokens and cost, for the ledger.
         usage: { include: true },
       };
-      if (params.reasoningEffort) body.reasoning = { effort: params.reasoningEffort };
+      if (params.temperature !== null) body.temperature = params.temperature ?? 0.4;
+      if (params.reasoning) body.reasoning = params.reasoning;
+      else if (params.reasoningEffort) body.reasoning = { effort: params.reasoningEffort };
       if (params.jsonSchema) {
         body.response_format = {
           type: 'json_schema',
@@ -168,9 +179,15 @@ export class AiClientService {
       }
 
       const json = (await response.json()) as {
-        choices?: { message?: { content?: unknown } }[];
+        choices?: { message?: { content?: unknown }; finish_reason?: unknown }[];
       };
       this.recordUsage(params, json, String(body.model));
+      // A reply cut off by the token cap is never parsed: half a JSON object
+      // can still "repair" into a wrong answer.
+      if (params.jsonSchema && json?.choices?.[0]?.finish_reason === 'length') {
+        this.logger.warn(`AI reply hit max_tokens (${String(body.model)}); discarded.`);
+        return null;
+      }
       const content = json?.choices?.[0]?.message?.content;
       return typeof content === 'string' ? content : null;
     } catch (error) {

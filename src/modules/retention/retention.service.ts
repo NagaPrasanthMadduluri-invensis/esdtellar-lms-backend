@@ -23,6 +23,8 @@ export const PURGE_CATEGORIES = [
   'removed_community_replies',
   'removed_community_posts',
   'stale_referrals',
+  // AI tutor conversations (0125): 30 days after the last message.
+  'ai_tutor_conversations',
 ] as const;
 
 export interface RetentionResult {

@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   GoneException,
+  HttpException,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
@@ -124,5 +125,13 @@ describe('HttpExceptionFilter envelope', () => {
       new ForbiddenException({ message: 'No.', secret: 'x', errors: 'bad', share: ['x'] }),
     );
     expect(body).toEqual({ message: 'No.' });
+  });
+
+  it('passes resets_at only on a 429 and only as a date', () => {
+    const at = '2026-12-12T18:30:00.000Z';
+    expect(run(new HttpException({ message: 'Later.', code: 'TUTOR_LIMIT_REACHED', resets_at: at }, 429)).body)
+      .toEqual({ message: 'Later.', code: 'TUTOR_LIMIT_REACHED', resets_at: at });
+    expect(run(new HttpException({ message: 'x', resets_at: at }, 403)).body).not.toHaveProperty('resets_at');
+    expect(run(new HttpException({ message: 'x', resets_at: 'soon' }, 429)).body).not.toHaveProperty('resets_at');
   });
 });
