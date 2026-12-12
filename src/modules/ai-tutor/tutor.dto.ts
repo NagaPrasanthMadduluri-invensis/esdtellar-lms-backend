@@ -1,5 +1,7 @@
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsIn,
   IsInt,
   IsNumber,
@@ -33,5 +35,23 @@ export class AskTutorDto {
   @IsIn(['learning', 'graded_assessment']) page_context!: 'learning' | 'graded_assessment';
   @IsOptional() @IsString() @MaxLength(64) assessment_id?: string;
   @IsOptional() @IsString() @Matches(/^[0-9a-f-]{36}$/i) conversation_id?: string;
+  @Transform(clean) @IsString() @MinLength(1) @MaxLength(1500) user_message!: string;
+}
+
+export class PreviewTurnDto {
+  @IsIn(['learner', 'tutor']) role!: 'learner' | 'tutor';
+  @Transform(clean) @IsString() @MaxLength(4000) text!: string;
+}
+
+/**
+ * POST admin/ai/tutor/preview: an admin tries the tutor on a lesson. No
+ * conversation is kept server-side, so the page sends its last turns.
+ */
+export class PreviewTutorDto {
+  @IsString() @MaxLength(64) lesson_id!: string;
+  @IsOptional() @ValidateNested() @Type(() => ActiveLocatorDto) active_locator?: ActiveLocatorDto;
+  @IsOptional() @Transform(clean) @IsString() @MaxLength(1000) selected_text?: string;
+  @IsOptional() @IsIn(['learning', 'graded_assessment']) page_context?: 'learning' | 'graded_assessment';
+  @IsOptional() @IsArray() @ArrayMaxSize(8) @ValidateNested({ each: true }) @Type(() => PreviewTurnDto) history?: PreviewTurnDto[];
   @Transform(clean) @IsString() @MinLength(1) @MaxLength(1500) user_message!: string;
 }

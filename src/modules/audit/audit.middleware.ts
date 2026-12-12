@@ -83,7 +83,7 @@ const REDACT = [
   'webhook',
   // AI tutor (2026-12-12): what a learner asks or highlights is never copied
   // into the audit log; the request itself is still recorded.
-  'user_message', 'selected_text',
+  'user_message', 'selected_text', 'history',
 ];
 
 const MAX_SUMMARY_BYTES = 4000;

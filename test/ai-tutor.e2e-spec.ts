@@ -167,6 +167,38 @@ describe('AI tutor', () => {
     expect(lastTutorRequest()!.body.messages[0].content).toContain('ASSESSMENT IN PROGRESS');
   });
 
+  it('lets an admin try the tutor from the preview: every live lesson, nothing stored, no allowance used', async () => {
+    const preview = (body: Record<string, unknown>, agent: Agent = adminA) =>
+      agent.post('/api/admin/ai/tutor/preview').send({ lesson_id: lessonPub, ...body });
+    const before = await dbQuery<{ n: number }>('SELECT count(*)::int AS n FROM ai_tutor_conversations');
+    const usage = await dbQuery<{ n: number }>('SELECT coalesce(sum(messages), 0)::int AS n FROM ai_tutor_usage');
+
+    // The learner can't reach lesson 2 yet; the admin's preview reads it.
+    const r = await preview({ user_message: 'What is the Zephyrine protocol?', history: [{ role: 'learner', text: 'hello' }] }).expect(200);
+    expect(r.body).toEqual(expect.objectContaining({ preview: true, mode: 'tutor', grounded: true }));
+    expect(r.body.citations[0]).toEqual(expect.objectContaining({ lesson_id: expect.any(String) }));
+    expect(r.body).not.toHaveProperty('conversation_id');
+    expect(JSON.stringify(lastTutorRequest()!.body)).toContain('locked secret');
+
+    expect((await dbQuery<{ n: number }>('SELECT count(*)::int AS n FROM ai_tutor_conversations'))[0].n).toBe(before[0].n);
+    expect((await dbQuery<{ n: number }>('SELECT coalesce(sum(messages), 0)::int AS n FROM ai_tutor_usage'))[0].n).toBe(usage[0].n);
+    const ledger = await dbQuery<{ feature: string }>('SELECT feature FROM ai_usage_ledger ORDER BY id DESC LIMIT 1');
+    expect(ledger[0].feature).toBe('tutor_preview');
+
+    await preview({ user_message: 'Which option is right?', page_context: 'graded_assessment' }).expect(200)
+      .then((x) => expect(x.body.mode).toBe('hint_only'));
+    await preview({ user_message: '' }).expect(400);
+    await preview({ user_message: 'x', history: Array.from({ length: 9 }, () => ({ role: 'learner', text: 'a' })) }).expect(400);
+    await preview({ user_message: 'x' }, me).expect(403);
+    await setTutor(fx.B.id, true); // another org with the tutor on: this lesson isn't theirs
+    await preview({ user_message: 'x' }, await signIn(app, fx.B.admin)).expect(404);
+    await setTutor(fx.B.id, false);
+    await setTutor(fx.A.id, false);
+    const off = await preview({ user_message: 'x' }).expect(403);
+    expect(off.body.code).toBe('TUTOR_DISABLED');
+    await setTutor(fx.A.id, true);
+  });
+
   it('refuses other learners, other orgs and a course mismatch; validates input', async () => {
     const stranger = await signIn(app, await newPerson(adminA, fx.A));
     expect((await ask({ user_message: 'escalation?' }, stranger)).status).toBe(403);

@@ -6,6 +6,7 @@ import { LearnerModule } from '@/modules/learner/learner.module';
 import { EmbeddingService } from './ingest/embedding.service';
 import { TutorIngestModule } from './ingest/tutor-ingest.module';
 
+import { AdminTutorPreviewController } from './admin-tutor-preview.controller';
 import { TutorController } from './tutor.controller';
 import { TutorRepository } from './tutor.repository';
 import { TUTOR_EMBEDDER, TutorService } from './tutor.service';
@@ -16,7 +17,7 @@ import { TUTOR_EMBEDDER, TutorService } from './tutor.service';
  */
 @Module({
   imports: [AiModule, LearnerModule, TutorIngestModule],
-  controllers: [TutorController],
+  controllers: [TutorController, AdminTutorPreviewController],
   // The query is embedded with the same model and size as the chunks. Without
   // the pgvector column the service never calls it (keyword search only).
   providers: [TutorService, TutorRepository, { provide: TUTOR_EMBEDDER, useExisting: EmbeddingService }],

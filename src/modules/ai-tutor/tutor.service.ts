@@ -41,6 +41,16 @@ export interface TutorEmbedder {
   embed(texts: string[], usage: { organizationId: number; userId?: number | null; feature: string }): Promise<number[][] | null>;
 }
 
+export interface PreviewInput {
+  lessonId: string;
+  activeLocator: AskInput['activeLocator'];
+  selectedText: string | null;
+  pageContext: 'learning' | 'graded_assessment';
+  message: string;
+  /** The admin's earlier turns on this preview page; nothing is stored server-side. */
+  history: { role: 'learner' | 'tutor'; text: string }[] | null;
+}
+
 export interface AskInput {
   lessonId: string;
   courseId: string;
@@ -188,51 +198,113 @@ export class TutorService {
     const question = redactPii(input.message.trim(), names);
     const selection = input.selectedText ? redactPii(input.selectedText.trim(), names) : null;
 
-    // Retrieval inside the lessons this learner may open (+ course-wide files).
-    const lessonIds = access.unlockedLessonIds;
-    const query = selection ? `${question}\n${selection}` : question;
+    const history = conversationId ? await this.repository.recentTurns(conversationId, HISTORY_TURNS) : [];
+    conversationId ??= await this.repository.createConversation(scope, userId, courseId, lessonId);
+
+    const turn = await this.answerTurn({
+      scope, userId, courseId, lessonId, lessonIds: access.unlockedLessonIds,
+      courseTitle: String(access.lesson.course_name ?? ''), lessonTitle: String(access.lesson.title ?? ''),
+      question, selection, activeLocator: input.activeLocator, mode,
+      history: history.map((t) => ({ role: t.role, text: t.body })), feature: 'tutor',
+    });
+    if (!turn) {
+      await this.repository.refundMessage(userId, day);
+      this.logger.warn(`tutor model gave no answer org=${scope.organizationId}`);
+      throw new ServiceUnavailableException({ code: 'TUTOR_UPSTREAM', message: "The tutor didn't answer. Try again in a minute." });
+    }
+
+    await this.repository.addMessage(scope, userId, conversationId, { role: 'learner', body: question, lessonId, mode });
+    const saved = await this.repository.addMessage(scope, userId, conversationId, {
+      role: 'tutor', body: turn.body, lessonId, mode, grounded: turn.grounded, citations: turn.citations,
+      followups: turn.followups, promptVersion: TUTOR_PROMPT_VERSION, model: turn.model ?? undefined,
+    });
+    const used = await this.repository.messagesToday(userId, day);
+    return {
+      conversation_id: conversationId,
+      message_id: saved.id,
+      mode,
+      answer_markdown: turn.body,
+      grounded: turn.grounded,
+      citations: turn.citations,
+      suggested_followups: turn.followups,
+      usage: { messages_left_today: Math.max(0, cap - used) },
+    };
+  }
+
+  /**
+   * An admin trying the tutor on a lesson from the course preview (L&D:
+   * "would it answer my learners well?"). Same retrieval, prompt, grounding
+   * and models as a learner's turn, over every live lesson of the course the
+   * admin can read; nothing is stored, no daily allowance is used, and the
+   * call is in the ledger as `tutor_preview`. Needs the org's tutor switch on,
+   * because content is only read when it is.
+   */
+  async preview(scope: OrgScope, userId: number, input: PreviewInput) {
+    await this.assertEnabled(scope);
+    const lessonId = await this.resolveLesson(input.lessonId);
+    const lesson = await this.repository.previewLesson(scope, lessonId);
+    if (!lesson) throw new NotFoundException('Lesson not found');
+
+    const mode: TutorMode = input.pageContext === 'graded_assessment' ? 'hint_only' : 'tutor';
+    const names = await this.repository.namesToRedact(scope, userId);
+    const question = redactPii(input.message.trim(), names);
+    const selection = input.selectedText ? redactPii(input.selectedText.trim(), names) : null;
+    const history = (input.history ?? []).slice(-HISTORY_TURNS).map((t) => ({
+      role: t.role, text: redactPii(t.text, names),
+    }));
+
+    const turn = await this.answerTurn({
+      scope, userId, courseId: lesson.course_id, lessonId, lessonIds: lesson.lesson_ids,
+      courseTitle: lesson.course_name, lessonTitle: lesson.title,
+      question, selection, activeLocator: input.activeLocator, mode, history, feature: 'tutor_preview',
+    });
+    if (!turn) {
+      throw new ServiceUnavailableException({ code: 'TUTOR_UPSTREAM', message: "The tutor didn't answer. Try again in a minute." });
+    }
+    return {
+      preview: true,
+      mode,
+      answer_markdown: turn.body,
+      grounded: turn.grounded,
+      citations: turn.citations,
+      suggested_followups: turn.followups,
+    };
+  }
+
+  /**
+   * One answer: retrieval bound to `lessonIds` of `courseId` (+ course-wide
+   * files), the model call with fallback, and the server-side grounding.
+   * Returns null only when no model answered (the caller decides what that
+   * costs the person).
+   */
+  private async answerTurn(p: {
+    scope: OrgScope; userId: number; courseId: number; lessonId: number; lessonIds: number[];
+    courseTitle: string; lessonTitle: string; question: string; selection: string | null;
+    activeLocator: AskInput['activeLocator']; mode: TutorMode;
+    history: { role: 'learner' | 'tutor'; text: string }[]; feature: 'tutor' | 'tutor_preview';
+  }): Promise<{ body: string; grounded: boolean; citations: TutorCitation[]; followups: string[]; model: string | null } | null> {
+    const { scope, userId, courseId, lessonId, lessonIds, mode } = p;
+    const query = p.selection ? `${p.question}\n${p.selection}` : p.question;
     const [keyword, vector, atPosition] = await Promise.all([
       this.repository.keywordSearch(scope, courseId, lessonIds, lessonId, query, 20),
-      this.semantic(scope, userId, courseId, lessonIds, lessonId, query),
-      this.repository.chunksAtPosition(scope, courseId, lessonId, positionOf(input.activeLocator)),
+      this.semantic(scope, userId, courseId, lessonIds, lessonId, query, p.feature),
+      this.repository.chunksAtPosition(scope, courseId, lessonId, positionOf(p.activeLocator)),
     ]);
     const fused = fuseHits([keyword, vector], MAX_CHUNKS);
     const picked: ChunkHit[] = [];
     let budget = MAX_CONTEXT_TOKENS;
     for (const hit of [...atPosition, ...fused]) {
-      if (picked.some((p) => p.id === hit.id) || picked.length >= MAX_CHUNKS) continue;
+      if (picked.some((x) => x.id === hit.id) || picked.length >= MAX_CHUNKS) continue;
       const cost = approxTokens(hit.chunk_text);
       if (cost > budget) continue;
       budget -= cost;
       picked.push(hit);
     }
 
-    const history = conversationId ? await this.repository.recentTurns(conversationId, HISTORY_TURNS) : [];
-    conversationId ??= await this.repository.createConversation(scope, userId, courseId, lessonId);
-
-    const finish = async (body: string, grounded: boolean, citations: TutorCitation[], followups: string[], model: string | null) => {
-      await this.repository.addMessage(scope, userId, conversationId!, { role: 'learner', body: question, lessonId, mode });
-      const saved = await this.repository.addMessage(scope, userId, conversationId!, {
-        role: 'tutor', body, lessonId, mode, grounded, citations, followups,
-        promptVersion: TUTOR_PROMPT_VERSION, model: model ?? undefined,
-      });
-      const used = await this.repository.messagesToday(userId, day);
-      return {
-        conversation_id: conversationId,
-        message_id: saved.id,
-        mode,
-        answer_markdown: body,
-        grounded,
-        citations,
-        suggested_followups: followups,
-        usage: { messages_left_today: Math.max(0, cap - used) },
-      };
-    };
-
     if (!picked.length) {
       const state = await this.repository.lessonIndexState(courseId, lessonId);
       const anyReadable = state.some((s) => s.chunk_count > 0);
-      return finish(anyReadable || keyword.length ? FALLBACK_NOT_COVERED : FALLBACK_NO_CONTENT, false, [], [], null);
+      return { body: anyReadable || keyword.length ? FALLBACK_NOT_COVERED : FALLBACK_NO_CONTENT, grounded: false, citations: [], followups: [], model: null };
     }
 
     const retrieved: RetrievedForCitation[] = picked.map((hit, i) => ({
@@ -245,10 +317,9 @@ export class TutorService {
       locator: hit.locator,
       text: hit.chunk_text,
     }));
-    const position = input.activeLocator ? positionLabel(input.activeLocator) : null;
     const user = tutorUserMessage({
-      courseTitle: String(access.lesson.course_name ?? ''),
-      lessonTitle: String(access.lesson.title ?? ''),
+      courseTitle: p.courseTitle,
+      lessonTitle: p.lessonTitle,
       chunks: picked.map((hit, i) => ({
         handle: retrieved[i].handle,
         contentType: hit.content_type,
@@ -257,10 +328,10 @@ export class TutorService {
         text: hit.chunk_text,
         suspicious: hit.suspicious,
       })),
-      history: history.map((t) => ({ role: t.role, text: t.body })),
-      position,
-      selection,
-      question,
+      history: p.history,
+      position: p.activeLocator ? positionLabel(p.activeLocator) : null,
+      selection: p.selection,
+      question: p.question,
     });
 
     // Per-model settings from the research (doc 07): no temperature, reasoning
@@ -275,7 +346,7 @@ export class TutorService {
         timeoutMs: this.cfg.tutor.timeoutMs,
         temperature: null,
         reasoning: reasoningOff(model),
-        usage: { organizationId: scope.organizationId, userId, feature: 'tutor' },
+        usage: { organizationId: scope.organizationId, userId, feature: p.feature },
       });
     let model = this.cfg.tutorModel;
     let reply = await call(model, false);
@@ -283,22 +354,16 @@ export class TutorService {
       model = this.cfg.tutorFallbackModel;
       reply = await call(model, true);
     }
-    if (!reply) {
-      await this.repository.refundMessage(userId, day);
-      this.logger.warn(`tutor model gave no answer org=${scope.organizationId}`);
-      throw new ServiceUnavailableException({ code: 'TUTOR_UPSTREAM', message: "The tutor didn't answer. Try again in a minute." });
-    }
+    if (!reply) return null;
 
     const grounded = groundAnswer(typeof reply.answer_markdown === 'string' ? reply.answer_markdown : '', retrieved);
-    if (!grounded.grounded) {
-      return finish(FALLBACK_NOT_COVERED, false, [], [], model);
-    }
-    return finish(grounded.answer, true, grounded.citations, cleanFollowups(reply.followups), model);
+    if (!grounded.grounded) return { body: FALLBACK_NOT_COVERED, grounded: false, citations: [], followups: [], model };
+    return { body: grounded.answer, grounded: true, citations: grounded.citations, followups: cleanFollowups(reply.followups), model };
   }
 
-  private async semantic(scope: OrgScope, userId: number, courseId: number, lessonIds: number[], lessonId: number, query: string) {
+  private async semantic(scope: OrgScope, userId: number, courseId: number, lessonIds: number[], lessonId: number, query: string, feature: string) {
     if (!this.embedder || !(await this.repository.hasVectorColumn())) return [];
-    const vectors = await this.embedder.embed([query], { organizationId: scope.organizationId, userId, feature: 'tutor' });
+    const vectors = await this.embedder.embed([query], { organizationId: scope.organizationId, userId, feature });
     if (!vectors?.[0]) return [];
     return this.repository.vectorSearch(scope, courseId, lessonIds, lessonId, vectors[0], 20);
   }

@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
-import type { OrgScope } from '@/database/org-scope';
+import { contentScope, type OrgScope } from '@/database/org-scope';
 
 export interface ChunkHit {
   id: number;
@@ -87,6 +87,27 @@ export class TutorRepository {
   }
 
   /** What the index holds for a lesson (+ course-wide resources), for the status read. */
+  /**
+   * Admin preview: a lesson the admin's org can read (its own or platform
+   * content) and every live lesson of its course, in any publish state.
+   */
+  async previewLesson(scope: OrgScope, lessonId: number): Promise<{
+    id: number; title: string; course_id: number; course_name: string; lesson_ids: number[];
+  } | null> {
+    const rows = await this.db.all<{ id: number; title: string; course_id: number; course_name: string }>(sql`
+      SELECT l.id, l.title, l.course_id, c.name AS course_name
+      FROM lessons l JOIN courses c ON c.id = l.course_id
+      WHERE l.id = ${lessonId} AND l.is_active = 1 AND ${contentScope('l', scope)}
+    `);
+    const lesson = rows[0];
+    if (!lesson) return null;
+    const ids = await this.db.all<{ id: number }>(sql`
+      SELECT l.id FROM lessons l JOIN course_modules cm ON cm.id = l.module_id
+      WHERE l.course_id = ${lesson.course_id} AND l.is_active = 1 AND cm.is_active = 1
+    `);
+    return { ...lesson, lesson_ids: ids.map((r) => Number(r.id)) };
+  }
+
   async lessonIndexState(courseId: number, lessonId: number) {
     const rows = await this.db.all<{ status: string; chunk_count: number; content_type: string; asset_ref: string }>(sql`
       SELECT status, chunk_count, content_type, asset_ref
