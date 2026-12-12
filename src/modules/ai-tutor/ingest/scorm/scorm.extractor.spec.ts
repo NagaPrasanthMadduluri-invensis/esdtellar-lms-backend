@@ -1,7 +1,8 @@
 import { citationLabel } from '@/common/tutor-content';
 
 import {
-  cmi5Fixture, h5pFixture, h5pInlineFixture, handBuiltFixture, launcherFixture, riseFixture, storylineFixture, tincanFixture,
+  cmi5Fixture, cmi5TemplatesFixture, h5pFixture, h5pInlineFixture, handBuiltFixture, ispringFixture, launcherFixture, lectoraFixture,
+  riseFixture, risePublishedFixture, storylineFixture, storylinePublishedFixture, tincanFixture, tincanFoldersFixture,
   type FixturePackage,
 } from '../../../../../test/fixtures/scorm-packages';
 import { chunkBlocks } from '../chunker';
@@ -187,5 +188,96 @@ describe('SCORM package reading (doc 08)', () => {
     const b = await run(storylineFixture());
     expect(a.contentHash).toMatch(/^[0-9a-f]{64}$/);
     expect(a.contentHash).toBe(b.contentHash);
+  });
+
+  describe('shapes seen in published packages (2026-12-12 sample check)', () => {
+    it('Storyline: message scenes are not slides; interactions, a question bank and the results slide are dropped; junk alt text skipped', async () => {
+      const fx = storylinePublishedFixture();
+      const x = await run(fx);
+      expect(x.tool).toBe('storyline');
+      // Message scenes are not numbered; quiz slides keep their numbers.
+      expect(labels(x)).toEqual(['Slide 1: Welcome', 'Slide 2: Stages of the kiln safety assessment']);
+      const text = chunkTexts(x).join('\n');
+      expect(text.match(/Kilns reach temperatures above one thousand degrees/g)).toHaveLength(1);
+      expect(text).toContain('Stage one: inspect the shelves for cracks.');
+      expectNoAnswers(x, fx);
+      // 1 question slide + 2 bank questions; the "Assessment" intro and the results slide are parts.
+      expect(x.leftOutReason).toBe('Left out 3 quiz questions and 2 other quiz parts (quiz pages, forms or results slides).');
+      expect(x.summary).toBe('Read 2 of 2 slides (Storyline).');
+      expect(x.partialReasons).toEqual([]);
+    });
+
+    for (const layout of ['scorm', 'web'] as const) {
+      it(`Rise (${layout} export): detected as Rise despite a Storyline block; scenario story only; sorting dropped; the block read with its question dropped`, async () => {
+        const fx = risePublishedFixture(layout);
+        // A web export has no manifest: the upload records its index.html as the entry point.
+        const x = await extractScorm(memorySource(fx.files), { ...INFO, entryPoint: layout === 'web' ? 'index.html' : null });
+        expect(x.tool).toBe('rise');
+        expect(labels(x)).toEqual(['Lesson 1: Your first day']);
+        const text = chunkTexts(x).join('\n');
+        expect(text).toContain('Clay must be wedged to push out air bubbles.');
+        expect(text).toContain('Rowan is preparing clay for the wheel.');
+        expect(text).toContain('What should Rowan do first?');
+        expect(text).toContain('Glazes turn to glass in the kiln.');
+        expectNoAnswers(x, fx);
+        // sorting 1 + Storyline block question 1 + quiz lesson 2.
+        expect(x.leftOutReason).toBe('Left out 4 quiz questions.');
+        // The quiz lesson is left out, not a lesson the tutor failed to read.
+        expect(x.summary).toBe('Read 1 of 1 lesson (Rise).');
+      });
+    }
+
+    it('cmi5 (ADL examples): AUs sharing one page are read once, one unit per titled template; the quiz template dropped; not a video', async () => {
+      const fx = cmi5TemplatesFixture();
+      const x = await run(fx);
+      expect(x.tool).toBe('html');
+      expect(labels(x)).toEqual(['Page 1: Kinds of rock', 'Page 2: Weathering']);
+      const text = chunkTexts(x).join('\n');
+      expect(text).toContain('Basalt forms when lava cools quickly.');
+      expect(text).toContain('Frost splits rock along its cracks.');
+      expectNoAnswers(x, fx);
+      expect(x.partialReasons).toEqual([]);
+    });
+
+    it('Tin Can (golf example): the other pages of a lone launch activity are read; the assessment template is not', async () => {
+      const fx = tincanFoldersFixture();
+      const x = await run(fx);
+      // The left-out assessment page keeps its number (2), like quiz slides do.
+      expect(labels(x)).toEqual(['Page 1: Lawn bowls', 'Page 3: The jack']);
+      expect(chunkTexts(x).join('\n')).toContain('The small white ball is called the jack.');
+      expectNoAnswers(x, fx);
+      expect(x.leftOutReason).toBe('Left out 1 quiz part (quiz pages, forms or results slides).');
+    });
+
+    it('Lectora: text boxes read from addInnerText strings; a page with question objects dropped', async () => {
+      const fx = lectoraFixture();
+      const x = await run(fx);
+      expect(x.tool).toBe('lectora');
+      expect(labels(x)).toEqual(['Page 2: Hive basics', 'Page 3: Smoke']);
+      const text = chunkTexts(x).join('\n');
+      expect(text).toContain('A colony has one queen.');
+      expect(text).toContain('Smoke calms the bees before you open the hive.');
+      expectNoAnswers(x, fx);
+      expect(x.leftOutReason).toBe('Left out 1 quiz question.');
+      expect(x.summary).toBe('Read 2 of 3 pages (Lectora).');
+    });
+
+    it('iSpring: slides and their text from the presentation info; a slide without text makes the read partial', async () => {
+      const x = await run(ispringFixture());
+      expect(x.tool).toBe('ispring');
+      expect(labels(x)).toEqual(['Slide 1: Welcome to the apiary', 'Slide 2: Seasons']);
+      expect(chunkTexts(x).join('\n')).toContain('Spring: the colony grows\nSummer: honey flow');
+      expect(x.summary).toBe('Read 2 of 3 slides (iSpring).');
+      expect(x.partialReasons).toEqual(['1 slide has no text the tutor can read (pictures, video or narration only).']);
+    });
+
+    it('the LMS wrapper\'s own pages (scormdriver, goodbye) are not course pages', async () => {
+      const fx = handBuiltFixture();
+      const files: Record<string, string> = { ...fx.files, 'assets/js/CPM.js': 'cp.model = {}', 'goodbye.html': '<p>Thank you for exiting the content.</p>' };
+      files['imsmanifest.xml'] = files['imsmanifest.xml'].replace('<file href="basics/clubs.html"/>', '<file href="basics/clubs.html"/><file href="goodbye.html"/>');
+      const x = await run({ files, forbidden: [...fx.forbidden, 'Thank you for exiting'] });
+      expectNoAnswers(x, { files, forbidden: ['Thank you for exiting'] });
+      expect(x.summary).toBe('Read 3 of 4 pages (Captivate).');
+    });
   });
 });

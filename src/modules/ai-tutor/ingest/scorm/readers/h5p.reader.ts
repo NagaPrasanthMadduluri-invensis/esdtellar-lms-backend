@@ -40,11 +40,13 @@ const QUESTION_LIBS = new Set([
   'H5P.SpeakTheWordsSet', 'H5P.Flashcards', 'H5P.Crossword', 'H5P.FindTheWords', 'H5P.SortParagraphs',
   'H5P.MultiMediaChoice', 'H5P.FreeTextQuestion', 'H5P.ExportableTextArea', 'H5P.Questionnaire',
   'H5P.SimpleMultiChoice', 'H5P.OpenEndedQuestion', 'H5P.InteractiveVideo', 'H5P.GuessTheAnswer',
+  'H5P.AdvancedBlanks', 'H5P.Dictation', 'H5P.ImageChoice', 'H5P.ImageSlider.Question', 'H5P.KewArCode', 'H5P.Memory',
+  'H5P.MemoryGame', 'H5P.PersonalityQuiz', 'H5P.BranchingQuestion', 'H5P.DragNDropQuestion', 'H5P.ImageMultipleHotspotQuestion',
 ]);
 /** Libraries that hold other content. */
-const CONTAINER_LIBS = new Set(['H5P.Column', 'H5P.Accordion']);
+const CONTAINER_LIBS = new Set(['H5P.Column', 'H5P.Accordion', 'H5P.ImageHotspots', 'H5P.Agamotto']);
 /** Libraries with nothing to read (media, shapes, navigation). */
-const SILENT_LIBS = new Set(['H5P.Shape', 'H5P.Video', 'H5P.Audio', 'H5P.GoToSlide', 'H5P.ContinuousText.Placeholder', 'H5P.TwitterUserFeed']);
+const SILENT_LIBS = new Set(['H5P.Shape', 'H5P.Video', 'H5P.Audio', 'H5P.GoToSlide', 'H5P.ContinuousText.Placeholder', 'H5P.TwitterUserFeed', 'H5P.Nil']);
 
 interface Walk {
   tally: ReaderContext['tally'];
@@ -89,6 +91,12 @@ function contentBlocks(lib: string, params: Obj, w: Walk, depth = 0): VisibleBlo
       return arr(params.content).flatMap((c) => child(c.content));
     case 'H5P.Accordion':
       return arr(params.panels).flatMap((p) => [...html(p.title), ...child(p.content)]);
+    case 'H5P.ImageHotspots':
+      // Seen in a published H5P set: hotspots[].header + content[] (Text, Image, Video).
+      return arr(params.hotspots).flatMap((h) => [...html(h.header), ...arr(h.content).flatMap(child)]);
+    case 'H5P.Agamotto':
+      // Image slider: items[].labelText, description and the image's alt text.
+      return arr(params.items).flatMap((it) => [...html(it.labelText), ...html(it.description), ...child(it.image)]);
     case 'H5P.Dialogcards': {
       const out: VisibleBlock[] = [...html(params.title), ...html(params.description)];
       for (const d of arr(params.dialogs)) {

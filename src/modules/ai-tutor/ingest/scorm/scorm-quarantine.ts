@@ -37,16 +37,34 @@ export function holdsAnswerKey(value: unknown, depth = 0): boolean {
   return Object.values(value as Record<string, unknown>).some((v) => holdsAnswerKey(v, depth + 1));
 }
 
-/** Files never read: question*, quiz*, assessment*, test*, exam*, answer* (by base name). */
+/**
+ * Files never read: question*, quiz*, assessment*, test*, exam*, answer* (by
+ * base name). quiz / question / assessment / answer also match glued to
+ * another word ("assessmenttemplate.html" in the Tin Can golf example);
+ * test / exam only as a word ("testimonials.html", "example.html" are content).
+ */
 export function isQuizFileName(path: string): boolean {
   const base = path.split('/').pop() ?? path;
-  return /^(?:questions?|quiz(?:zes)?|assessments?|tests?|exams?|answers?)(?:[^a-z]|$)/i.test(base);
+  return /^(?:question|quiz|assessment|answer)/i.test(base) || /^(?:tests?|exams?)(?:[^a-z]|$)/i.test(base);
 }
 
 /** SCO / unit titles that name a quiz. */
 export function isQuizTitle(title: string | null | undefined): boolean {
   if (!title) return false;
   return /\b(?:quiz(?:zes)?|tests?|exams?|assessments?|knowledge\s*checks?|post[\s-]?tests?|pre[\s-]?tests?|final\s+check|check\s+your\s+(?:knowledge|understanding))\b/i.test(title);
+}
+
+/**
+ * A title that names ONLY a quiz ("Assessment", "Final quiz", "Knowledge
+ * check 2", "Post-test"), for slides and lessons inside a tool's course. A
+ * title that merely mentions the word is content: "Phases of the Micro
+ * Assessment" and "Transparency Assessments" are lessons about assessments
+ * (seen in published Storyline courses).
+ */
+export function isQuizOnlyTitle(title: string | null | undefined): boolean {
+  if (!title) return false;
+  const t = title.replace(/<[^>]*>/g, ' ').replace(/[\s:.\-–—#()]+/g, ' ').trim();
+  return /^(?:(?:final|module|lesson|unit|course|end of (?:course|module|lesson))(?:\s+\d+)?\s+)?(?:quiz(?:zes)?|tests?|exams?|assessments?|knowledge\s*checks?|post\s?tests?|pre\s?tests?|final\s+check|check\s+your\s+(?:knowledge|understanding))(?:\s+(?:\d+|[ivx]+|questions?))?$/i.test(t);
 }
 
 /** class / id values that mark quiz markup in a page. */
@@ -60,6 +78,18 @@ export class QuizTally {
   questions = 0;
   /** Other quiz parts dropped whole: quiz SCOs, quiz pages, forms, results slides. */
   parts = 0;
+  private readonly files = new Set<string>();
+
+  /**
+   * A quiz page / file left out: counted once however many SCOs list it, as
+   * its questions when they are known, else as one quiz part.
+   */
+  quizFile(path: string, questions = 0): void {
+    if (this.files.has(path)) return;
+    this.files.add(path);
+    if (questions > 0) this.questions += questions;
+    else this.parts++;
+  }
 
   get total(): number {
     return this.questions + this.parts;

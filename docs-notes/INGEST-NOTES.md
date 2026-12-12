@@ -145,7 +145,7 @@ expressions and `${…}` templates refused), then `JSON.parse`d or base64-decode
      `<script>`, `<style>`, `<noscript>`, `<template>`, `<svg>`, `<iframe>`, `<object>`, `<head>`, buttons,
      selects, comments, elements hidden by `hidden` / `aria-hidden` / `display:none` / `visibility:hidden`.
      Kept: headings (own block), paragraphs, lists, tables (pipe rows), image alt text. Also the fallback
-     for Captivate / iSpring / Lectora / video packages and for tool data that cannot be parsed.
+     for Lectora / video packages and for tool data that cannot be parsed (Captivate is `unsupported`).
 4. Quarantine — on the structured data, before any text is flattened; every dropped item counted once in
    `quarantined_blocks` (`scorm-quarantine.ts`). When in doubt, drop.
    - Package: SCOs/AUs whose URL is remote are never fetched; SCOs titled quiz / test / exam / assessment /
@@ -203,14 +203,47 @@ expressions and `${…}` templates refused), then `JSON.parse`d or base64-decode
    the reconcile deletes cached reads of deleted packages and of older reader versions. `content_hash` on the
    source = sha256 over every file read (path + bytes).
 
+Checked against real packages (reader `s2`, 2026-12-12). 22 free public packages (Rustici golf 1.2/2004,
+Tin Can golf, ADL CATAPULT cmi5, three Rise courses, three Storyline 3.13–3.73 courses, four H5P, iSpring
+Player SDK sample, two Captivate 11.x, one Lectora) were read by a local harness; no package content is
+committed — fixtures are synthetic copies of the shapes. What the real files showed:
+- Storyline: message/prompt scenes are `isMessageScene: true` with no slide file (skipped, not "missing").
+  A question slide carries `interactions: [{kind:'interaction', lmsId:'MultiChoice', choices:[{lmstext}]}]`
+  on its `data.js` entry (the slide's own lmsId is just `SlideN`). Question banks are `slideBank.slides`,
+  drawn by a scene's `slidedraws` (counted as questions). Results slides are found by the actions
+  `setquizcomplete` / `resetquiz` / `setdrawreview` in the slide file. Text is `altText` in `data.vectorData`;
+  default shape names, file names, `%var%` / `^%^` references and "Page 2 of 13" are junk and dropped. No
+  notes or caption keys were present in any sample. Only titles that are just a quiz word ("Final quiz",
+  "Lesson 6: Quiz") drop a slide; "Phases of the assessment" is content.
+- Rise: data is `__resolveJsonp("course:und","<base64>")` in `locales/und.js` — in `scormcontent/` (SCORM
+  export) or at the root next to `lib/rise/` (web export; detected as Rise before Storyline). Quiz lessons are
+  `type: 'quiz'`. Scenario blocks keep choices in `slides[].responses[]` (dropped; only slide titles and
+  descriptions are read). Sorting blocks (`piles`, `items[].pileId`) are questions. A Storyline block is
+  `family: '360'` with `items[].media.storyline.src = "<id>/story.html"`; its published course in
+  `assets/<id>/` is read with the Storyline reader.
+- H5P: also question libraries AdvancedBlanks, Dictation, ImageChoice, ImageSlider question, Memory,
+  PersonalityQuiz, BranchingQuestion, DragNDrop, ImageMultipleHotspotQuestion; ImageHotspots and Agamotto are
+  read as containers; H5P.Nil is silent.
+- iSpring (`readers/ispring.reader.ts`): the launch page holds `var presInfo = "<base64 zlib JSON>"`
+  (inflated with a size cap); `s[]` = slides, `t` title, `x` text lines. Slides with an answer key or a
+  quiz-only title are dropped.
+- Captivate 11.x: `CPM.js` is a JS object literal (not JSON) with mostly empty `accstr`; `project.txt` has no
+  slide text. No reader: status is `unsupported` with a Captivate reason (the old fallback read only
+  `goodbye.html`).
+- Lectora: text boxes are `textN.addInnerText('…')` calls (read through the literal scanner, aria-hidden
+  copies removed). Pages with `ObjInline('qu…' | 'combo…' …)`, `new ObjQuestion`/`ObjTest` or trivantis test
+  scripts are quiz pages (one count per question id).
+- Plain HTML: wrapper pages (`scormdriver/`, `lms/`, goodbye / blank / aicccomm pages) are never units. A page
+  with 2 or more titled `<script type="text/template">` screens (CATAPULT cmi5) gives one unit per screen;
+  quiz screens are dropped. When a single SCO lists no files (Tin Can golf) the package's other pages are
+  read as its units. The video rule now also needs ≤ 600 characters of visible text.
+
 Not done yet (doc 08 build order 5–10): narration / audio transcription; captions inside video packages;
-sandboxed rendering + vision OCR for image-only slides; iSpring, Captivate (classic and 12+), Lectora,
-dominKnow, Gomo readers (page text only today); deep links into a slide or SCO (needs every SCO's href stored
-and a player that can launch one); Rise block-level sub-labels ("› Accordion: Lawful bases"). Unverified until
-real packages are tested: Storyline notes/caption keys and current-build text keys (`altText` assumed), Rise
-quiz-lesson JSON and caption keys, the exact base64/JSON wrappers of current Rise builds, H5P exporters other
-than the documented `h5p.json`/`H5PIntegration` shapes. Fixtures (hand-made, `test/fixtures/scorm-packages.ts`)
-follow doc 08's documented formats only.
+sandboxed rendering + vision OCR for image-only slides; Captivate (classic and 12+), dominKnow, Gomo, Elucidat
+readers; deep links into a slide or SCO (needs every SCO's href stored and a player that can launch one); Rise
+block-level sub-labels ("› Accordion: Lawful bases"). Still unverified: Storyline notes/caption keys (none in
+the samples), iSpring quiz/notes keys and current iSpring Suite output, Lectora question types beyond
+`ObjInline`, Rise audio captions, H5P SCORM exports with inline `H5PIntegration`.
 
 #### Running without pgvector (production today) and the later backfill
 

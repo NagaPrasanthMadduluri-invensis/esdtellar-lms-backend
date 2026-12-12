@@ -7,7 +7,7 @@ import type { PackageFiles } from './package-files';
 import type { QuizTally } from './scorm-quarantine';
 
 /** Bumped when a SCORM reader changes what it produces: every package is read again. */
-export const SCORM_READER_VERSION = 's1';
+export const SCORM_READER_VERSION = 's2';
 
 /** The authoring tool, detected statically from file names and data markers (doc 08 step 1). */
 export type ScormTool =
@@ -40,4 +40,6 @@ export interface ReaderContext {
   /** The SCO the tool's content belongs to. */
   sco: ManifestSco;
   tally: QuizTally;
+  /** Generic reader only: the SCO is the package's only one and lists no files, so read its other pages too. */
+  siblingPages?: boolean;
 }
