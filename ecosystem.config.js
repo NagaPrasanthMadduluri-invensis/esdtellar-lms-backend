@@ -60,9 +60,11 @@ module.exports = {
       instances: 1,
       exec_mode: 'fork',
       autorestart: true,
-      // The worker holds one database pool of 2 and renders HTML. If it is
-      // over 300M something is leaking.
-      max_memory_restart: '300M',
+      // The worker also reads course content for the AI tutor (ffmpeg output,
+      // audio parts and video frames in memory): 460M was seen in production
+      // on 2026-12-13 while reading videos, and the old 300M cap restarted it
+      // mid-job in a loop. Above 1G something is leaking.
+      max_memory_restart: '1024M',
       /**
        * Long enough for the in-flight SES call to finish. On SIGTERM the
        * drain sets its `stopping` flag, completes the message it is
