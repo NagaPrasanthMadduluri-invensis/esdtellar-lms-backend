@@ -831,6 +831,11 @@ export class HrIntegrationsService implements OnModuleInit, OnModuleDestroy {
       seatsRemaining: scopeSeats.remaining,
       skip: new Set(result.skipped),
       requireJobRole: true,
+      // Direct HR imports store "<system>:<id>"; anything else came from the HRIS Hub.
+      hubSource: (hubId) => {
+        const system = hubId.includes(':') ? hrProvider(hubId.slice(0, hubId.indexOf(':'))) : null;
+        return system?.name ?? (hubId.includes(':') ? null : 'the HRIS Hub');
+      },
     });
     return { plan, people, provider, employees, lists, overrides };
   }
