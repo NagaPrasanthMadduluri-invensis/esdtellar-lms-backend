@@ -26,6 +26,9 @@ import { launcherFixture, riseFixture, storylineFixture, type FixturePackage } f
 import { dbQuery, fixtures, newPerson, signIn, type Agent } from './helpers';
 import { assign, buildCourse } from './support/2';
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const fakeAi: { requests: () => Array<{ url: string; body: Record<string, any> }> } = require('./fake-ai');
+
 type ChunkRow = { organization_id: number; course_id: number; lesson_id: number; asset_ref: string; content_type: string; locator: Record<string, unknown>; heading: string | null; chunk_text: string };
 type SourceRow = { status: string; status_reason: string | null; chunk_count: number; quarantined_blocks: number; content_hash: string | null };
 
@@ -122,7 +125,9 @@ describe('AI tutor: SCORM package reading', () => {
     const src = await sourceOf(ref);
     expect(src).toEqual(expect.objectContaining({
       status: 'partial', chunk_count: 2, quarantined_blocks: 3,
-      status_reason: 'Read 2 of 3 slides (Storyline). 1 slide has no text the tutor can read (pictures, video or narration only). '
+      // TUTOR_VISION_ENABLED is unset in e2e: the picture slide and its narration say why they weren't read.
+      status_reason: 'Read 2 of 3 slides (Storyline). 1 slide has no text the tutor can read (pictures, video or narration only); '
+        + "its pictures and 1 narration file weren't read: reading pictures and narration is switched off on this server. "
         + 'Left out 2 quiz questions and 1 other quiz part (quiz pages, forms or results slides).',
     }));
     expect(src.content_hash).toMatch(/^[0-9a-f]{64}$/);
@@ -132,7 +137,7 @@ describe('AI tutor: SCORM package reading', () => {
       asset_ref: ref, content_type: 'scorm', label: 'SCORM package', status: 'partial',
       readable_count: 2, readable_unit: 'slides', quarantined_blocks: 3,
     })]);
-    expect(r.body.summary).toBe('The tutor can read 2 slides · 3 left out (quiz) · 1 item read in part');
+    expect(r.body.summary).toBe('The tutor can read 2 slides · 3 left out (quiz) · 1 item read in part · 2 pictures or recordings not read (switched off)');
 
     // A learner's tutor cites the slide by name, with the unit in the citation JSON.
     const person = await newPerson(adminA, fx.A);
@@ -140,7 +145,9 @@ describe('AI tutor: SCORM package reading', () => {
     const me = await signIn(app, person);
     const [pub] = await dbQuery<{ public_id: string }>('SELECT public_id FROM lessons WHERE id = $1', [lesson.id]);
     const status = await me.get(`/api/learner/ai/tutor/lessons/${pub.public_id}/status`).expect(200);
-    expect(status.body.can_read).toEqual([{ content_type: 'scorm', label: 'Course package' }]);
+    expect(status.body.can_read).toEqual([{
+      content_type: 'scorm', label: 'Course package', status: 'partial', status_reason: src.status_reason, read_by: 'text',
+    }]);
     const ask = await me.post('/api/learner/ai/tutor/messages').send({
       lesson_id: pub.public_id, course_id: c.publicId, page_context: 'learning', user_message: 'When do I call the shift lead?',
     }).expect(200);
@@ -149,6 +156,37 @@ describe('AI tutor: SCORM package reading', () => {
       content_type: 'scorm', label: 'Slide 2: Escalation steps',
       locator_json: expect.objectContaining({ unit_kind: 'slide', unit_index: 2, unit_title: 'Escalation steps', sco_id: 'ITEM-1' }),
     }));
+
+    // The SCORM place (the runtime's bookmark and the open SCO) is accepted and
+    // puts that slide first; the model is told "Slide 1 of the course package".
+    const before = fakeAi.requests().length;
+    const placed = await me.post('/api/learner/ai/tutor/messages').send({
+      lesson_id: pub.public_id, course_id: c.publicId, page_context: 'learning', user_message: 'What does this slide say?',
+      active_locator: { scorm_slide: 'slide_1\u0007', sco_id: 'ITEM-1' },
+    }).expect(200);
+    expect(placed.body.citations[0]).toEqual(expect.objectContaining({ label: 'Slide 1: Welcome' }));
+    const prompt = fakeAi.requests().slice(before).find((x) => x.body?.response_format?.json_schema?.name === 'tutor_answer');
+    const user = prompt!.body.messages.find((m: { role: string }) => m.role === 'user').content as string;
+    expect(user).toContain('Slide 1 of the course package');
+    expect(user).not.toContain('slide_1');
+    await me.post('/api/learner/ai/tutor/messages').send({
+      lesson_id: pub.public_id, course_id: c.publicId, page_context: 'learning', user_message: 'Hi',
+      active_locator: { sco_id: 'bad id <x>' },
+    }).expect(400);
+  });
+
+  it('while a package is still being read, the learner status says what is happening', async () => {
+    const pkg = await upload(storylineFixture(), 'Still reading');
+    const c = await buildCourse(adminA, { lessons: 0 });
+    const lesson = await scormLesson(c.moduleId, pkg.id);
+    const ref = `lesson:${lesson.id}:scorm`;
+    await dbQuery("UPDATE ai_content_sources SET status = 'running', status_reason = 'Reading the package now.' WHERE asset_ref = $1", [ref]);
+    const person = await newPerson(adminA, fx.A);
+    await assign(adminA, c.id, [person.id]);
+    const me = await signIn(app, person);
+    const [pub] = await dbQuery<{ public_id: string }>('SELECT public_id FROM lessons WHERE id = $1', [lesson.id]);
+    const status = await me.get(`/api/learner/ai/tutor/lessons/${pub.public_id}/status`).expect(200);
+    expect(status.body).toEqual(expect.objectContaining({ available: false, reason_code: 'TUTOR_NOT_READY', status_reason: 'Reading the package now.', can_read: [] }));
   });
 
   it('a second lesson using the same package reads it from the cache', async () => {

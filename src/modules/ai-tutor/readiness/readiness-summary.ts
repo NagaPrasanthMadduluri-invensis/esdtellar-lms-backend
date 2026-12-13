@@ -1,7 +1,13 @@
 /**
  * Plain-language tutor readiness for admins (v2 docs/ai-tutor/02 §9:
  * "The tutor can read: 12 pages · left out: 2 pages (answer key)"). Pure.
+ *
+ * Pictures and narration (vision / transcription) are counted from each
+ * source's `read_facts`: "6 read from pictures · 4 with narration
+ * transcribed · 3 pictures or recordings not read (switched off)".
  */
+import { UNREAD_WORDS, type ReadFacts, type UnreadWhy } from '../ingest/vision/vision.types';
+
 
 export interface ReadinessSourceFacts {
   assetRef: string;
@@ -17,6 +23,10 @@ export interface ReadinessSourceFacts {
   /** Slides / pages / lessons read inside a SCORM package, and their kind (null when mixed). */
   units?: number;
   unitKind?: string | null;
+  /** Pictures read as standalone images (image lessons and files). */
+  pictures?: number;
+  /** What vision / transcription read and what is still unread. */
+  readFacts?: ReadFacts | null;
   /** From the owning row, for the label. */
   documentName?: string | null;
   fileName?: string | null;
@@ -83,6 +93,8 @@ export function readinessSummary(sources: ReadinessSourceFacts[], scope = 'this 
   if (sections) units.push(plural(sections, 'section'));
   if (minutes) units.push(`${plural(minutes, 'minute')} of captions`);
   if (videoMinutes) units.push(`${plural(videoMinutes, 'minute')} of video`);
+  const pictures = readable.reduce((n, s) => n + (s.pictures ?? 0), 0);
+  if (pictures) units.push(plural(pictures, 'picture'));
   if (!units.length && readable.length) units.push(plural(readable.reduce((n, s) => n + s.chunkCount, 0), 'passage'));
 
   const head = units.length
@@ -105,8 +117,63 @@ export function readinessSummary(sources: ReadinessSourceFacts[], scope = 'this 
   if (failed) tail.push(`${plural(failed, 'item')} failed`);
   const partial = count((s) => s.status === 'partial');
   if (partial) tail.push(`${plural(partial, 'item')} read in part`);
+  const vision = sources.reduce((n, s) => n + (s.readFacts?.vision ?? 0), 0);
+  if (vision) tail.push(`${vision} read from pictures`);
+  const speech = sources.reduce((n, s) => n + (s.readFacts?.speech ?? 0), 0);
+  if (speech) tail.push(`${speech} with narration transcribed`);
+  const unread = sources.reduce((n, s) => n + (s.readFacts?.unread ?? 0), 0);
+  if (unread) {
+    const whys = [...new Set(sources.map((s) => (s.readFacts?.unread ? s.readFacts.unreadWhy : null)).filter((w): w is UnreadWhy => !!w))];
+    tail.push(`${plural(unread, 'picture or recording', 'pictures or recordings')} not read${whys.length ? ` (${whys.map((w) => SHORT_WHY[w]).join(', ')})` : ''}`);
+  }
   const flagged = sources.reduce((n, s) => n + s.suspiciousBlocks, 0);
   if (flagged) tail.push(`${plural(flagged, 'passage')} flagged as possible instructions to an AI`);
 
   return [head, ...tail].join(' · ');
+}
+
+/** Why pictures / recordings are unread, in two or three words for the summary line. */
+export const SHORT_WHY: Record<UnreadWhy, string> = {
+  off: 'switched off',
+  budget: 'monthly allowance used up',
+  limit: 'over the limit',
+  too_large: 'too large',
+  format: 'format not supported',
+  failed: 'retried tonight',
+  later: 'still reading',
+  not_set_up: 'not set up on this server',
+  missing: 'files missing',
+};
+
+/** The admin card's per-source counts of vision / transcription, with the full reason. */
+export function mediaCounts(f: ReadFacts | null | undefined): {
+  read_by_vision: number;
+  read_by_speech: number;
+  not_read: number;
+  not_read_reason: string | null;
+} {
+  return {
+    read_by_vision: f?.vision ?? 0,
+    read_by_speech: f?.speech ?? 0,
+    not_read: f?.unread ?? 0,
+    not_read_reason: f?.unread && f.unreadWhy ? `Not read: ${UNREAD_WORDS[f.unreadWhy]}.` : null,
+  };
+}
+
+/** How a source was read, for the admin card and the learner panel. */
+export type ReadBy = 'text' | 'captions' | 'speech_screen' | 'vision';
+
+/**
+ * `read_by`: 'vision' when any of it came from the picture reader (an image,
+ * scanned PDF pages, picture-only slides); 'captions' for a lesson's caption
+ * file; 'speech_screen' for a video or audio file read from its own speech
+ * (and screen), or a package read only from its narration; else 'text'. Null
+ * while nothing is read.
+ */
+export function readBy(s: { assetRef: string; contentType: string; chunkCount: number; readFacts?: ReadFacts | null }): ReadBy | null {
+  if (s.chunkCount <= 0) return null;
+  if ((s.readFacts?.vision ?? 0) > 0 || s.contentType === 'image') return 'vision';
+  if (s.assetRef.endsWith(':captions')) return 'captions';
+  if (s.contentType === 'video' || s.contentType === 'audio' || (s.readFacts?.speech ?? 0) > 0) return 'speech_screen';
+  return 'text';
 }

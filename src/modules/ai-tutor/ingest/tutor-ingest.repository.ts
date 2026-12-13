@@ -363,6 +363,27 @@ export class TutorIngestRepository {
     `);
   }
 
+  /** A read in progress says how far it got (status stays 'running'). */
+  async markProgress(assetRefValue: string, reason: string): Promise<void> {
+    await this.db.run(sql`
+      UPDATE ai_content_sources SET status = 'running', status_reason = ${reason}, updated_at = now() WHERE asset_ref = ${assetRefValue}
+    `);
+  }
+
+  /**
+   * Sources whose pictures / narration should be read again: held by the
+   * monthly allowance, failed at the model, or (once switched on) switched off.
+   */
+  async sourceRefsToRetry(kinds: Array<'off' | 'budget' | 'failed'>): Promise<string[]> {
+    if (!kinds.length) return [];
+    const rows = await this.db.all<{ asset_ref: string }>(sql`
+      SELECT asset_ref FROM ai_content_sources
+      WHERE read_facts->>'retry' IN ${textList(kinds)} AND status NOT IN ('queued', 'running')
+      ORDER BY id
+    `);
+    return rows.map((r) => r.asset_ref);
+  }
+
   /** Sources reading (or last read) the bytes with this content hash. */
   async sourceRefsByHash(contentHash: string): Promise<string[]> {
     const rows = await this.db.all<{ asset_ref: string }>(sql`
@@ -380,11 +401,11 @@ export class TutorIngestRepository {
   }
 
   /** Cached package reads of packages since deleted, or from an older reader. */
-  async deleteStaleScormCache(currentExtractor: string): Promise<number> {
+  async deleteStaleScormCache(currentExtractors: string[]): Promise<number> {
     const rows = await this.db.all(sql`
       DELETE FROM ai_asset_cache c
       WHERE c.extractor LIKE 'scorm-reader@%'
-        AND (c.extractor <> ${currentExtractor}
+        AND (c.extractor NOT IN ${textList(currentExtractors)}
              OR NOT EXISTS (SELECT 1 FROM scorm_packages p WHERE 'scorm:' || p.storage_prefix = c.content_hash))
       RETURNING c.content_hash
     `);

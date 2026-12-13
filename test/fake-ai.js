@@ -82,6 +82,31 @@ function frames(parsed) {
   return { frames: labels.map((t, i) => ({ t, ...(SCREENS[i] || { kind: 'slide', on_screen_text: `Slide at ${t}`, visual: '' }) })) };
 }
 
+/**
+ * Picture reading (tutor vision): each "Picture N" label is followed by its
+ * image. A test controls what a picture "says" by putting `E2E-TEXT:<text>\0`
+ * in its bytes (after a PNG's IEND, for example); `E2E-KEY` makes it an
+ * answer key. Anything else (a PDF page drawn by the server) reads as a
+ * scanned page.
+ */
+const SCANNED = { kind: 'scan', on_screen_text: 'Hand hygiene\nWash hands for twenty seconds before every task.', visual: 'A printed page with a heading and one paragraph.' };
+function pictures(parsed) {
+  const user = (parsed.messages || []).find((m) => m.role === 'user');
+  const parts = Array.isArray(user && user.content) ? user.content : [];
+  const out = [];
+  parts.forEach((p, i) => {
+    if (p.type !== 'text' || !/^Picture \d+$/.test(p.text)) return;
+    const img = parts[i + 1];
+    const url = (img && img.type === 'image_url' && img.image_url && img.image_url.url) || '';
+    const bytes = Buffer.from(url.replace(/^data:[^,]*,/, ''), 'base64').toString('latin1');
+    const text = (bytes.match(/E2E-TEXT:([^\0]{1,400})\0/) || [])[1];
+    if (/E2E-KEY/.test(bytes)) out.push({ label: p.text, kind: 'slide', on_screen_text: 'Answer key\nQ1: C', visual: '' });
+    else if (text) out.push({ label: p.text, kind: 'slide', on_screen_text: text.replace(/\\n/g, '\n'), visual: 'A slide with a heading and short text.' });
+    else out.push({ label: p.text, ...SCANNED });
+  });
+  return { pictures: out };
+}
+
 function start(port) {
   const server = http.createServer((req, res) => {
     let body = '';
@@ -121,6 +146,7 @@ function start(port) {
         out.followups = ['What comes next?'];
       }
       if (parsed.response_format?.json_schema?.name === 'frames') Object.assign(out, frames(parsed));
+      if (parsed.response_format?.json_schema?.name === 'pictures') Object.assign(out, pictures(parsed));
       const content = JSON.stringify(out);
       res.end(JSON.stringify({ id: 'e2e', choices: [{ message: { role: 'assistant', content } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
     });

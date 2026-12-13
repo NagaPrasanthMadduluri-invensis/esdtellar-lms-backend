@@ -33,6 +33,7 @@ import { findCalls } from '../js-literal';
 import { dirOf } from '../package-files';
 import { isQuizFileName, isQuizMarker, isQuizOnlyTitle } from '../scorm-quarantine';
 import type { ReaderContext, ReaderOutput, ScormUnit } from '../scorm.types';
+import { pageMedia, unitMedia } from '../unit-media';
 
 const PAGE = /\.(?:html?|xhtml)$/i;
 /** The LMS wrapper's pages, not the course's. */
@@ -66,6 +67,20 @@ function lectoraText(html: string): VisibleBlock[] | null {
     if (markup) blocks.push(...visibleText(markup.replace(/\saria-hidden\s*=\s*(["'])true\1/gi, '')).blocks);
   }
   return blocks;
+}
+
+/**
+ * Lectora's pictures and sounds: file names given as string literals to its
+ * page objects (`new ObjImage('image12', …, 'images/chart.png', …)`, audio
+ * objects). Only quoted relative file names are taken; nothing is run.
+ */
+function lectoraMedia(html: string): string[] {
+  const out: string[] = [];
+  for (const m of html.matchAll(/(['"])([^'"\s<>]{1,200}\.(?:png|jpe?g|gif|webp|mp3|m4a|wav|ogg))\1/gi)) {
+    const ref = m[2];
+    if (!/^[a-z][a-z0-9+.-]*:|^\/\//i.test(ref) && !out.includes(ref)) out.push(ref);
+  }
+  return out;
 }
 
 export async function readHtml(ctx: ReaderContext): Promise<ReaderOutput> {
@@ -118,7 +133,8 @@ export async function readHtml(ctx: ReaderContext): Promise<ReaderOutput> {
     const lectora = lectoraText(html);
     const v = visibleText(html, { templates: true });
     tally.parts += v.quizParts;
-    units.push({ scoId: sco.scoId, scoTitle: sco.title, kind: 'page', index: n, title: v.title, blocks: lectora ?? v.blocks });
+    const media = lectora ? unitMedia(files, lectoraMedia(html), [dirOf(page), '']) : pageMedia(files, page, v.media);
+    units.push({ scoId: sco.scoId, scoTitle: sco.title, kind: 'page', index: n, title: v.title, blocks: lectora ?? v.blocks, media });
   }
   const partialReasons = missing
     ? [`${missing} ${missing === 1 ? 'page' : 'pages'} the package lists ${missing === 1 ? 'is' : 'are'} missing from it.`]

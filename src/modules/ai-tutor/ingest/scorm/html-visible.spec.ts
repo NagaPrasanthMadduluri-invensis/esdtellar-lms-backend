@@ -43,4 +43,12 @@ describe('visible text of untrusted package HTML', () => {
     expect(snippetText('Plain text, no tags')).toBe('Plain text, no tags');
     expect(snippetText('<p>One</p><ul><li>Two</li></ul>')).toBe('One\n- Two');
   });
+
+  it('lists the visible local pictures and sounds of a page, never hidden or remote ones', () => {
+    const v = visibleText(`<body><img src="img/a.png"><div hidden><img src="img/hidden.png"></div>
+      <img src="https://cdn.example/x.png"><audio src="snd/n.mp3"></audio><video><source src="v/clip.mp4"></video>
+      <audio><source src="snd/m.ogg"></audio><img src="img/a.png"></body>`);
+    expect(v.media).toEqual({ images: ['img/a.png'], audio: ['snd/n.mp3', 'snd/m.ogg'] }); // a video's source is not narration
+    expect(v.media.images).not.toContain('img/hidden.png');
+  });
 });

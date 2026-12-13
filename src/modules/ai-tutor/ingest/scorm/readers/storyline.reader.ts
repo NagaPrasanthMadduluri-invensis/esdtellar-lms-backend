@@ -43,6 +43,7 @@ import { dirOf, joinPath } from '../package-files';
 import { holdsAnswerKey, isQuizOnlyTitle } from '../scorm-quarantine';
 import { storylineDataPath } from '../detect';
 import type { ReaderContext, ReaderOutput, ScormUnit } from '../scorm.types';
+import { mediaStrings, unitMedia } from '../unit-media';
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -183,6 +184,44 @@ export function slideText(slide: Obj): { lines: string[]; notes: string | null }
 }
 
 /**
+ * `assetLib` entries of data.js (`{ id, url }`), so a slide object that names
+ * its picture or sound by `assetId` can be resolved (shape unverified on real
+ * packages; slide files seen so far carry the `url` itself).
+ */
+function assetLibrary(data: Obj): Map<string, string> {
+  const lib = new Map<string, string>();
+  for (const key of ['assetLib', 'assetlib', 'assets']) {
+    const list = Array.isArray(data[key]) ? (data[key] as unknown[]).filter(isObj) : [];
+    for (const a of list) {
+      const id = a.id ?? a.assetId;
+      const url = str(a.url) ?? str(a.src) ?? str(a.path);
+      if ((typeof id === 'string' || typeof id === 'number') && url) lib.set(String(id), url);
+    }
+  }
+  return lib;
+}
+
+/** Picture / sound references of one slide: file names in its data, and `assetId`s through the library. */
+function slideMediaRefs(slide: Obj | null, raw: Obj, lib: Map<string, string>): string[] {
+  const refs = [...mediaStrings(slide), ...mediaStrings(raw)];
+  const walk = (v: unknown, depth: number) => {
+    if (depth > 60 || !v || typeof v !== 'object') return;
+    if (Array.isArray(v)) {
+      for (const x of v) walk(x, depth + 1);
+      return;
+    }
+    for (const [k, val] of Object.entries(v as Obj)) {
+      if (/^assetid$/i.test(k) && (typeof val === 'string' || typeof val === 'number')) {
+        const url = lib.get(String(val));
+        if (url && !refs.includes(url)) refs.push(url);
+      } else walk(val, depth + 1);
+    }
+  };
+  if (lib.size) walk(slide, 0);
+  return refs;
+}
+
+/**
  * Read a Storyline course. `dataPath` defaults to the package's own
  * `html5/data/js/data.js`; Rise passes the data file of a Storyline block it
  * embeds (`scormcontent/assets/<id>/html5/data/js/data.js`).
@@ -196,6 +235,9 @@ export async function readStoryline(ctx: ReaderContext, dataPath = storylineData
   if (!slides.length) return { found: false, units: [], partialReasons: [] };
 
   const jsDir = dirOf(dataPath);
+  // story.html's folder: Storyline writes media URLs relative to it ("story_content/…").
+  const storyDir = dirOf(dirOf(dirOf(jsDir)));
+  const lib = assetLibrary(data);
   const units: ScormUnit[] = [];
   let missing = 0;
   tally.questions += bankQuestions(data);
@@ -227,6 +269,7 @@ export async function readStoryline(ctx: ReaderContext, dataPath = storylineData
     units.push({
       scoId: sco.scoId, scoTitle: sco.title, kind: 'slide', index: i + 1,
       title: s.title, toolRef: s.id, blocks,
+      media: unitMedia(files, slideMediaRefs(slide, s.raw, lib), [storyDir, jsDir]),
     });
   }
   const partialReasons = missing

@@ -202,3 +202,24 @@ export async function cutParts(opts: {
   }
   return out;
 }
+
+/**
+ * One local sound file (a package's narration: mp3, m4a, wav …) → the mono
+ * 16 kHz 48 kbps MP3 the speech models are sent, at most `maxSeconds` long.
+ * Returns the file's own duration (null when ffmpeg can't tell) and whether
+ * it was cut. Throws `MediaOpenError` when it holds no sound.
+ */
+export async function toSpeechMp3(opts: {
+  ffmpegPath: string;
+  input: string;
+  output: string;
+  maxSeconds: number;
+  timeoutMs?: number;
+}): Promise<{ durationSeconds: number | null; truncated: boolean }> {
+  const info = await probe(opts.ffmpegPath, opts.input, opts.timeoutMs ?? 60_000);
+  if (!info.hasAudio) throw new MediaOpenError('no sound in the file');
+  const r = await run(opts.ffmpegPath, ['-hide_banner', '-nostdin', '-v', 'error', '-i', opts.input, '-t', String(opts.maxSeconds),
+    '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'libmp3lame', '-b:a', '48k', '-y', opts.output], { timeoutMs: opts.timeoutMs ?? 120_000 });
+  if (r.code !== 0) throw new MediaOpenError(lastLine(r.stderr) || 'could not convert the sound');
+  return { durationSeconds: info.durationSeconds, truncated: info.durationSeconds !== null && info.durationSeconds > opts.maxSeconds };
+}

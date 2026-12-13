@@ -29,6 +29,8 @@ export interface ReadinessSourceRow {
   seconds: number;
   units: number;
   unit_kind: string | null;
+  pictures: number;
+  read_facts: unknown;
   document_name: string | null;
   file_name: string | null;
   resource_title: string | null;
@@ -81,9 +83,9 @@ export class TutorReadinessRepository {
   private sources(scope: OrgScope, where: SQL): Promise<ReadinessSourceRow[]> {
     return this.database.db.all<ReadinessSourceRow>(sql`
       SELECT s.asset_ref, s.lesson_id, s.content_type, s.status, s.status_reason, s.chunk_count,
-             s.quarantined_blocks, s.suspicious_blocks, s.indexed_at,
+             s.quarantined_blocks, s.suspicious_blocks, s.indexed_at, s.read_facts,
              COALESCE(u.pages, 0) AS pages, COALESCE(u.sections, 0) AS sections, COALESCE(u.seconds, 0) AS seconds,
-             COALESCE(u.units, 0) AS units, u.unit_kind,
+             COALESCE(u.units, 0) AS units, u.unit_kind, COALESCE(u.pictures, 0) AS pictures,
              l.document_name, COALESCE(lr.file_name, cr.file_name) AS file_name,
              COALESCE(lr.title, cr.title) AS resource_title, COALESCE(lr.source, cr.source) AS resource_source
       FROM ai_content_sources s
@@ -95,7 +97,8 @@ export class TutorReadinessRepository {
                count(DISTINCT (c.locator->>'sco_id') || ':' || (c.locator->>'unit_index'))
                  FILTER (WHERE c.content_type = 'scorm') AS units,
                CASE WHEN count(DISTINCT c.locator->>'unit_kind') FILTER (WHERE c.content_type = 'scorm') = 1
-                    THEN max(c.locator->>'unit_kind') FILTER (WHERE c.content_type = 'scorm') END AS unit_kind
+                    THEN max(c.locator->>'unit_kind') FILTER (WHERE c.content_type = 'scorm') END AS unit_kind,
+               count(DISTINCT c.locator->>'asset_id') FILTER (WHERE c.locator->>'asset_id' IS NOT NULL) AS pictures
         FROM ai_content_chunks c WHERE c.source_id = s.id
       ) u ON true
       LEFT JOIN lessons l ON l.id = s.lesson_id AND s.asset_ref LIKE 'lesson:%'

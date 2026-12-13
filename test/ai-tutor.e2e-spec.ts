@@ -101,7 +101,7 @@ describe('AI tutor', () => {
       heading_anchor_id: 'sec-1-escalation', section_title: 'Escalation',
     });
     const s = await me.get(`/api/learner/ai/tutor/lessons/${lessonPub}/status`).expect(200);
-    expect(s.body).toEqual(expect.objectContaining({ available: true, mode: 'tutor', can_read: [{ content_type: 'article', label: 'Lesson text' }] }));
+    expect(s.body).toEqual(expect.objectContaining({ available: true, mode: 'tutor', can_read: [{ content_type: 'article', label: 'Lesson text', status: 'ready', status_reason: null, read_by: 'text' }] }));
 
     const r = await ask({
       user_message: `I am ${person.firstName} Temp (${person.email}), call +91 98765 43210. How does escalation work?`,

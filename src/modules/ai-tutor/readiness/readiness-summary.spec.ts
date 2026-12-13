@@ -1,5 +1,5 @@
 import { readableAmount } from './tutor-readiness.service';
-import { readinessSummary, sourceLabel, type ReadinessSourceFacts } from './readiness-summary';
+import { mediaCounts, readinessSummary, sourceLabel, type ReadinessSourceFacts } from './readiness-summary';
 
 const src = (over: Partial<ReadinessSourceFacts>): ReadinessSourceFacts => ({
   assetRef: 'lesson:1:body', contentType: 'article', status: 'ready', chunkCount: 3,
@@ -73,5 +73,20 @@ describe('readableAmount', () => {
     expect(f({ seconds: 20 })).toEqual({ readable_count: 1, readable_unit: 'minute' });
     expect(f({ sections: 1 })).toEqual({ readable_count: 1, readable_unit: 'section' });
     expect(f({})).toEqual({ readable_count: null, readable_unit: null });
+  });
+
+  it('says what was read from pictures and narration, and what is still unread and why', () => {
+    const facts = (vision: number, speech: number, unread: number, unreadWhy: 'off' | 'budget' | null) =>
+      ({ vision, speech, unread, unreadWhy, retry: unreadWhy, pending: false });
+    expect(readinessSummary([
+      src({ assetRef: 'lesson:1:document', contentType: 'image', pictures: 1, chunkCount: 1, readFacts: facts(1, 0, 0, null) }),
+      src({ assetRef: 'lesson:2:scorm', contentType: 'scorm', units: 4, unitKind: 'slide', readFacts: facts(2, 3, 1, 'budget') }),
+      src({ assetRef: 'lesson:3:document', contentType: 'pdf', pages: 5, status: 'partial', readFacts: facts(0, 0, 2, 'off') }),
+    ])).toBe(
+      'The tutor can read 4 slides, 5 pages and 1 picture · 1 item read in part · 3 read from pictures · 3 with narration transcribed · 3 pictures or recordings not read (monthly allowance used up, switched off)',
+    );
+    expect(mediaCounts(facts(2, 3, 1, 'budget'))).toEqual({ read_by_vision: 2, read_by_speech: 3, not_read: 1, not_read_reason: expect.stringMatching(/^Not read: .+\.$/) });
+    expect(mediaCounts(null)).toEqual({ read_by_vision: 0, read_by_speech: 0, not_read: 0, not_read_reason: null });
+    expect(readableAmount({ pages: 0, seconds: 0, sections: 0, chunkCount: 1, pictures: 1 })).toEqual({ readable_count: 1, readable_unit: 'picture' });
   });
 });

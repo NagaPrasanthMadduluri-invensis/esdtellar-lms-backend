@@ -144,11 +144,11 @@ describe('SCORM package reading (doc 08)', () => {
     expect(x.emptyReason).toBe(SCORM_REASONS.allQuiz);
   });
 
-  it('a detected tool without a reader falls back to page text and says so', async () => {
+  it('Captivate data without a slide list falls back to page text and says so', async () => {
     const fx = handBuiltFixture();
     const x = await run({ files: { ...fx.files, 'assets/js/CPM.js': 'cp.model = {}' }, forbidden: fx.forbidden });
     expect(x.tool).toBe('captivate');
-    expect(x.partialReasons[0]).toBe("There is no Captivate reader yet, so only the text on the package's web pages was read.");
+    expect(x.partialReasons[0]).toBe("The Captivate course data couldn't be read, so only the text on the package's web pages was read.");
     expect(x.summary).toBe('Read 3 of 4 pages (Captivate).');
   });
 

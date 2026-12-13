@@ -43,6 +43,7 @@ import { dirOf } from '../package-files';
 import { holdsAnswerKey, isQuizOnlyTitle } from '../scorm-quarantine';
 import { readStoryline } from './storyline.reader';
 import type { ReaderContext, ReaderOutput, ScormUnit } from '../scorm.types';
+import { mediaStrings, unitMedia } from '../unit-media';
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -130,6 +131,12 @@ export async function readRise(ctx: ReaderContext): Promise<ReaderOutput> {
   }
   const course = findRiseCourse(texts);
   if (!course) return { found: false, units: [], partialReasons: [] };
+  // Rise keeps media under `<course folder>/assets/` and names it by key or file name.
+  const courseDirs = [...new Set(riseDataCandidates(files.files).map((p) => {
+    const d = dirOf(p);
+    return /(^|\/)locales$/i.test(d) ? dirOf(d) : /(^|\/)lib$/i.test(d) ? dirOf(d) : d;
+  }))];
+  const mediaBases = courseDirs.flatMap((d) => [d ? `${d}/assets` : 'assets', d]);
 
   const units: ScormUnit[] = [];
   let n = 0;
@@ -149,11 +156,14 @@ export async function readRise(ctx: ReaderContext): Promise<ReaderOutput> {
       continue;
     }
     const blocks: VisibleBlock[] = [];
+    const refs: string[] = [];
     for (const b of arr(lesson.items)) {
       if (isQuestionBlock(b)) {
         tally.questions += questionCount(b);
         continue;
       }
+      // Pictures and narration of the block (never of a question block).
+      if (isObj(b.media) || Array.isArray(b.items)) refs.push(...mediaStrings(b.media), ...arr(b.items).flatMap((it) => mediaStrings(it.media)));
       const family = String(b.family ?? b.type ?? '').toLowerCase();
       const dirs = storylineBlockDirs(b);
       if (dirs.length) {
@@ -181,7 +191,7 @@ export async function readRise(ctx: ReaderContext): Promise<ReaderOutput> {
     if (desc) blocks.unshift({ text: desc, kind: 'paragraph' });
     units.push({
       scoId: sco.scoId, scoTitle: sco.title, kind: 'lesson', index: n, title,
-      toolRef: str(lesson.id), blocks,
+      toolRef: str(lesson.id), blocks, media: unitMedia(files, refs, mediaBases),
     });
   }
   const partialReasons = unreadBlocks

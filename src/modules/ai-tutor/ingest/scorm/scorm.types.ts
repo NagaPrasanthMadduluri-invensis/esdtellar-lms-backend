@@ -6,8 +6,11 @@ import type { ManifestSco } from './manifest';
 import type { PackageFiles } from './package-files';
 import type { QuizTally } from './scorm-quarantine';
 
-/** Bumped when a SCORM reader changes what it produces: every package is read again. */
-export const SCORM_READER_VERSION = 's2';
+/**
+ * Bumped when a SCORM reader changes what it produces: every package is read again.
+ * s3: pictures of picture-only units (vision), narration (speech), Captivate reader.
+ */
+export const SCORM_READER_VERSION = 's3';
 
 /** The authoring tool, detected statically from file names and data markers (doc 08 step 1). */
 export type ScormTool =
@@ -24,6 +27,10 @@ export interface ScormUnit {
   /** The tool's own id (Storyline slide id, Rise lesson id). */
   toolRef?: string | null;
   blocks: VisibleBlock[];
+  /** Picture and sound files the unit shows or plays (package paths), for the vision / speech step. */
+  media?: { images: string[]; audio: string[] };
+  /** Its pictures turned out to be a quiz screen: left out (counted as a quiz part). */
+  quiz?: boolean;
 }
 
 /** What a tool reader returns. */

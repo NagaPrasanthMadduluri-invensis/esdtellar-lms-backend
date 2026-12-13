@@ -48,6 +48,8 @@ export const aiContentSources = pgTable(
     chunkCount: integer('chunk_count').notNull().default(0),
     quarantinedBlocks: integer('quarantined_blocks').notNull().default(0),
     suspiciousBlocks: integer('suspicious_blocks').notNull().default(0),
+    /** Pictures / narration read by vision or transcription and still unread (`ReadFacts`); NULL when none. */
+    readFacts: jsonb('read_facts'),
     indexedAt: timestamp('indexed_at', { mode: 'string', withTimezone: true }),
     updatedAt: timestamp('updated_at', { mode: 'string', withTimezone: true }).notNull().defaultNow(),
   },

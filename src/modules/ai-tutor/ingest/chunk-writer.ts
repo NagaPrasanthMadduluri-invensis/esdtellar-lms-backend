@@ -5,6 +5,7 @@ import { DatabaseService } from '@/database/database.service';
 
 import type { PlannedAsset } from './asset-plan';
 import type { Chunk, SourceStatus } from './ingest.types';
+import type { ReadFacts } from './vision/vision.types';
 
 /** Everything a finished read writes for one asset. */
 export interface SourceResult {
@@ -16,6 +17,8 @@ export interface SourceResult {
   /** One vector per chunk, same order, or null for keyword-only. */
   embeddings: number[][] | null;
   embeddingModel: string | null;
+  /** Pictures / narration read and still unread (null: the asset has none). */
+  readFacts?: ReadFacts | null;
 }
 
 /** Rows per INSERT statement. */
@@ -72,17 +75,19 @@ export class ChunkWriter {
       const up = await tx.execute(sql`
         INSERT INTO ai_content_sources
           (organization_id, course_id, lesson_id, asset_ref, content_type, source_version, content_hash,
-           status, status_reason, chunk_count, quarantined_blocks, suspicious_blocks, indexed_at, updated_at)
+           status, status_reason, chunk_count, quarantined_blocks, suspicious_blocks, read_facts, indexed_at, updated_at)
         VALUES (${asset.organizationId}, ${asset.courseId}, ${asset.lessonId}, ${asset.assetRef}, ${asset.contentType},
                 ${asset.sourceVersion}, ${result.contentHash}, ${result.status}, ${result.statusReason},
-                ${result.chunks.length}, ${result.quarantinedBlocks}, ${suspicious}, now(), now())
+                ${result.chunks.length}, ${result.quarantinedBlocks}, ${suspicious},
+                ${result.readFacts ? JSON.stringify(result.readFacts) : null}::jsonb, now(), now())
         ON CONFLICT (asset_ref) DO UPDATE SET
           organization_id = EXCLUDED.organization_id, course_id = EXCLUDED.course_id,
           lesson_id = EXCLUDED.lesson_id, content_type = EXCLUDED.content_type,
           source_version = EXCLUDED.source_version, content_hash = EXCLUDED.content_hash,
           status = EXCLUDED.status, status_reason = EXCLUDED.status_reason,
           chunk_count = EXCLUDED.chunk_count, quarantined_blocks = EXCLUDED.quarantined_blocks,
-          suspicious_blocks = EXCLUDED.suspicious_blocks, indexed_at = now(), updated_at = now()
+          suspicious_blocks = EXCLUDED.suspicious_blocks, read_facts = EXCLUDED.read_facts,
+          indexed_at = now(), updated_at = now()
         RETURNING id
       `);
       const sourceId = Number((up.rows[0] as { id: number }).id);

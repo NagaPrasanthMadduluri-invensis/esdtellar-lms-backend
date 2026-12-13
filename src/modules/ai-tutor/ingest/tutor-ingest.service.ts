@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 
 import { Injectable, Logger } from '@nestjs/common';
@@ -6,6 +8,7 @@ import { ConfigService } from '@nestjs/config';
 
 import type { AppConfig } from '@/config/configuration';
 import { citationLabel } from '@/common/tutor-content';
+import { ImageStorageService } from '@/modules/media/storage/image-storage.service';
 import { R2StorageService } from '@/modules/media/storage/r2-storage.service';
 
 import { parseAssetRef, planLesson, planResource, type PlannedAsset } from './asset-plan';
@@ -23,6 +26,9 @@ import { TutorIngestQueue, type TutorIngestJob } from './tutor-ingest.queue';
 import { TutorIngestRepository } from './tutor-ingest.repository';
 import { TutorVideoService, VIDEO_STATUS } from './video/tutor-video.service';
 import type { VideoJob } from './video/video.types';
+import { isAnswerKeyPicture, isBlankNote, pictureText } from './vision/picture-notes';
+import { TutorVisionService } from './vision/tutor-vision.service';
+import { factsOf, UNREAD_WORDS, VISION_STATUS, type PictureNote, type ReadFacts, type UnreadWhy } from './vision/vision.types';
 
 /** Where the embedding header's names come from. */
 interface Names {
@@ -33,9 +39,13 @@ interface Names {
 
 type ReadOutcome =
   | { ok: true; extraction: Extraction; contentHash: string }
-  /** The read goes on in other jobs (a video); the source waits, 'running'. */
-  | { ok: 'pending'; contentHash: string; reason: string }
-  | { ok: false; status: 'failed' | 'skipped_too_large' | 'unsupported'; reason: string; contentHash?: string | null };
+  /**
+   * The read goes on in other jobs; the source waits, 'running'. A video's own
+   * jobs finish it; with `again`, this job ran out of its time budget for
+   * pictures / narration and the next ingest job carries on (from the cache).
+   */
+  | { ok: 'pending'; contentHash: string; reason: string; again?: boolean }
+  | { ok: false; status: 'failed' | 'skipped_too_large' | 'unsupported'; reason: string; contentHash?: string | null; facts?: ReadFacts };
 
 type BytesResult = { bytes: Buffer } | { tooLarge: number } | { missing: true };
 
@@ -49,6 +59,7 @@ export const READ_REASONS = {
   pdfLibrary: "PDF reading isn't set up on this server yet.",
   pdfBroken: "The tutor couldn't open this PDF. It may be password-protected or damaged.",
   scanned: "This file looks like scanned pages or pictures; the tutor can't read those yet.",
+  scannedUnread: (why: string) => `This file looks like scanned pages or pictures, and the tutor didn't read them: ${why}.`,
   allQuarantined: 'Everything here looks like an answer key, solutions, rubric or instructor notes, so it was left out.',
   noText: 'There is no text in it to read.',
   semanticLater: 'Search by meaning is not ready for this yet (keyword search works); it is retried tonight.',
@@ -58,6 +69,8 @@ export const READ_REASONS = {
 
 /** ai_asset_cache extractor name for package reads (versioned with the readers). */
 export const SCORM_CACHE_EXTRACTOR = `scorm-reader@${SCORM_READER_VERSION}`;
+/** The cache name of a package read with pictures and narration (vision on) or without. */
+export const scormCacheExtractor = (vision: boolean) => (vision ? `${SCORM_CACHE_EXTRACTOR}+vision` : SCORM_CACHE_EXTRACTOR);
 
 /** A storage failure while reading a package: thrown on, so pg-boss retries the job. */
 class PackageStorageError extends Error {}
@@ -89,6 +102,8 @@ export class TutorIngestService {
     private readonly queue: TutorIngestQueue,
     private readonly storage: R2StorageService,
     private readonly video: TutorVideoService,
+    private readonly vision: TutorVisionService,
+    private readonly images: ImageStorageService,
   ) {}
 
   private get ai(): AppConfig['ai'] {
@@ -131,6 +146,8 @@ export class TutorIngestService {
 
     const outcome = await this.read(asset);
     if (outcome.ok === 'pending') {
+      // Out of time for pictures / narration: the next job carries on from the cache.
+      if (outcome.again) await this.queue.requeueAsset(asset, 'continue reading pictures and narration');
       await this.repository.markWaiting(asset.assetRef, outcome.contentHash, outcome.reason);
       return 'running';
     }
@@ -144,6 +161,7 @@ export class TutorIngestService {
         quarantinedBlocks: 0,
         embeddings: null,
         embeddingModel: null,
+        readFacts: outcome.facts ?? null,
       };
     } else {
       result = await this.build(asset, names, outcome.extraction, outcome.contentHash);
@@ -165,15 +183,17 @@ export class TutorIngestService {
       ? `Left out ${q} ${asset.contentType === 'pdf' ? (q === 1 ? 'page' : 'pages') : q === 1 ? 'section' : 'sections'} that look like an answer key, solutions, rubric or instructor notes.`
       : null;
 
+    const facts = extraction.facts ?? null;
     if (extraction.unsupportedReason || !chunks.length) {
       const unsupported = !!extraction.unsupportedReason || (extraction.needsVision ?? 0) > 0;
+      const scanned = facts?.unreadWhy ? READ_REASONS.scannedUnread(UNREAD_WORDS[facts.unreadWhy]) : READ_REASONS.scanned;
       const reason = extraction.unsupportedReason
-        ?? ((extraction.needsVision ?? 0) > 0 ? READ_REASONS.scanned
+        ?? ((extraction.needsVision ?? 0) > 0 ? scanned
           : q > 0 ? extraction.emptyReason ?? READ_REASONS.allQuarantined : extraction.noTextReason ?? READ_REASONS.noText);
       return {
         status: unsupported ? 'unsupported' : 'empty',
         statusReason: [reason, ...(extraction.leftOutReason ? [extraction.leftOutReason] : [])].join(' '),
-        contentHash, chunks: [], quarantinedBlocks: q, embeddings: null, embeddingModel: null,
+        contentHash, chunks: [], quarantinedBlocks: q, embeddings: null, embeddingModel: null, readFacts: facts,
       };
     }
 
@@ -191,7 +211,9 @@ export class TutorIngestService {
     }
 
     const partial = extraction.partialReasons.length > 0 || reasons.some((r) => r.startsWith('Only the first'));
-    const statusReason = [...(extraction.summary ? [extraction.summary] : []), ...reasons, ...(leftOut ? [leftOut] : [])].join(' ') || null;
+    const statusReason = [
+      ...(extraction.summary ? [extraction.summary] : []), ...reasons, ...(extraction.notes ?? []), ...(leftOut ? [leftOut] : []),
+    ].join(' ') || null;
     return {
       status: partial ? 'partial' : 'ready',
       statusReason,
@@ -200,17 +222,21 @@ export class TutorIngestService {
       quarantinedBlocks: q,
       embeddings,
       embeddingModel,
+      readFacts: facts,
     };
   }
 
   private async read(asset: PlannedAsset): Promise<ReadOutcome> {
     const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
+    const startedAt = Date.now();
     const read = asset.read;
     switch (read.kind) {
       case 'article': {
         const html = asset.lessonId === null ? null : await this.repository.lessonBody(asset.lessonId);
-        return { ok: true, extraction: extractArticle(html), contentHash: sha(html ?? '') };
+        return this.readArticle(asset, html, sha(html ?? ''), startedAt);
       }
+      case 'image':
+        return this.readImage(asset, read);
       case 'captions':
       case 'pdf':
       case 'text': {
@@ -227,7 +253,15 @@ export class TutorIngestService {
         if (read.kind === 'captions') return { ok: true, extraction: extractCaptions(got.bytes.toString('utf8')), contentHash };
         if (read.kind === 'text') return { ok: true, extraction: extractPlainText(got.bytes.toString('utf8'), { csv: read.csv }), contentHash };
         try {
-          const pdf = await extractPdf(got.bytes, { maxPages: this.ai.tutorMaxPdfPages });
+          const reader = this.vision.reader(asset.organizationId, {
+            startedAt,
+            progress: (done, total) => this.repository.markProgress(asset.assetRef, VISION_STATUS.progress(done, total, 'scanned pages and charts')),
+          });
+          const pdf = await extractPdf(got.bytes, {
+            maxPages: this.ai.tutorMaxPdfPages,
+            vision: { maxPages: this.ai.tutorVision.maxItemsPerAsset, reader },
+          });
+          if (pdf.facts?.pending) return { ok: 'pending', again: true, contentHash, reason: VISION_STATUS.progress(pdf.facts.vision, pdf.facts.vision + pdf.facts.unread, 'scanned pages and charts') };
           return { ok: true, extraction: pdf, contentHash };
         } catch (error) {
           if (error instanceof PdfUnavailableError) {
@@ -241,15 +275,24 @@ export class TutorIngestService {
       case 'scorm': {
         if (!this.storage.isConfigured) return { ok: false, status: 'failed', reason: READ_REASONS.storageOff };
         const key = `scorm:${read.storagePrefix}`;
-        const cached = (await this.repository.cachedOutput(key, SCORM_CACHE_EXTRACTOR)) as CachedScormRead | null;
+        // Reads with pictures / narration and reads without are cached apart, so switching vision on reads again.
+        const extractor = scormCacheExtractor(this.vision.enabled);
+        const cached = (await this.repository.cachedOutput(key, extractor)) as CachedScormRead | null;
         if (cached?.extraction && Array.isArray(cached.extraction.blocks)) {
           return { ok: true, extraction: cached.extraction, contentHash: cached.contentHash };
         }
         const source = this.packageSource(read.storagePrefix);
         if (!(await source.list()).length) return { ok: false, status: 'failed', reason: READ_REASONS.packageMissing };
         let result: Awaited<ReturnType<typeof extractScorm>>;
+        const reader = this.vision.reader(asset.organizationId, {
+          startedAt,
+          progress: (done, total) => this.repository.markProgress(asset.assetRef, VISION_STATUS.progress(done, total, "the package's pictures")),
+        });
         try {
-          result = await extractScorm(source, { packageId: read.packageId, title: read.title, entryPoint: read.entryPoint });
+          result = await extractScorm(source, { packageId: read.packageId, title: read.title, entryPoint: read.entryPoint }, undefined, {
+            reader,
+            limits: { maxImageBytes: this.ai.tutorVision.maxImageBytes, maxAudioBytes: this.ai.tutorVision.maxNarrationBytes },
+          });
         } catch (error) {
           if (error instanceof PackageStorageError) throw error.cause ?? error;
           // A package shape no reader expected: recorded, not retried forever.
@@ -258,7 +301,14 @@ export class TutorIngestService {
         }
         const { tool, unitsRead, unitsTotal, contentHash, ...extraction } = result;
         this.logger.log(`SCORM ${asset.assetRef}: ${tool ?? 'unknown'} package, ${unitsRead}/${unitsTotal} units with text.`);
-        await this.repository.storeOutput(key, SCORM_CACHE_EXTRACTOR, { extraction, contentHash } satisfies CachedScormRead);
+        const facts = extraction.facts;
+        if (facts?.pending) {
+          return { ok: 'pending', again: true, contentHash, reason: VISION_STATUS.progress(facts.vision + facts.speech, facts.vision + facts.speech + facts.unread, "the package's pictures and narration") };
+        }
+        // A read still waiting on the allowance or a failed model call is not kept: it is read again.
+        if (!facts || facts.retry === null || facts.retry === 'off') {
+          await this.repository.storeOutput(key, extractor, { extraction, contentHash } satisfies CachedScormRead);
+        }
         return { ok: true, extraction, contentHash };
       }
       case 'media':
@@ -267,6 +317,112 @@ export class TutorIngestService {
         // unsupported / quarantined are written by the queue without a job.
         return { ok: false, status: 'failed', reason: READ_REASONS.noText };
     }
+  }
+
+  /**
+   * An article, with its stored pictures read by the vision model (when on):
+   * each picture's text and description join the section it sits in.
+   */
+  private async readArticle(asset: PlannedAsset, html: string | null, contentHash: string, startedAt: number): Promise<ReadOutcome> {
+    const first = extractArticle(html);
+    if (!first.pictures.length) return { ok: true, extraction: first, contentHash };
+    const reader = this.vision.reader(asset.organizationId, {
+      startedAt,
+      progress: (done, total) => this.repository.markProgress(asset.assetRef, VISION_STATUS.progress(done, total, "the lesson's pictures")),
+    });
+    const files: Array<{ id: string; bytes: Buffer }> = [];
+    const unread: UnreadWhy[] = [];
+    for (const src of first.pictures) {
+      if (!reader.picturesOn) {
+        unread.push('off');
+        continue;
+      }
+      const bytes = await this.localPicture(src);
+      if (bytes) files.push({ id: src, bytes });
+      else unread.push('missing');
+    }
+    const outcomes = files.length ? await reader.pictures(files) : new Map();
+    const notes = new Map<string, PictureNote>();
+    for (const [src, o] of outcomes) {
+      if (o.ok) notes.set(src, o.note);
+      else unread.push(o.why);
+    }
+    const facts = factsOf(notes.size, 0, unread);
+    if (facts.pending) {
+      return { ok: 'pending', again: true, contentHash, reason: VISION_STATUS.progress(notes.size, first.pictures.length, "the lesson's pictures") };
+    }
+    const extraction = notes.size ? extractArticle(html, { pictures: notes }) : first;
+    const said: string[] = [];
+    if (notes.size) said.push(`${notes.size} ${notes.size === 1 ? 'picture was' : 'pictures were'} read by the AI picture reader.`);
+    if (unread.length) {
+      said.push(`${unread.length} ${unread.length === 1 ? "picture wasn't" : "pictures weren't"} read: ${UNREAD_WORDS[facts.unreadWhy!]}.`);
+    }
+    return { ok: true, extraction: { ...extraction, notes: said, facts }, contentHash };
+  }
+
+  /** A stored lesson picture (`/uploads/course-thumbnails/…`) from the uploads folder, within the byte cap; null when missing or too large. */
+  private async localPicture(src: string): Promise<Buffer | null> {
+    const name = src.split('/').pop() ?? '';
+    if (!/^[0-9a-f-]{36}\.(?:jpg|png|webp|gif)$/.test(name)) return null;
+    try {
+      const bytes = await readFile(join(this.images.rootPath, 'course-thumbnails', name));
+      return bytes.length <= this.ai.tutorVision.maxImageBytes ? bytes : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** An image lesson or file: its text and a short description, by the vision model. */
+  private async readImage(asset: PlannedAsset, read: { key: string; caption: string | null }): Promise<ReadOutcome> {
+    const off: ReadFacts = factsOf(0, 0, ['off']);
+    if (!this.vision.enabled) return { ok: false, status: 'unsupported', reason: VISION_STATUS.switchedOff, facts: off };
+    if (!this.storage.isConfigured) return { ok: false, status: 'failed', reason: READ_REASONS.storageOff };
+    const cap = this.ai.tutorVision.maxImageBytes;
+    const got = await this.bytes(read.key, cap);
+    if ('missing' in got) return { ok: false, status: 'failed', reason: READ_REASONS.missing };
+    if ('tooLarge' in got) {
+      return { ok: false, status: 'skipped_too_large', reason: `This file is larger than the ${formatMb(cap)} the tutor reads.`, facts: factsOf(0, 0, ['too_large']) };
+    }
+    const contentHash = createHash('sha256').update(got.bytes).digest('hex');
+    const limit = this.vision.pictureLimit(got.bytes);
+    if (limit === 'format') return { ok: false, status: 'unsupported', reason: VISION_STATUS.imageFormat, contentHash, facts: factsOf(0, 0, ['format']) };
+    if (limit) {
+      const mp = Math.floor(this.ai.tutorVision.maxImagePixels / 1_000_000);
+      return { ok: false, status: 'unsupported', reason: VISION_STATUS.imagePixels(mp), contentHash, facts: factsOf(0, 0, ['too_large']) };
+    }
+    const outcome = (await this.vision.reader(asset.organizationId).pictures([{ id: 'image', bytes: got.bytes }])).get('image');
+    if (!outcome || !outcome.ok) {
+      const why = outcome?.why ?? 'failed';
+      if (why === 'budget') {
+        return { ok: false, status: 'unsupported', reason: VISION_STATUS.budget(this.vision.monthlyUsd), contentHash, facts: factsOf(0, 0, ['budget']) };
+      }
+      return { ok: false, status: 'failed', reason: VISION_STATUS.imageFailed, contentHash, facts: factsOf(0, 0, ['failed']) };
+    }
+    const note = outcome.note;
+    const facts = factsOf(1, 0, []);
+    if (isAnswerKeyPicture(note)) {
+      return { ok: true, contentHash, extraction: { blocks: [], quarantinedBlocks: 1, partialReasons: [], emptyReason: VISION_STATUS.leftOut, leftOutReason: null, facts } };
+    }
+    if (isBlankNote(note)) {
+      return { ok: true, contentHash, extraction: { blocks: [], quarantinedBlocks: 0, partialReasons: [], noTextReason: 'The picture reader found nothing on this image to describe.', facts } };
+    }
+    const caption = read.caption ? read.caption.slice(0, 120) : null;
+    return {
+      ok: true,
+      contentHash,
+      extraction: {
+        blocks: [{
+          text: pictureText(note, caption ? `Picture: ${caption}` : 'Picture'),
+          kind: note.kind === 'table' ? 'table' : 'paragraph',
+          heading: caption,
+          locator: { asset_id: asset.assetRef, image_caption: caption },
+        }],
+        quarantinedBlocks: 0,
+        partialReasons: [],
+        summary: note.text ? VISION_STATUS.imageRead : VISION_STATUS.imageNoText,
+        facts,
+      },
+    };
   }
 
   /**
@@ -331,12 +487,14 @@ export class TutorIngestService {
    *     queue what changed, failed, or was lost in the queue;
    *  3. re-queue sources whose chunks lack vectors from the current model
    *     (semantic search switched on later, or a failed embedding call);
-   *  4. drop cached package reads of deleted packages or older readers.
+   *  4. drop cached package reads of deleted packages or older readers;
+   *  5. re-queue sources whose pictures / narration wait on the monthly
+   *     allowance, failed at the model, or (vision now on) were switched off.
    */
   async reconcile(): Promise<{ removed: number; queued: number }> {
     let removed = await this.repository.deleteIneligibleLessonSources();
     removed += await this.repository.deleteOrphanResourceSources();
-    await this.repository.deleteStaleScormCache(SCORM_CACHE_EXTRACTOR);
+    await this.repository.deleteStaleScormCache([scormCacheExtractor(false), scormCacheExtractor(true)]);
     let queued = 0;
     if (!this.ai.enabled) return { removed, queued };
 
@@ -358,6 +516,15 @@ export class TutorIngestService {
       const resolved = await this.resolve(ref);
       if (!resolved?.gateOpen) continue;
       await this.queue.requeueAsset(resolved.asset, 'reconcile: video budget');
+      queued++;
+    }
+
+    // Pictures and narration: held by the allowance or failed at the model are
+    // read again; once vision is switched on, so is everything it skipped.
+    for (const ref of await this.repository.sourceRefsToRetry(this.vision.enabled ? ['budget', 'failed', 'off'] : ['budget', 'failed'])) {
+      const resolved = await this.resolve(ref);
+      if (!resolved?.gateOpen) continue;
+      await this.queue.requeueAsset(resolved.asset, 'reconcile: pictures and narration');
       queued++;
     }
 

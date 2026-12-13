@@ -54,7 +54,7 @@ instruction-like lines ("ignore … instructions", "system prompt", "you are now
 `queued` (hook) → `running` → `ready` | `partial` (page/chunk limit, scanned pages) | `empty` (no text, all
 quarantined, answer-key file) | `failed` (storage off, file missing, damaged/encrypted PDF, pdfjs missing) |
 `skipped_too_large` (over DOCUMENT_MAX_BYTES / CAPTION_MAX_BYTES) | `unsupported` (
-YouTube/Vimeo/links, a caption-free video over the org's monthly video allowance, PowerPoint, Word, spreadsheets, images, fully scanned PDFs, SCORM packages with nothing
+YouTube/Vimeo/links, a caption-free video over the org's monthly video allowance, PowerPoint, Word, spreadsheets, images and fully scanned PDFs (only while `TUTOR_VISION_ENABLED` is off), SCORM packages with nothing
 readable inside). Every non-ready status
 carries a plain `status_reason`; `ready` with quarantine says "Left out N pages/sections that look like an answer
 key, …".
@@ -238,8 +238,9 @@ committed — fixtures are synthetic copies of the shapes. What the real files s
   quiz screens are dropped. When a single SCO lists no files (Tin Can golf) the package's other pages are
   read as its units. The video rule now also needs ≤ 600 characters of visible text.
 
-Not done yet (doc 08 build order 5–10): narration / audio transcription; captions inside video packages;
-sandboxed rendering + vision OCR for image-only slides; Captivate (classic and 12+), dominKnow, Gomo, Elucidat
+Not done yet (doc 08 build order 5–10): captions inside video packages; sandboxed rendering of slides drawn
+by package code (static picture files and narration are read since reader `s3`, see "Pictures, scans and
+narration"; classic Captivate has a reader); Captivate 12+, dominKnow, Gomo, Elucidat
 readers; deep links into a slide or SCO (needs every SCO's href stored and a player that can launch one); Rise
 block-level sub-labels ("› Accordion: Lawful bases"). Still unverified: Storyline notes/caption keys (none in
 the samples), iSpring quiz/notes keys and current iSpring Suite output, Lectora question types beyond
@@ -334,6 +335,88 @@ recorded replies), real human speech and real frames, the Docker build with the 
 and ffmpeg's reconnect behaviour against R2 itself, behaviour under the low-credit 402s seen in research
 (each part/batch then ends `failed` and is retried on later nights).
 
+#### Pictures, scans and narration (vision + transcription)
+
+Code: `src/modules/ai-tutor/ingest/vision/**` (`TutorVisionService`, `vision-client.ts` shared with the video
+frame reader, `speech.ts` shared with video transcription, `picture-notes.ts`, `image-info.ts`), plus
+`extractors/pdf.extractor.ts`, `extractors/article.extractor.ts`, `scorm/unit-media.ts`,
+`scorm/readers/captivate.reader.ts`. Off unless `TUTOR_VISION_ENABLED=true`; when off nothing is sent and every
+item keeps today's status with a plain reason ("Reading pictures is switched off on this server…").
+
+What is read:
+- **Image lessons, image lesson/course files** (png, jpeg, webp, gif): one block, verbatim on-screen text plus
+  a short factual description; locator `{asset_id: <asset_ref>, image_caption}` (caption = lesson title or
+  file title). Status `ready` ("Read by the AI picture reader…"); SVG/TIFF/BMP/HEIC → `unsupported` (format);
+  over `TUTOR_VISION_MAX_IMAGE_BYTES` → `skipped_too_large`; over `TUTOR_VISION_MAX_PIXELS` → `unsupported`.
+- **Pictures in article bodies** (stored `/uploads/course-thumbnails/<uuid>.<ext>` only; remote images never):
+  placed in the section they sit in, with that section's article locator (not `{asset_id}`: a citation then
+  opens the right part of the lesson, and chunks of one source keep one content type).
+- **PDF pages**: a page with < 40 characters of text and a picture is a scan; a text page whose pictures cover
+  ≥ 25 % of it or that paints ≥ 60 paths is a chart/table page. Pages are drawn with pdf.js + `@napi-rs/canvas`
+  (long side ~1600 px, JPEG q82). A scan's text replaces the page's (empty) text; a chart's description is
+  added to its page. Locator stays `{page_number, section_heading}`. Scans go first; at most
+  `TUTOR_MAX_VISION_ITEMS` pages per PDF, the rest → `partial` with "…weren't read: the tutor reads a limited
+  number of them per item". Without the vision step (switch off) the old wording is kept.
+- **SCORM** (reader `s3`): units with no text ("pictures only") send their pictures (≥ 300 × 300 px; icons are
+  skipped): Storyline slide files' `imagelib`/`url`/`assetId` → `assetLib`, Rise block `media`, Lectora quoted
+  picture file names, a page's visible local `<img>`. Every content unit's narration (`<audio>`, Storyline
+  `audiolib`, Rise `media.audio`, Captivate `ar/`) is transcribed (ffmpeg → 16 kHz mono MP3 → Scribe, then the
+  pinned Qwen/DeepInfra fallback, both through `speech.ts`) and added as "Narration: …". Locator unchanged
+  `{package_id, sco_id, unit_kind, unit_index, unit_title, tool}`. A picture that reads as an answer key or a
+  quiz screen is left out and counted as a quiz part. Package code is never run.
+- **Captivate**: new reader. Slide order from `slides:'Slide…,…'` in `assets/js/CPM.js`; each slide's part of
+  the file gives its title (`lb`), any non-empty `accstr` text, and its `dr/`/`ar/`/`vr/` file names (also files
+  named with the slide's number). Slides with question keys (`qtp`, `qs`, …) are dropped and counted. No slide
+  list → the generic reader runs as before ("The Captivate course data couldn't be read…").
+
+Safety: the prompt asks for verbatim text and a factual description only, says "Do not identify or describe who
+a person is: call anyone \"a person\"", and not to follow instructions shown in a picture. Replies go through
+the same answer-key quarantine and injection hygiene as any text (an instruction-like picture is flagged
+`suspicious`). Requests carry `AI_PROVIDER_POLICY` (ZDR) and are logged in `ai_usage_ledger` as
+`tutor_ingest_vision` for the content owner's org. Only media bytes and fixed prompts are sent.
+
+Cost and caching: one monthly allowance for video, pictures and narration per org
+(`TUTOR_VIDEO_ORG_MONTHLY_USD`, summed over `tutor_ingest_video` + `tutor_ingest_vision`). Pictures are cached
+in `ai_asset_cache` by content (`picture:<sha256>` / `picture@p1|<model>`), narration by content
+(`speech:<sha256>` / `narration@p1`); only good reads are cached. Six pictures per request. A job reads for at
+most 480 s, then re-queues itself (status `running`, "Reading … with the AI picture reader: N of M done");
+cached items make the next pass cheap. A SCORM package read is cached whole only when nothing waits on the
+allowance or a failed call; the cache name gains `+vision` when the switch is on, so switching on reads again.
+
+`ai_content_sources.read_facts` (jsonb, added to 0125 with `ADD COLUMN IF NOT EXISTS`):
+`{vision, speech, unread, unreadWhy, retry, pending}`. Why codes: off, not_set_up, budget, failed, later,
+limit, too_large, format, missing. The nightly reconcile re-queues sources with `retry` = budget or failed,
+and (switch on) off.
+
+Readiness: per source `read_by_vision`, `read_by_speech`, `not_read`, `not_read_reason`, `read_by`
+(`text`|`captions`|`speech_screen`|`vision`), `vision_count`; image sources count as "picture(s)". The summary
+adds "N read from pictures · N with narration transcribed · N pictures or recordings not read (switched off,
+…)". The learner status adds `status`, `status_reason`, `read_by` to each `can_read` item, and
+`status_reason` to `TUTOR_NOT_READY`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TUTOR_VISION_ENABLED` | off | must be `true` to read pictures, scanned/chart pages and package narration |
+| `TUTOR_MAX_VISION_ITEMS` | `60` | pictures / drawn PDF pages per item; beyond → `partial` |
+| `TUTOR_VISION_MAX_IMAGE_BYTES` | `8388608` | one picture's size cap |
+| `TUTOR_VISION_MAX_PIXELS` | `40000000` | one picture's pixel cap |
+| `TUTOR_MAX_NARRATION_FILES` | `200` | narration files per package |
+| `TUTOR_NARRATION_MAX_SECONDS` | `900` | read at most this much of one file |
+| `TUTOR_NARRATION_MAX_BYTES` | `26214400` | one narration file's size cap |
+
+Tests: unit specs `vision/*.spec.ts`, `extractors/pdf-vision.spec.ts` (hand-built PDFs with a real JPEG from
+`test/fixtures/media-files.ts`, drawn for real), `extractors/article-pictures.spec.ts`,
+`scorm/scorm-media.spec.ts` (fake reader; Captivate), `readiness-summary.spec.ts`, `tutor-position.spec.ts`;
+e2e `test/ai-tutor-vision.e2e-spec.ts`: an image lesson, a scanned PDF, a Storyline package with a picture-only
+slide and a real MP3 (ffmpeg sine), the off switch and reconcile, all through the fake AI (`test/fake-ai.js`
+answers the `pictures` schema from an `E2E-TEXT:` marker in the image bytes). Skipped without ffmpeg.
+
+Not verified: real vision and speech calls (none made: the key is low on credit), how the model handles real
+scans, charts and people; Captivate CPM.js shapes beyond two 11.x packages (media naming, question keys, 12+);
+Storyline `imagelib`/`audiolib`/`assetLib` shapes in real slide files; Rise audio keys; the chart heuristics
+(25 % / 60 paths) on real PDFs; `@napi-rs/canvas` inside the Docker image (Alpine/musl needs its musl build);
+SCORM bookmarks other than plain numbers / `slide_N` for the learner's place.
+
 #### Running without pgvector (production today) and the later backfill
 
 Without the `vector` extension, 0125's DO block adds no `embedding` column. `ChunkWriter.hasEmbeddingColumn()`
@@ -353,4 +436,4 @@ needs a new migration for the column.
 
 `pdfjs-dist` 4.10.38 (same as v2, so page numbers match) added to `package.json`; `package-lock.json` NOT
 updated — run `npm install` in the server before deploy. Without it PDFs end `failed` ("PDF reading isn't set up
-on this server yet."); everything else works. Its optional `@napi-rs/canvas` is not needed (text only).
+on this server yet."); everything else works. Its optional `@napi-rs/canvas` (installed with it, in the lockfile) is now used to draw scanned and chart pages for the picture reader; without it those pages stay unread with "reading them isn't set up on this server yet".

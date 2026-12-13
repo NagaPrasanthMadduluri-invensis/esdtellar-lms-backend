@@ -18,6 +18,8 @@ import { approxTokens } from '@/common/tutor-content';
 import type { Block, BlockKind, Extraction } from '../ingest.types';
 import { QuarantineTracker } from '../quarantine';
 import { stripInvisible } from '../text-hygiene';
+import { isAnswerKeyPicture, isBlankNote, pictureText } from '../vision/picture-notes';
+import type { PictureNote } from '../vision/vision.types';
 import { decodeEntities, tidy } from './html-text';
 
 /** A block before it is placed under a section. */
@@ -31,7 +33,12 @@ interface Section {
   title: string | null;
   level: number;
   blocks: RawBlock[];
+  /** Stored pictures in the section: their path, alt text, and the block they sit in. */
+  pictures: Array<{ src: string; alt: string | null; at: number }>;
 }
+
+/** A stored lesson picture (`/uploads/course-thumbnails/<uuid>.<ext>`), the only kind a body may hold. */
+const STORED_PICTURE = /^\/uploads\/course-thumbnails\/[0-9a-f-]{36}\.(?:jpg|png|webp|gif)$/;
 
 const TOKEN = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>|[^<]+|</g;
 
@@ -45,7 +52,7 @@ export const ARTICLE_RUN_TOKENS = 500;
 /** Parse sanitised HTML into sections of blocks. Exported for tests. */
 export function parseArticle(html: string): Section[] {
   const { html: anchored } = headingAnchors(html);
-  const sections: Section[] = [{ anchorId: null, title: null, level: 0, blocks: [] }];
+  const sections: Section[] = [{ anchorId: null, title: null, level: 0, blocks: [], pictures: [] }];
   const section = () => sections[sections.length - 1];
 
   let para = '';
@@ -108,7 +115,7 @@ export function parseArticle(html: string): Section[] {
           const id = /\bid="([^"]+)"/.exec(attrs ?? '')?.[1] ?? null;
           heading = { level: Number(tag[1]), id, text: '' };
         } else if (heading) {
-          sections.push({ anchorId: heading.id, title: tidy(heading.text) || null, level: heading.level, blocks: [] });
+          sections.push({ anchorId: heading.id, title: tidy(heading.text) || null, level: heading.level, blocks: [], pictures: [] });
           heading = null;
         }
         break;
@@ -194,6 +201,10 @@ export function parseArticle(html: string): Section[] {
       case 'img': {
         const alt = /\balt="([^"]*)"/.exec(attrs ?? '')?.[1];
         if (alt && alt.trim()) append(` [Image: ${decodeEntities(alt).trim()}] `);
+        const src = decodeEntities(/\bsrc="([^"]*)"/.exec(attrs ?? '')?.[1] ?? '').trim();
+        if (STORED_PICTURE.test(src)) {
+          section().pictures.push({ src, alt: alt && alt.trim() ? decodeEntities(alt).trim() : null, at: section().blocks.length });
+        }
         break;
       }
       default:
@@ -228,15 +239,41 @@ function runs(blocks: RawBlock[], startIndex: number): { index: number; blocks: 
   return out;
 }
 
+export interface ArticleExtraction extends Extraction {
+  /** Stored pictures in the sections that were kept, in order (de-duplicated): what the vision step may read. */
+  pictures: string[];
+}
+
+export interface ArticleOptions {
+  /**
+   * Notes for the body's pictures, by path (from the vision step). A picture
+   * is placed in the section it sits in, with that section's locator, so a
+   * citation opens the part of the article that shows it.
+   */
+  pictures?: Map<string, PictureNote>;
+}
+
 /** body_html → blocks with article locators, answer-key sections left out. */
-export function extractArticle(html: string | null | undefined): Extraction {
+export function extractArticle(html: string | null | undefined, opts: ArticleOptions = {}): ArticleExtraction {
   const sections = parseArticle(stripInvisible(html ?? ''));
   const blocks: Block[] = [];
   const tracker = new QuarantineTracker();
   let quarantined = 0;
+  const pictures: string[] = [];
+  /** The picture's blocks, or [] when it has no note or is left out (counted). */
+  const pictureBlocks = (p: Section['pictures'][number], heading: string | null, locator: Record<string, unknown>): Block[] => {
+    if (!pictures.includes(p.src)) pictures.push(p.src);
+    const note = opts.pictures?.get(p.src);
+    if (!note || isBlankNote(note)) return [];
+    if (isAnswerKeyPicture(note)) {
+      quarantined++;
+      return [];
+    }
+    return [{ text: pictureText(note, p.alt ? `Picture: ${p.alt}` : 'Picture'), kind: note.kind === 'table' ? 'table' : 'paragraph', heading, locator }];
+  };
 
   for (const s of sections) {
-    const clean = s.blocks.map((b) => ({ ...b, text: stripInvisible(b.text) })).filter((b) => b.text.trim());
+    const clean = s.blocks.map((b, i) => ({ ...b, text: stripInvisible(b.text), i })).filter((b) => b.text.trim());
     if (s.level > 0) {
       // H1 outranks H2 outranks H3.
       const dropped = tracker.heading(s.title ?? '', 4 - s.level);
@@ -245,29 +282,30 @@ export function extractArticle(html: string | null | undefined): Extraction {
         continue;
       }
     }
-    if (!clean.length) continue;
+    if (!clean.length && !s.pictures.length) continue;
     if (s.anchorId) {
+      const locator = { heading_anchor_id: s.anchorId, section_title: s.title };
       for (const b of clean) {
-        blocks.push({
-          text: b.text,
-          kind: b.kind,
-          heading: s.title,
-          locator: { heading_anchor_id: s.anchorId, section_title: s.title },
-        });
+        blocks.push({ text: b.text, kind: b.kind, heading: s.title, locator });
       }
+      for (const p of s.pictures) blocks.push(...pictureBlocks(p, s.title, locator));
     } else {
       // Before the first heading, or an article with none: paragraph runs.
-      for (const r of runs(clean, 0)) {
-        for (const b of r.blocks) {
-          blocks.push({
-            text: b.text,
-            kind: b.kind,
-            heading: null,
-            locator: { heading_anchor_id: null, section_title: null, paragraph_index: r.index },
-          });
+      const rs = runs(clean, 0);
+      const firstIndex = (r: (typeof rs)[number]) => (r.blocks[0] as { i?: number }).i ?? 0;
+      for (const [k, r] of rs.entries()) {
+        const locator = { heading_anchor_id: null, section_title: null, paragraph_index: r.index };
+        for (const b of r.blocks) blocks.push({ text: b.text, kind: b.kind, heading: null, locator });
+        // Pictures sitting in this run (or before the next one).
+        const next = rs[k + 1];
+        for (const p of s.pictures) {
+          if (p.at >= (k === 0 ? -1 : firstIndex(r)) && (!next || p.at < firstIndex(next))) blocks.push(...pictureBlocks(p, null, locator));
         }
+      }
+      if (!rs.length) {
+        for (const p of s.pictures) blocks.push(...pictureBlocks(p, null, { heading_anchor_id: null, section_title: null, paragraph_index: 0 }));
       }
     }
   }
-  return { blocks, quarantinedBlocks: quarantined, partialReasons: [] };
+  return { blocks, quarantinedBlocks: quarantined, partialReasons: [], pictures };
 }

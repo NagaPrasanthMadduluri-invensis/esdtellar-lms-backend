@@ -23,6 +23,7 @@ import { LearnerService } from '@/modules/learner/learner.service';
 import { localDay } from '@/tz';
 
 import { redactPii } from './pii-redact';
+import { readBy, type ReadBy } from './readiness/readiness-summary';
 import { cleanFollowups, groundAnswer, type RetrievedForCitation, type TutorCitation } from './tutor-grounding';
 import {
   FALLBACK_NO_CONTENT,
@@ -33,7 +34,7 @@ import {
   tutorUserMessage,
   type TutorMode,
 } from './tutor.prompt';
-import { TutorRepository, type ChunkHit } from './tutor.repository';
+import { TutorRepository, type ChunkHit, type TutorPosition } from './tutor.repository';
 
 /** Optional semantic search: the ingest module provides it; keyword search works without it. */
 export const TUTOR_EMBEDDER = Symbol('TUTOR_EMBEDDER');
@@ -51,10 +52,19 @@ export interface PreviewInput {
   history: { role: 'learner' | 'tutor'; text: string }[] | null;
 }
 
+/** What the learner's tutor can read in this lesson (status answer). */
+export interface CanRead {
+  label: string;
+  content_type: string;
+  status: 'ready' | 'partial';
+  status_reason: string | null;
+  read_by: ReadBy | null;
+}
+
 export interface AskInput {
   lessonId: string;
   courseId: string;
-  activeLocator?: { timestamp?: number; page?: number; section_id?: string } | null;
+  activeLocator?: { timestamp?: number; page?: number; section_id?: string; scorm_slide?: string; sco_id?: string } | null;
   selectedText?: string | null;
   pageContext: 'learning' | 'graded_assessment';
   assessmentId?: string | null;
@@ -121,7 +131,7 @@ export class TutorService {
 
   /** GET status: is the tutor here, in which mode, what can it read. Never calls a model. */
   async status(scope: OrgScope, userId: number, lessonIdParam: string, impersonating: boolean) {
-    const base = { available: false, mode: 'unavailable' as const, can_read: [] as { label: string; content_type: string }[], messages_left_today: 0 };
+    const base = { available: false, mode: 'unavailable' as const, can_read: [] as CanRead[], messages_left_today: 0 };
     if (impersonating) return { ...base, reason_code: 'TUTOR_DISABLED' };
     if (!this.ai.isEnabled() || !(await this.repository.orgTutorEnabled(scope.organizationId))) {
       return { ...base, reason_code: 'TUTOR_DISABLED' };
@@ -140,9 +150,20 @@ export class TutorService {
     const readable = sources.filter((s) => (s.status === 'ready' || s.status === 'partial') && s.chunk_count > 0);
     const pending = sources.some((s) => s.status === 'queued' || s.status === 'running');
     const left = Math.max(0, this.cfg.tutor.dailyMessages - (await this.repository.messagesToday(userId, localDay())));
-    const can_read = readable.map((s) => ({ content_type: s.content_type, label: sourceLabel(s.asset_ref, s.content_type) }));
+    const can_read: CanRead[] = readable.map((s) => ({
+      content_type: s.content_type,
+      label: sourceLabel(s.asset_ref, s.content_type),
+      status: s.status as 'ready' | 'partial',
+      status_reason: s.status_reason,
+      read_by: readBy({ assetRef: s.asset_ref, contentType: s.content_type, chunkCount: s.chunk_count, readFacts: s.read_facts }),
+    }));
     if (!readable.length) {
-      return { ...base, reason_code: pending ? 'TUTOR_NOT_READY' : 'TUTOR_NO_CONTENT', messages_left_today: left };
+      if (pending) {
+        // Still reading: say what is happening ("Reading the video's speech and screen…").
+        const running = sources.find((s) => s.status === 'running' && s.status_reason) ?? sources.find((s) => s.status === 'queued' && s.status_reason);
+        return { ...base, reason_code: 'TUTOR_NOT_READY', status_reason: running?.status_reason ?? null, messages_left_today: left };
+      }
+      return { ...base, reason_code: 'TUTOR_NO_CONTENT', messages_left_today: left };
     }
     return { available: true, mode: 'tutor' as TutorMode, can_read, messages_left_today: left };
   }
@@ -403,18 +424,40 @@ export function reasoningOff(model: string): { effort?: 'none' | 'minimal'; enab
   return undefined;
 }
 
-function positionOf(locator: AskInput['activeLocator']) {
+/**
+ * A SCORM bookmark → the unit number, only where it maps cleanly: a bare
+ * number or `slide 3` / `slide_3` / `page-3` / `p3` / `s3` (1-based, as our
+ * readers number units). Anything else (Storyline's resume data, a tool's own
+ * id) gives null; `tool_ref` is matched separately. Unverified against real
+ * packages' bookmarks: a tool that counts from 0 lands one unit early.
+ */
+export function scormUnitIndex(bookmark: string | undefined): number | null {
+  const m = /^(?:(?:slide|page|p|s)[\s_-]*)?(\d{1,4})$/i.exec((bookmark ?? '').trim());
+  const n = m ? Number(m[1]) : NaN;
+  return Number.isInteger(n) && n >= 1 ? n : null;
+}
+
+export function positionOf(locator: AskInput['activeLocator']): TutorPosition {
   if (!locator) return {};
   if (typeof locator.timestamp === 'number') return { seconds: Math.max(0, Math.floor(locator.timestamp)) };
   if (typeof locator.page === 'number') return { page: Math.max(1, Math.floor(locator.page)) };
   if (typeof locator.section_id === 'string') return { sectionId: locator.section_id };
+  if (locator.scorm_slide || locator.sco_id) {
+    const slide = locator.scorm_slide?.slice(0, 255) || undefined;
+    return { scorm: { scoId: locator.sco_id, toolRef: slide, unitIndex: scormUnitIndex(slide) ?? undefined } };
+  }
   return {};
 }
 
-function positionLabel(locator: NonNullable<AskInput['activeLocator']>) {
+/** The learner's place, for the prompt. Built from numbers only: a bookmark's raw text never reaches the model. */
+export function positionLabel(locator: NonNullable<AskInput['activeLocator']>) {
   if (typeof locator.timestamp === 'number') return { contentType: 'video', label: citationLabel('video', { start_seconds: locator.timestamp }) };
   if (typeof locator.page === 'number') return { contentType: 'pdf', label: `Page ${Math.floor(locator.page)}` };
   if (typeof locator.section_id === 'string') return { contentType: 'article', label: 'Current section' };
+  if (locator.scorm_slide || locator.sco_id) {
+    const n = scormUnitIndex(locator.scorm_slide);
+    return { contentType: 'scorm', label: n ? `Slide ${n} of the course package` : 'The part of the course package that is open' };
+  }
   return null;
 }
 
@@ -423,7 +466,7 @@ export function sourceLabel(assetRef: string, contentType: string): string {
   if (assetRef.endsWith(':body')) return 'Lesson text';
   if (assetRef.endsWith(':captions')) return 'Video captions';
   if (assetRef.endsWith(':video')) return 'Video';
-  if (assetRef.endsWith(':document')) return contentType === 'pdf' ? 'Lesson PDF' : 'Lesson document';
+  if (assetRef.endsWith(':document')) return contentType === 'pdf' ? 'Lesson PDF' : contentType === 'image' ? 'Lesson picture' : 'Lesson document';
   if (assetRef.endsWith(':scorm')) return 'Course package';
   if (assetRef.startsWith('course_resource:')) return 'Course file';
   if (assetRef.startsWith('resource:')) return 'Lesson file';

@@ -4,6 +4,8 @@
  */
 import type { TutorContentType } from '@/common/tutor-content';
 
+import type { ReadFacts } from './vision/vision.types';
+
 /** What kind of text a block is. code/list/table are never split (02 §2). */
 export type BlockKind = 'paragraph' | 'code' | 'list' | 'table' | 'cue';
 
@@ -46,6 +48,10 @@ export interface Extraction {
   emptyReason?: string;
   /** Why nothing is there when nothing was left out (default "There is no text in it to read."). */
   noTextReason?: string;
+  /** Plain sentences added to the status reason that do NOT make the read partial ("3 pages were read from their pictures …"). */
+  notes?: string[];
+  /** What was read by vision / transcription and what is still unread (ai_content_sources.read_facts). */
+  facts?: ReadFacts;
 }
 
 /** Final source statuses (CHECK constraint in 0125). */

@@ -312,6 +312,30 @@ export interface AppConfig {
       /** ffmpeg decode threads on the shared host. */
       threads: number;
     };
+    /**
+     * Reading pictures (image lessons and files, pictures in articles, scanned
+     * and chart pages of PDFs, picture-only SCORM slides) with AI_VISION_MODEL,
+     * and narration audio inside SCORM packages with the speech models above.
+     * See docs-notes/INGEST-NOTES.md "Pictures, scans and narration".
+     */
+    tutorVision: {
+      /** Off unless TUTOR_VISION_ENABLED=true: pictures stay unread (no spend) until the owner turns it on. */
+      enabled: boolean;
+      /** Pictures (or rendered PDF pages) sent to the vision model per asset; beyond → 'partial'. */
+      maxItemsPerAsset: number;
+      /** Largest picture file read, bytes; a bigger one is left unread. */
+      maxImageBytes: number;
+      /** Most pixels (width × height) in a picture read; a bigger one is left unread. */
+      maxImagePixels: number;
+      /** Narration audio files transcribed per package; beyond → 'partial'. */
+      maxNarrationFiles: number;
+      /** Longest stretch of one narration file transcribed, seconds. */
+      maxNarrationSeconds: number;
+      /** Largest narration file read, bytes. */
+      maxNarrationBytes: number;
+      /** Wall-clock budget for model calls in one ingest job; the rest continues in the next job. Not env. */
+      jobSeconds: number;
+    };
   };
 }
 
@@ -549,6 +573,19 @@ export default (): AppConfig => ({
       overlapSeconds: 15,
       urlTtlSeconds: 3 * 3600,
       threads: 2,
+    },
+    // Pictures, scanned PDF pages and SCORM narration (v2 docs/ai-tutor/02 §5,
+    // §7, 08 steps 6-7). Charged against the same per-org monthly allowance as
+    // videos (TUTOR_VIDEO_ORG_MONTHLY_USD).
+    tutorVision: {
+      enabled: process.env.TUTOR_VISION_ENABLED === 'true',
+      maxItemsPerAsset: positiveIntOr(process.env.TUTOR_MAX_VISION_ITEMS, 60),
+      maxImageBytes: positiveIntOr(process.env.TUTOR_VISION_MAX_IMAGE_BYTES, 8 * 1024 * 1024),
+      maxImagePixels: positiveIntOr(process.env.TUTOR_VISION_MAX_PIXELS, 40_000_000),
+      maxNarrationFiles: positiveIntOr(process.env.TUTOR_MAX_NARRATION_FILES, 200),
+      maxNarrationSeconds: positiveIntOr(process.env.TUTOR_NARRATION_MAX_SECONDS, 900),
+      maxNarrationBytes: positiveIntOr(process.env.TUTOR_NARRATION_MAX_BYTES, 25 * 1024 * 1024),
+      jobSeconds: 8 * 60,
     },
     tutor: {
       dailyMessages: Number(process.env.TUTOR_DAILY_MESSAGES ?? 40),

@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS ai_content_sources (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ai_content_sources_asset_ref ON ai_content_sources (asset_ref);
 CREATE INDEX IF NOT EXISTS ai_content_sources_course ON ai_content_sources (course_id, lesson_id);
+-- What a read did with pictures and narration (vision / transcription), for the
+-- readiness view: { vision, speech, unread, unreadWhy, retry, pending }. NULL
+-- when the asset has none. Added after 0125 first shipped on the branch, so
+-- it is an ALTER (the runner re-applies every migration on boot).
+ALTER TABLE ai_content_sources ADD COLUMN IF NOT EXISTS read_facts jsonb;
 
 CREATE TABLE IF NOT EXISTS ai_content_chunks (
   id              bigserial PRIMARY KEY,

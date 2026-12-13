@@ -1,5 +1,6 @@
 import { INGEST_VERSION, lessonIndexable, parseAssetRef, planLesson, planResource, REASONS, type LessonPlanRow, type ResourcePlanRow } from './asset-plan';
 import { SCORM_READER_VERSION } from './scorm/scorm.types';
+import { VISION_READER_VERSION } from './vision/vision.types';
 
 const lesson = (over: Partial<LessonPlanRow> = {}): LessonPlanRow => ({
   id: 12, organizationId: 7, courseId: 3, moduleId: 4, title: 'L', contentType: 'text', contentUrl: null,
@@ -50,7 +51,7 @@ describe('asset plan', () => {
     expect(res('', 'answer-key walkthrough.mp4').read.kind).toBe('quarantined');
   });
 
-  it('documents: PDF and text files are read; Office, images, SCORM and links are unsupported', () => {
+  it('documents: PDF, text files and pictures are read; Office, SCORM and links are unsupported', () => {
     const doc = (mime: string, name: string) =>
       planLesson(lesson({ contentType: 'pdf', documentKey: 'd', documentMime: mime, documentName: name }))[0];
     expect(doc('application/pdf', 'a.pdf').read).toEqual({ kind: 'pdf', key: 'd' });
@@ -59,7 +60,13 @@ describe('asset plan', () => {
     expect(doc('application/vnd.openxmlformats-officedocument.presentationml.presentation', 'a.pptx')).toEqual(
       expect.objectContaining({ contentType: 'slides', read: { kind: 'unsupported', reason: REASONS.slides } }),
     );
-    expect(doc('image/png', 'a.png').read).toEqual({ kind: 'unsupported', reason: REASONS.image });
+    // A picture is read by the vision model, its caption is the lesson title; the reader version is in its version.
+    const img = doc('image/png', 'a.png');
+    expect(img).toEqual(expect.objectContaining({ contentType: 'image', read: { kind: 'image', key: 'd', caption: 'L' } }));
+    expect(img.sourceVersion).toBe(`${INGEST_VERSION}|file|d|image/png|a.png|L|${VISION_READER_VERSION}`);
+    const picture = planLesson(lesson(), [res({ title: 'Escalation flow', fileKey: 'p', fileName: 'flow.webp', mimeType: 'image/webp' })])[1];
+    expect(picture).toEqual(expect.objectContaining({ assetRef: 'resource:5', contentType: 'image', read: { kind: 'image', key: 'p', caption: 'Escalation flow' } }));
+    expect(planLesson(lesson(), [res({ title: 'Rubric', fileKey: 'p', fileName: 'r.png', mimeType: 'image/png' })])[1].read.kind).toBe('quarantined');
     expect(doc('application/pdf', 'Answer key.pdf').read).toEqual({ kind: 'quarantined', reason: REASONS.answerKeyFile });
     // A package in object storage is read (doc 08); one without a prefix or a lesson without one is not.
     const pkg = planLesson(lesson({ contentType: 'scorm', scormPackageId: 9, scormStoragePrefix: 'tenants/1/scorm/abc/', scormTitle: 'Safety', scormEntryPoint: 'index.html' }))[0];

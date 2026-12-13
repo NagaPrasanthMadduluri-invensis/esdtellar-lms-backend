@@ -252,7 +252,7 @@ maybe('AI tutor: reading a video without captions', () => {
     const me = await signIn(app, person);
     const [pub] = await dbQuery<{ public_id: string }>('SELECT public_id FROM lessons WHERE id = $1', [lesson.id]);
     const status = await me.get(`/api/learner/ai/tutor/lessons/${pub.public_id}/status`).expect(200);
-    expect(status.body.can_read).toEqual([{ content_type: 'video', label: 'Video' }]);
+    expect(status.body.can_read).toEqual([expect.objectContaining({ content_type: 'video', label: 'Video', status: 'ready', read_by: 'speech_screen' })]);
     const ask = await me.post('/api/learner/ai/tutor/messages').send({
       lesson_id: pub.public_id, course_id: c.publicId, page_context: 'learning', user_message: 'When do I check my gloves?',
     }).expect(200);

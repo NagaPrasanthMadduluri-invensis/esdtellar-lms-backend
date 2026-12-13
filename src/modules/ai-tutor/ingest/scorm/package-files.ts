@@ -4,8 +4,9 @@
  * per-file cap. Pure apart from the `PackageSource` it wraps: the worker gives
  * it R2 (`tenants/<org>/scorm/<dir>/`), tests give it a Map.
  *
- * Only text files are ever read (HTML, XML, JSON, JS data files); media is
- * listed, never downloaded. Nothing read here is executed.
+ * Text files (HTML, XML, JSON, JS data files) are read for text; pictures
+ * and sound files are downloaded only for the vision / speech step
+ * (`binary`), with their own limits. Nothing read here is executed.
  */
 
 /** Where the bytes come from. */
@@ -139,6 +140,24 @@ export class PackageFiles {
     this.cache.set(real, text);
     return text;
   }
+
+  /**
+   * A picture or sound file's bytes, for the vision / speech step only (never
+   * parsed here, never run). Outside the text budget: those files have their
+   * own count and size limits (TUTOR_MAX_VISION_ITEMS …). Null when missing.
+   */
+  async binary(path: string, cap: number): Promise<Buffer | 'too_large' | null> {
+    const real = this.resolve(path);
+    if (!real) return null;
+    const got = await this.source.read(real, cap);
+    if (!got) return null;
+    if ('tooLarge' in got) return 'too_large';
+    this.mediaBytesRead += got.bytes.length;
+    return got.bytes;
+  }
+
+  /** Bytes of pictures and sound read for the vision / speech step. */
+  mediaBytesRead = 0;
 
   /** How many files were skipped for each reason. */
   skippedCount(reason: SkipReason): number {

@@ -23,15 +23,33 @@ export interface PdfTextItem {
   width?: number;
   height?: number;
 }
+export interface PdfViewport {
+  width: number;
+  height: number;
+}
 export interface PdfPageProxy {
+  /** The page box in PDF points: [x0, y0, x1, y1]. */
+  view: number[];
   getTextContent(): Promise<{ items: PdfTextItem[] }>;
-  getOperatorList(): Promise<{ fnArray: number[] }>;
+  getOperatorList(): Promise<{ fnArray: number[]; argsArray: unknown[] }>;
+  getViewport(params: { scale: number }): PdfViewport;
+  render(params: { canvasContext: unknown; viewport: PdfViewport }): { promise: Promise<void> };
   cleanup(): void;
+}
+/**
+ * pdf.js's own canvas factory: in Node it uses `@napi-rs/canvas` (an optional
+ * dependency of pdfjs-dist, installed with it). Used only to draw a page as a
+ * picture for the vision model; text reading never needs it.
+ */
+export interface PdfCanvasFactory {
+  create(width: number, height: number): { canvas: { encode(format: 'jpeg' | 'png', quality?: number): Promise<Buffer> }; context: unknown };
+  destroy(canvasAndContext: unknown): void;
 }
 export interface PdfDocumentProxy {
   numPages: number;
   getPage(n: number): Promise<PdfPageProxy>;
   destroy(): Promise<void>;
+  canvasFactory?: PdfCanvasFactory;
 }
 export interface PdfJs {
   version: string;

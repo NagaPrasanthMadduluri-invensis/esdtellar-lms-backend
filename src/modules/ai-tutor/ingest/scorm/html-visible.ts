@@ -47,6 +47,12 @@ export interface VisibleText {
   blocks: VisibleBlock[];
   /** Quiz containers dropped whole. */
   quizParts: number;
+  /**
+   * Picture and sound files the visible page shows or plays (`<img src>`,
+   * `<audio src>` / its `<source src>`), as written (relative to the page);
+   * hidden elements and quiz containers are left out.
+   */
+  media: { images: string[]; audio: string[] };
 }
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
@@ -345,7 +351,29 @@ export function visibleText(html: string, opts: VisibleOptions = {}): VisibleTex
   };
   walk(root);
   flush();
-  return { title: headingTitle ?? docTitle, blocks, quizParts: drops.size };
+  const media = { images: [] as string[], audio: [] as string[] };
+  const local = (src: string | undefined) => {
+    const v = (src ?? '').trim();
+    return v && !/^[a-z][a-z0-9+.-]*:|^\/\//i.test(v) ? decodeEntities(v) : null;
+  };
+  const collect = (el: El) => {
+    if (hidden(el) || drops.has(el) || el.tag === 'head' || el.tag === 'template' || el.tag === 'script') return;
+    if (el.tag === 'img') {
+      const src = local(el.attrs.src);
+      if (src && !media.images.includes(src)) media.images.push(src);
+      return;
+    }
+    if (el.tag === 'audio') {
+      for (const src of [el.attrs.src, ...el.children.filter((c): c is El => typeof c !== 'string' && c.tag === 'source').map((c) => c.attrs.src)]) {
+        const v = local(src);
+        if (v && !media.audio.includes(v)) media.audio.push(v);
+      }
+      return;
+    }
+    for (const c of el.children) if (typeof c !== 'string') collect(c);
+  };
+  collect(root);
+  return { title: headingTitle ?? docTitle, blocks, quizParts: drops.size, media };
 }
 
 /** Plain text of an HTML snippet (tool data fields), headings and lists kept as lines. */

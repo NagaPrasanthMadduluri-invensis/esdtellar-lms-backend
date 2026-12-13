@@ -18,6 +18,7 @@ import { isDocumentLike } from '@/common/lesson-content';
 import { isQuarantineFileName } from './quarantine';
 import { SCORM_READER_VERSION } from './scorm/scorm.types';
 import { VIDEO_READER_VERSION } from './video/video.types';
+import { VISION_READER_VERSION } from './vision/vision.types';
 
 /**
  * Bumped when an extractor changes what it produces: every stored
@@ -77,6 +78,8 @@ export type ReadPlan =
   | { kind: 'scorm'; packageId: number; storagePrefix: string; title: string; entryPoint: string | null }
   /** A stored video or audio file without captions: speech + screen (video/). */
   | { kind: 'media'; key: string; media: 'video' | 'audio' }
+  /** A stored picture: its text and a description, by the vision model (vision/). `caption` names it in citations. */
+  | { kind: 'image'; key: string; caption: string | null }
   | { kind: 'unsupported'; reason: string }
   | { kind: 'quarantined'; reason: string };
 
@@ -129,7 +132,7 @@ export function fileKind(mime: string | null | undefined, name: string | null | 
 }
 
 /** How a stored file is read, and its content type. */
-function readFile(key: string, mime: string | null, name: string | null, ...names: Array<string | null>): {
+function readFile(key: string, mime: string | null, name: string | null, names: Array<string | null>, caption: string | null): {
   contentType: TutorContentType;
   read: ReadPlan;
 } {
@@ -145,7 +148,7 @@ function readFile(key: string, mime: string | null, name: string | null, ...name
     case 'slides': return { contentType, read: { kind: 'unsupported', reason: REASONS.slides } };
     case 'word': return { contentType, read: { kind: 'unsupported', reason: REASONS.word } };
     case 'sheet': return { contentType, read: { kind: 'unsupported', reason: REASONS.sheet } };
-    case 'image': return { contentType, read: { kind: 'unsupported', reason: REASONS.image } };
+    case 'image': return { contentType, read: { kind: 'image', key, caption: caption?.trim() || name?.trim() || null } };
     case 'video':
     case 'audio': return { contentType, read: { kind: 'media', key, media: kind } };
     default: return { contentType, read: { kind: 'unsupported', reason: REASONS.other } };
@@ -197,8 +200,10 @@ export function planLesson(l: LessonPlanRow, resources: ResourcePlanRow[] = []):
     out.push({ ...base, assetRef: extraAssetRef.lessonScorm(l.id), contentType: 'scorm', sourceVersion: v('scorm', l.scormPackageId, prefix, SCORM_READER_VERSION), read });
   } else if (isDocumentLike(type)) {
     if (l.documentKey) {
-      const f = readFile(l.documentKey, l.documentMime, l.documentName);
-      out.push({ ...base, assetRef: assetRef.lessonDocument(l.id), contentType: f.contentType, sourceVersion: v('file', l.documentKey, l.documentMime, l.documentName), read: f.read });
+      const f = readFile(l.documentKey, l.documentMime, l.documentName, [], l.title);
+      // A picture is read by the vision model; its caption (the lesson title) is in its citations.
+      const image = f.read.kind === 'image' ? [l.title, VISION_READER_VERSION] : [];
+      out.push({ ...base, assetRef: assetRef.lessonDocument(l.id), contentType: f.contentType, sourceVersion: v('file', l.documentKey, l.documentMime, l.documentName, ...image), read: f.read });
     } else if (l.contentUrl) {
       out.push(linkAsset('document', REASONS.link));
     }
@@ -230,8 +235,8 @@ export function planResource(r: ResourcePlanRow, moduleId: number | null = null)
       read: isQuarantineFileName(r.title) ? { kind: 'quarantined', reason: REASONS.answerKeyFile } : { kind: 'unsupported', reason: REASONS.link },
     };
   }
-  const f = readFile(r.fileKey, r.mimeType, r.fileName, r.title);
-  const media = f.read.kind === 'media' ? VIDEO_READER_VERSION : null;
+  const f = readFile(r.fileKey, r.mimeType, r.fileName, [r.title], r.title);
+  const media = f.read.kind === 'media' ? VIDEO_READER_VERSION : f.read.kind === 'image' ? VISION_READER_VERSION : null;
   return { ...base, contentType: f.contentType, sourceVersion: v('file', r.fileKey, r.mimeType, r.fileName, r.title, ...(media ? [media] : [])), read: f.read };
 }
 

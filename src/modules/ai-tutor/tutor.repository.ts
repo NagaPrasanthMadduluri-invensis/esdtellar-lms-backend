@@ -4,6 +4,8 @@ import { sql } from 'drizzle-orm';
 import { DatabaseService } from '@/database/database.service';
 import { contentScope, type OrgScope } from '@/database/org-scope';
 
+import type { ReadFacts } from './ingest/vision/vision.types';
+
 export interface ChunkHit {
   id: number;
   lesson_id: number | null;
@@ -109,8 +111,8 @@ export class TutorRepository {
   }
 
   async lessonIndexState(courseId: number, lessonId: number) {
-    const rows = await this.db.all<{ status: string; chunk_count: number; content_type: string; asset_ref: string }>(sql`
-      SELECT status, chunk_count, content_type, asset_ref
+    const rows = await this.db.all<{ status: string; status_reason: string | null; chunk_count: number; content_type: string; asset_ref: string; read_facts: ReadFacts | null }>(sql`
+      SELECT status, status_reason, chunk_count, content_type, asset_ref, read_facts
       FROM ai_content_sources
       WHERE course_id = ${courseId} AND (lesson_id = ${lessonId} OR lesson_id IS NULL)
     `);
@@ -181,9 +183,10 @@ export class TutorRepository {
     scope: OrgScope,
     courseId: number,
     lessonId: number,
-    position: { seconds?: number; page?: number; sectionId?: string },
+    position: TutorPosition,
   ): Promise<ChunkHit[]> {
     let where;
+    let order = sql`ch.id`;
     if (position.seconds !== undefined) {
       where = sql`(ch.locator->>'start_seconds')::numeric <= ${position.seconds}
                   AND (ch.locator->>'end_seconds')::numeric >= ${position.seconds - 30}`;
@@ -191,6 +194,19 @@ export class TutorRepository {
       where = sql`(ch.locator->>'page_number')::int = ${position.page}`;
     } else if (position.sectionId) {
       where = sql`ch.locator->>'heading_anchor_id' = ${position.sectionId}`;
+    } else if (position.scorm) {
+      // The open SCO (when known); in it, the unit the bookmark names (its
+      // tool id, or a clean slide number), else the SCO's first units.
+      const { scoId, toolRef, unitIndex } = position.scorm;
+      const sco = scoId ? sql`ch.locator->>'sco_id' = ${scoId}` : sql`TRUE`;
+      const unit = [
+        toolRef ? sql`ch.locator->>'tool_ref' = ${toolRef}` : null,
+        unitIndex ? sql`ch.locator->>'unit_index' = ${String(unitIndex)}` : null,
+      ].filter((x): x is NonNullable<typeof x> => !!x);
+      if (!scoId && !unit.length) return [];
+      const named = unit.length ? sql`(${sql.join(unit, sql` OR `)})` : sql`FALSE`;
+      where = scoId ? sql`ch.content_type = 'scorm' AND ${sco}` : sql`ch.content_type = 'scorm' AND ${named}`;
+      order = sql`CASE WHEN ${named} THEN 0 ELSE 1 END, (ch.locator->>'unit_index')::int NULLS LAST, ch.id`;
     } else {
       return [];
     }
@@ -201,7 +217,7 @@ export class TutorRepository {
       FROM ai_content_chunks ch
       LEFT JOIN lessons l ON l.id = ch.lesson_id
       WHERE ${this.scopeFilter(scope, courseId, [lessonId])} AND ch.lesson_id = ${lessonId} AND ${where}
-      ORDER BY ch.id
+      ORDER BY ${order}
       LIMIT 2
     `);
     return rows.map((r) => ({ ...r, id: Number(r.id), score: 0 }));
@@ -336,4 +352,13 @@ export class TutorRepository {
     `);
   }
 
+}
+
+/** The learner's place in the lesson, for `chunksAtPosition`. */
+export interface TutorPosition {
+  seconds?: number;
+  page?: number;
+  sectionId?: string;
+  /** In a SCORM package: the open SCO and the unit its bookmark names, when it maps cleanly. */
+  scorm?: { scoId?: string; toolRef?: string; unitIndex?: number };
 }

@@ -3,7 +3,8 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import type { OrgScope } from '@/database/org-scope';
 
 import { lessonIndexable } from '../ingest/asset-plan';
-import { readinessSummary, sourceLabel, unitWord, type ReadinessSourceFacts } from './readiness-summary';
+import type { ReadFacts } from '../ingest/vision/vision.types';
+import { mediaCounts, readBy, readinessSummary, sourceLabel, unitWord, type ReadinessSourceFacts } from './readiness-summary';
 import {
   TutorReadinessRepository,
   type ReadinessLessonRow,
@@ -31,6 +32,8 @@ export class TutorReadinessService {
       seconds: Number(r.seconds),
       units: Number(r.units ?? 0),
       unitKind: r.unit_kind ?? null,
+      pictures: Number(r.pictures ?? 0),
+      readFacts: (r.read_facts as ReadFacts | null) ?? null,
       documentName: r.document_name,
       fileName: r.file_name,
       resourceTitle: r.resource_title,
@@ -50,9 +53,13 @@ export class TutorReadinessService {
         chunk_count: f.chunkCount,
         // What the admin counts in: pages of a document, minutes of a video,
         // sections of an article. Null when there is nothing readable.
-        ...readableAmount({ ...f, units: f.units ?? 0 }),
+        ...readableAmount({ ...f, units: f.units ?? 0, pictures: f.pictures ?? 0 }),
         quarantined_blocks: f.quarantinedBlocks,
         suspicious_blocks: f.suspiciousBlocks,
+        // Read by the vision model / transcribed, and still unread (with why).
+        ...mediaCounts(f.readFacts),
+        read_by: readBy(f),
+        vision_count: f.readFacts?.vision ?? 0,
         indexed_at: r.indexed_at,
       };
     });
@@ -119,7 +126,7 @@ export class TutorReadinessService {
 }
 
 /** "12 pages", "8 minutes", "5 sections" for the admin card (doc 03 readiness). */
-export function readableAmount(f: { pages: number; seconds: number; sections: number; chunkCount: number; units?: number; unitKind?: string | null }): {
+export function readableAmount(f: { pages: number; seconds: number; sections: number; chunkCount: number; units?: number; unitKind?: string | null; pictures?: number }): {
   readable_count: number | null;
   readable_unit: string | null;
 } {
@@ -131,6 +138,7 @@ export function readableAmount(f: { pages: number; seconds: number; sections: nu
     return { readable_count: m, readable_unit: plural(m, 'minute') };
   }
   if (f.sections > 0) return { readable_count: f.sections, readable_unit: plural(f.sections, 'section') };
+  if (f.pictures && f.pictures > 0) return { readable_count: f.pictures, readable_unit: plural(f.pictures, 'picture') };
   if (f.chunkCount > 0) return { readable_count: f.chunkCount, readable_unit: plural(f.chunkCount, 'part') };
   return { readable_count: null, readable_unit: null };
 }
