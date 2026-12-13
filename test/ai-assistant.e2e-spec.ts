@@ -176,6 +176,42 @@ describe('AI assistant', () => {
     expect(table.rows[0][2]).toBe('25%');
   });
 
+  it('reports on one person under a pseudonym, names only in blocks, and logs the view', async () => {
+    const { agent, person: me } = await freshAdmin();
+    const who = bigPeople[0];
+    const r = await ask(agent, `How is ${who.firstName} Temp doing? ${plan([{ name: 'individual_report', person_ref: '@person', period: 'all' }])}`).expect(200);
+    expect(r.body.kind).toBe('answer');
+    const kpi = r.body.blocks.find((b: any) => b.type === 'kpi');
+    expect(kpi.title).toBe(`Learning report: ${who.firstName} Temp`);
+    expect(kpi.export).toEqual({ method: 'POST', path: '/api/admin/reports/individual/export', body: { user_id: who.id, window: 'all' } });
+    await agent.post(kpi.export.path).send(kpi.export.body).expect((res) => expect(res.status).toBeLessThan(300));
+    const table = r.body.blocks.find((b: any) => b.type === 'table');
+    expect(table.rows[0][0]).toBe(course.name);
+    // The answer names the person; the model never saw the name.
+    expect(r.body.answer_markdown).toContain(`This is about ${who.firstName} Temp.`);
+    for (const req of [planRequests().slice(-1)[0], writeRequests().slice(-1)[0]]) {
+      const wire = JSON.stringify(req.body);
+      expect(wire).not.toContain(who.firstName);
+      expect(wire).not.toContain(who.email);
+      expect(wire).toMatch(/P-\d+/);
+    }
+    const log = await dbQuery<{ actor_user_id: number; subject_type: string; title: string }>(
+      "SELECT actor_user_id, subject_type, title FROM activity_log WHERE type = 'ai_assistant.person_viewed' AND subject_id = $1 ORDER BY id DESC LIMIT 1",
+      [who.id],
+    );
+    expect(log[0]).toEqual({ actor_user_id: me.id, subject_type: 'user', title: 'Learner report viewed in AI assistant' });
+    // Stored with names for the admin's own history.
+    const conv = await agent.get(`/api/admin/ai/assistant/conversations/${r.body.conversation_id}`).expect(200);
+    expect(conv.body.messages[1].answer_markdown).toContain(`${who.firstName} Temp`);
+  });
+
+  it('will not report on someone the planner was not told about', async () => {
+    const { agent } = await freshAdmin();
+    const r = await ask(agent, plan([{ name: 'individual_report', person_ref: 'P-77' }])).expect(200);
+    expect(r.body.kind).toBe('unsupported');
+    expect(r.body.blocks).toEqual([]);
+  });
+
   it('refuses a people decision before any model call', async () => {
     const { agent } = await freshAdmin();
     const before = assistantCalls();

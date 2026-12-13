@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 
 import type { AuthenticatedUser } from '@/common/types/authenticated-request';
 import type { OrgScope } from '@/database/org-scope';
+import { ActivityService } from '@/modules/activity/activity.service';
 import { AdminInsightsService } from '@/modules/ai-insights/admin-insights.service';
 import { AdminIntelligenceRepository } from '@/modules/ai-insights/admin-intelligence.repository';
 import { AnalyticsService } from '@/modules/reports/analytics.service';
@@ -122,6 +123,7 @@ export class AssistantRunnerService {
     private readonly adminInsights: AdminInsightsService,
     private readonly intel: AdminIntelligenceRepository,
     private readonly repository: AssistantRepository,
+    private readonly activity: ActivityService,
   ) {}
 
   async run(call: ValidCall, ctx: RunContext): Promise<ToolRun> {
@@ -134,6 +136,8 @@ export class AssistantRunnerService {
         return call.by === 'course' ? this.courseMetrics(call, ctx, 'comparison_report') : this.comparisonReport(call, ctx);
       case 'course_metrics':
         return this.courseMetrics(call, ctx, 'course_metrics');
+      case 'individual_report':
+        return this.individualReport(call, ctx);
       default:
         return {
           tool: call.name, period: null, organizationId: ctx.scope.organizationId,
@@ -247,7 +251,7 @@ export class AssistantRunnerService {
         columns: ['Department', 'Learners', 'Completion', 'Hours'],
         rows: deptRows.map((d) => [d.department, d.learners, `${d.completion_pct}%`, `${d.hours}h`]),
         note: hidden.length ? notes[notes.length - 1] : null,
-        export: { method: 'GET', path: '/api/admin/export' },
+        export: ctx.permissions.has('view_reports') ? { method: 'GET', path: '/api/admin/export' } : null,
       },
       {
         type: 'chart',
@@ -518,6 +522,75 @@ export class AssistantRunnerService {
         ]
       : [];
     return { tool: 'comparison_report', period: label, organizationId: scope.organizationId, data, blocks, notes };
+  }
+
+  /* ─────────────────────────── individual_report ────────────────────────── */
+
+  /**
+   * One person's learning (A1, A3): the model sees a pseudonym and course
+   * figures only; the person's name appears in the blocks for the admin.
+   * Every view is written to the Activity Log as `ai_assistant.person_viewed`.
+   */
+  private async individualReport(call: ValidCall, ctx: RunContext): Promise<ToolRun> {
+    const { scope, user } = ctx;
+    const label = this.label(call);
+    const built = await this.insights.buildIndividual(scope, call.personId!, call.period.window, call.period.range);
+    if (!built.person || !built.report) {
+      return {
+        tool: 'individual_report', period: label, organizationId: scope.organizationId,
+        data: { found: false }, blocks: [], notes: ["That person isn't an active learner in your organisation."],
+      };
+    }
+    const person = built.person;
+    const name = String(person.name ?? '').trim();
+    const tag = ctx.pseudonyms.tagFor(Number(person.id), name);
+    await this.activity.record(scope, {
+      type: 'ai_assistant.person_viewed',
+      detail: `Individual report (${label}) opened in the AI assistant`,
+      actor: { userId: user.userId, firstName: user.firstName, lastName: user.lastName },
+      subjectType: 'user',
+      subjectId: Number(person.id),
+    });
+
+    const rep = built.report;
+    const skills = built.skillsReport;
+    const data = {
+      person: tag,
+      period: label,
+      kpis: Object.fromEntries(rep.kpis.map((k) => [k.label, k.value])),
+      courses: rep.rows.slice(0, 25).map((r) => ({ course: r[0], progress: r[1], status: r[2], best_score: r[3], last_activity: r[4] })),
+      ...(rep.rows.length > 25 ? { more_courses: rep.rows.length - 25 } : {}),
+      skills: skills ? Object.fromEntries(skills.kpis.map((k) => [k.label, k.value])) : null,
+    };
+    const exportSpec: ExportSpec = {
+      method: 'POST',
+      path: '/api/admin/reports/individual/export',
+      body: { user_id: Number(person.id), ...periodBody(call) },
+    };
+    const blocks: DraftBlock[] = [
+      {
+        type: 'kpi',
+        title: `Learning report: ${name}`,
+        source: { tool: 'individual_report', period: label },
+        items: rep.kpis.map((k) => ({ label: k.label, value: k.value })),
+        export: exportSpec,
+      },
+    ];
+    if (rep.rows.length) {
+      blocks.push({
+        type: 'table',
+        title: `Courses: ${name}`,
+        source: { tool: 'individual_report', period: label },
+        columns: rep.columns,
+        rows: rep.rows.slice(0, 50),
+        note: rep.rows.length > 50 ? `Showing 50 of ${rep.rows.length} courses; the export has them all.` : null,
+        export: exportSpec,
+      });
+    }
+    return {
+      tool: 'individual_report', period: label, organizationId: scope.organizationId, data, blocks,
+      notes: ['This report is about one person: it was recorded in the Activity Log.'],
+    };
   }
 
   /* ───────────────────────────── course_metrics ─────────────────────────── */
