@@ -57,12 +57,25 @@ export interface LmsPerson {
   locked: string[];
   /** The person's portal role; only learners can be deactivated by an import. */
   role?: string;
+  /** When the account was made: shown when another HR record already holds it. */
+  created_at?: string | Date | null;
 }
 
 /** A department or location as it will be in the LMS. `id` null = to be created. */
 export interface ListRef {
   id: number | null;
   name: string;
+}
+
+/** "som shekar is already in Spectra, imported from BambooHR on 12 Dec 2026. One person can be linked to only one HR system." */
+export function alreadyLinked(person: LmsPerson, hubSource?: (hubId: string) => string | null): string {
+  const who = `${person.first_name ?? ''} ${person.last_name ?? ''}`.trim() || person.email;
+  const source = (person.hub_id && hubSource?.(person.hub_id)) || 'another HR system';
+  const at = person.created_at ? new Date(person.created_at) : null;
+  const on = at && !Number.isNaN(at.getTime())
+    ? ` on ${at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })}`
+    : '';
+  return `${who} is already in Spectra, imported from ${source}${on}. One person can be linked to only one HR system.`;
 }
 
 export interface PlanInput {
@@ -96,6 +109,11 @@ export interface PlanInput {
    * Absent (the Hub sync), only name and email are needed.
    */
   requireJobRole?: boolean;
+  /**
+   * Names the HR system a person's hub id came from ("BambooHR"), so a clash
+   * can say where they were imported from. Absent, or null, says "another HR system".
+   */
+  hubSource?: (hubId: string) => string | null;
 }
 
 export interface FieldChange {
@@ -367,7 +385,7 @@ export function buildPlan(input: PlanInput): HrisPlan {
       continue;
     }
     if (byEmail.has(email)) {
-      plan.problems.push({ hub_id: e.id, name, email, reason: 'This email belongs to someone here who is already linked to a different HR record.' });
+      plan.problems.push({ hub_id: e.id, name, email, reason: alreadyLinked(byEmail.get(email)!, input.hubSource) });
       continue;
     }
     if (seats !== null && seats <= 0) {

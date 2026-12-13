@@ -82,7 +82,7 @@ export class HrisRepository {
   async people(organizationId: number): Promise<LmsPerson[]> {
     const rows = await this.db.all<Omit<LmsPerson, 'is_active' | 'locked'> & { is_active: number; locked: string[] | null }>(sql`
       SELECT id, hub_id, email, first_name, last_name, department_id, location_id, job_level_id,
-             job_role, employee_id, manager_id, is_active, role, hris_locked_fields AS locked
+             job_role, employee_id, manager_id, is_active, role, hris_locked_fields AS locked, created_at
         FROM users
        WHERE organization_id = ${organizationId}
     `);

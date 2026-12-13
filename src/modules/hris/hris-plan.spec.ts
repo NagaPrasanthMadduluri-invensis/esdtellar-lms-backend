@@ -36,6 +36,22 @@ const input = (over: Partial<PlanInput>): PlanInput => ({
 });
 
 describe('HR sync plan (hris-plan)', () => {
+  it('names the person and the HR system when another HR record already holds their email', () => {
+    const som = person({ id: 7, hub_id: 'bamboohr:42', email: 'som@acme.test', first_name: 'som', last_name: 'shekar', created_at: '2026-12-12T09:17:00Z' });
+    const plan = buildPlan(input({
+      employees: [emp({ id: 'breathe:1990162', work_email: 'som@acme.test' })],
+      people: [som],
+      hubSource: (h) => (h.startsWith('bamboohr:') ? 'BambooHR' : null),
+    }));
+    expect(plan.problems).toEqual([expect.objectContaining({
+      hub_id: 'breathe:1990162',
+      reason: 'som shekar is already in Spectra, imported from BambooHR on 12 Dec 2026. One person can be linked to only one HR system.',
+    })]);
+    // Without a known source or date it still reads plainly.
+    const bare = buildPlan(input({ employees: [emp({ id: 'x:1', work_email: 'som@acme.test' })], people: [{ ...som, created_at: null }] }));
+    expect(bare.problems[0].reason).toBe('som shekar is already in Spectra, imported from another HR system. One person can be linked to only one HR system.');
+  });
+
   it('creates new people with their department, location, job and employee number', () => {
     const plan = buildPlan(input({
       employees: [emp({ id: 'h1', department_id: 'd1', location_id: 'l1', job_title: 'Analyst', employee_number: 'A-1' })],
