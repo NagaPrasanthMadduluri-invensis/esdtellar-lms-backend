@@ -24,12 +24,21 @@ Request (unknown fields are stripped):
 {
   "conversation_id": "uuid, optional (omit to start a new conversation)",
   "message": "1-1500 characters (trimmed, control characters removed)",
-  "context": { "course_id": "course id or public id, optional (Ask about this on a course page)" }
+  "context": {
+    "course_id": "course id or public id, optional (Ask about this on a course page)",
+    "report": { "scope": "group|comparison|individual|analytics", "window": "month|quarter|year|all|custom|weekly|monthly|quarterly|yearly",
+                "from": "YYYY-MM-DD", "to": "YYYY-MM-DD", "departments": ["..."], "locations": ["..."], "levels": ["..."],
+                "metrics": ["completion|hours|assessment|attendance|trainer|enrolments|score|certificates"],
+                "group_by": "department|location|job_level|job_role" }
+  }
 }
 ```
 
 `context.course_id` that is not the admin's org's (or a platform) course is ignored silently.
-`context.report` from doc 06 §6 is not implemented; send the filters in plain words in `message`.
+`context.report` (Ask about this on Reports / Analytics) carries filter values only, every field optional: a value outside
+the lists above, more than 20 names or a name over 120 characters is a 400; unknown keys (a user id, a person's name) are
+stripped. The planner gets one server-written `<context>` line, and department / location / level names survive only when
+they are on the org's own lists, so no person or id ever reaches the model. The question wins when it names other filters.
 
 Response:
 

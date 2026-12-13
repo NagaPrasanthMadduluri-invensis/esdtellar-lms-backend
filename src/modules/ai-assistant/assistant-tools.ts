@@ -313,3 +313,69 @@ export function validatePlan(rawTools: unknown, ctx: PlanContext): PlanOutcome {
   }
   return { calls, refused, notes: [...new Set(notes)] };
 }
+
+/* ───────────────────── context.report ("Ask about this" on Reports / Analytics) ───────────────────── */
+
+/** Where the filters came from: the three Reports tabs, or Analytics. */
+export const REPORT_CONTEXT_SCOPES = ['group', 'comparison', 'individual', 'analytics'] as const;
+/** The Reports windows and the Analytics periods. */
+export const REPORT_CONTEXT_WINDOWS = ['month', 'quarter', 'year', 'all', 'custom', 'weekly', 'monthly', 'quarterly', 'yearly'] as const;
+export const REPORT_CONTEXT_METRICS = [...new Set([...GROUP_METRICS, ...COMPARE_METRICS])];
+export const REPORT_CONTEXT_GROUP_BY = GROUP_BY_KEYS;
+
+export interface ReportContext {
+  scope?: string | null;
+  window?: string | null;
+  from?: string | null;
+  to?: string | null;
+  departments?: string[] | null;
+  locations?: string[] | null;
+  levels?: string[] | null;
+  metrics?: string[] | null;
+  group_by?: string | null;
+}
+
+const WINDOW_WORDS: Record<string, string> = {
+  month: 'this month', quarter: 'last quarter', year: 'this year', all: 'all time',
+  weekly: 'weekly', monthly: 'monthly', quarterly: 'quarterly', yearly: 'yearly',
+};
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * One server-written line describing the report on the admin's screen, for the
+ * planner (a hint, fenced as data like the context course). Values are
+ * re-checked here even after the DTO: only known keys, and names kept only when
+ * they are on the org's own department / location / level lists, so a person's
+ * name or id can never ride along. Null when nothing usable is left.
+ */
+export function reportContextHint(
+  report: ReportContext | null | undefined,
+  lists: { departments: readonly string[]; locations: readonly string[]; levels: readonly string[] },
+): string | null {
+  if (!report || typeof report !== 'object') return null;
+  const known = (values: unknown, list: readonly string[]) => {
+    if (!Array.isArray(values)) return [];
+    const byLower = new Map(list.map((x) => [x.toLowerCase(), x]));
+    return [...new Set(values.slice(0, 20).map((v) => (typeof v === 'string' ? byLower.get(v.trim().toLowerCase()) : undefined)).filter((v): v is string => !!v))];
+  };
+  const parts: string[] = [];
+  const scope = (REPORT_CONTEXT_SCOPES as readonly string[]).includes(String(report.scope)) ? String(report.scope) : null;
+  const window = (REPORT_CONTEXT_WINDOWS as readonly string[]).includes(String(report.window)) ? String(report.window) : null;
+  if (window === 'custom' || (!window && report.from)) {
+    if (ISO_DAY.test(String(report.from)) && ISO_DAY.test(String(report.to)) && String(report.from) <= String(report.to)) {
+      parts.push(`period ${report.from} to ${report.to}`);
+    }
+  } else if (window) parts.push(`period ${WINDOW_WORDS[window]}`);
+  const departments = known(report.departments, lists.departments);
+  const locations = known(report.locations, lists.locations);
+  const levels = known(report.levels, lists.levels);
+  if (departments.length) parts.push(`departments ${departments.join(', ')}`);
+  if (locations.length) parts.push(`locations ${locations.join(', ')}`);
+  if (levels.length) parts.push(`job levels ${levels.join(', ')}`);
+  const metrics = Array.isArray(report.metrics) ? [...new Set(report.metrics.filter((m) => REPORT_CONTEXT_METRICS.includes(String(m))))].slice(0, 10) : [];
+  if (metrics.length) parts.push(`metrics ${metrics.join(', ')}`);
+  if (report.group_by && REPORT_CONTEXT_GROUP_BY.includes(String(report.group_by))) parts.push(`grouped by ${String(report.group_by).replace(/_/g, ' ')}`);
+  if (!parts.length && !scope) return null;
+  const what = scope === 'analytics' ? 'Analytics' : scope ? `a ${scope} report` : 'a report';
+  return `The admin is looking at ${what}${parts.length ? ` with ${parts.join('; ')}` : ''}. Use these filters when the question does not name others.`;
+}

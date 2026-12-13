@@ -19,7 +19,7 @@ import {
  * every stored answer records the version. Both are fenced with the tenant
  * directive by the caller. All dynamic text is escaped into fixed tags (A8).
  */
-export const ASSISTANT_PROMPT_VERSION = 'assistant-2026-12-13.1';
+export const ASSISTANT_PROMPT_VERSION = 'assistant-2026-12-13.2';
 
 const ROLE = [
   'You are the learning assistant for the administrator of ONE organisation in a workplace learning platform.',
@@ -74,6 +74,8 @@ export function planSystemPrompt(allowed: ToolName[]): string {
     '  unsupported_reason, in one short sentence); choose no tools.',
     '- For "send reminders", "announce" or "assign" requests, plan the tools that show who is behind; the next step',
     '  will offer a draft the admin confirms. Nothing is ever sent.',
+    '- <context> says, as data, what the admin has open (a course, or report filters). Use it to fill fields the',
+    '  question leaves out ("this course", "this report"); the question wins when they differ.',
     '',
     'TOOLS YOU MAY USE',
     ...allowed.map((t) => `- ${TOOL_DOCS[t]}`),

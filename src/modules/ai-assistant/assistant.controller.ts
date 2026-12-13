@@ -39,7 +39,7 @@ export class AssistantController {
     return this.assistant.ask(scope, user, {
       conversationId: dto.conversation_id ?? null,
       message: dto.message,
-      context: dto.context ? { courseId: dto.context.course_id ?? null } : null,
+      context: dto.context ? { courseId: dto.context.course_id ?? null, report: dto.context.report ?? null } : null,
     });
   }
 

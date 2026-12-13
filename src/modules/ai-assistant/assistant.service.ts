@@ -29,7 +29,7 @@ import {
   sanitizeAnswer,
 } from './assistant-guards';
 import { AssistantRunnerService, CourseRefs, numberBlocks, type RunContext, type ToolRun } from './assistant-runner.service';
-import { TOOL_PAGES, allowedTools, validatePlan, type ToolName } from './assistant-tools';
+import { TOOL_PAGES, allowedTools, reportContextHint, validatePlan, type ReportContext, type ToolName } from './assistant-tools';
 import {
   ASSISTANT_PROMPT_VERSION,
   PLAN_SCHEMA,
@@ -45,7 +45,7 @@ import { AssistantRepository } from './assistant.repository';
 export interface AskAssistantInput {
   conversationId: string | null;
   message: string;
-  context: { courseId: string | null } | null;
+  context: { courseId: string | null; report?: ReportContext | null } | null;
 }
 
 export interface Suggestion {
@@ -245,6 +245,13 @@ export class AssistantService {
       locations: options.filters.locations.slice(0, 80),
       levels: options.filters.jobLevels.slice(0, 40),
     };
+    // "Ask about this" on Reports / Analytics: the on-screen filters as a hint, org-list names only.
+    const reportHint = reportContextHint(input.context?.report, {
+      departments: options.filters.departments,
+      locations: options.filters.locations,
+      levels: options.filters.jobLevels,
+    });
+    if (reportHint) context.push(reportHint);
     const allowed = allowedTools(permissions);
     const personRefs = new Map(pseudonyms.personTags().map((t) => [t, pseudonyms.idOf(t)!]));
 
