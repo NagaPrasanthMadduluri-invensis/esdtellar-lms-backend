@@ -9,6 +9,7 @@ import { PublicIdService } from '@/database/public-id.service';
 import { AiClientService } from '@/modules/ai/ai-client.service';
 import { assertSameTenant, fenceSystemPrompt } from '@/modules/ai/ai-tenant';
 import { AiUsageRepository } from '@/modules/ai/ai-usage.repository';
+import type { SmallTalkKind } from '@/modules/ai-tutor/tutor-small-talk';
 import { redactPii } from '@/modules/ai-tutor/pii-redact';
 import { nextIndiaMidnight, reasoningOff } from '@/modules/ai-tutor/tutor.service';
 import { InsightsRepository } from '@/modules/reports/insights.repository';
@@ -28,6 +29,7 @@ import {
   numbersInValue,
   sanitizeAnswer,
 } from './assistant-guards';
+import { assistantSmallTalk, assistantSmallTalkReply } from './assistant-small-talk';
 import { AssistantRunnerService, CourseRefs, numberBlocks, type RunContext, type ToolRun } from './assistant-runner.service';
 import { TOOL_PAGES, allowedTools, reportContextHint, validatePlan, type ReportContext, type ToolName, type ValidCall } from './assistant-tools';
 import {
@@ -56,7 +58,7 @@ export interface Suggestion {
   action: { screen: string; params: Record<string, string> };
 }
 
-export type AnswerKind = 'answer' | 'refused_hr' | 'unsupported' | 'no_access';
+export type AnswerKind = 'answer' | 'small_talk' | 'refused_hr' | 'unsupported' | 'no_access';
 
 const HISTORY_TURNS = 6;
 /** Courses offered to the planner by title (most relevant first). */
@@ -140,6 +142,12 @@ export class AssistantService {
           'Which departments are behind on mandatory courses?', 'Which courses need attention?',
         ], sources: [], notes: [], model: null,
       }, day, cap);
+    }
+
+    // "Hi, how are you": a friendly reply, no model call, no allowance.
+    const chat = assistantSmallTalk(input.message, !!conversationId);
+    if (chat) {
+      return this.store(scope, userId, conversationId, stored, this.smallTalk(chat, input.message, user), day, cap);
     }
 
     // A12: the durable daily cap, then the org's monthly budget shared with the tutor.
@@ -274,6 +282,12 @@ export class AssistantService {
     if (planned.intent === 'refuse_hr') {
       this.logger.log(`assistant outcome=refused_hr stage=plan org=${scope.organizationId}`);
       return { kind: 'refused_hr', answer: HR_REFUSAL, blocks: [], suggestions: this.reportsButton(user), followups: [], sources: [], notes: [], model };
+    }
+
+    // Small talk the phrase list doesn't know: the same fixed replies, and the question is given back.
+    if (planned.intent === 'small_talk') {
+      await this.repository.refundMessage(user.userId, localDay());
+      return { ...this.smallTalk('greeting', input.message, user), model };
     }
 
     // 2. Validate (catalogue schema + permission per tool, A2).
@@ -514,7 +528,7 @@ export class AssistantService {
   }
 
   /** A14: the data can't answer; say so and name what it can show. */
-  private cannotAnswer(allowed: ToolName[], refused: { tool: string; reason: string }[], reason: string): string {
+  private canShow(allowed: ToolName[]): string[] {
     const can: string[] = [];
     if (allowed.includes('org_overview')) can.push('organisation figures from the dashboard');
     if (allowed.includes('group_report')) can.push('reports for departments, locations and job levels');
@@ -524,10 +538,23 @@ export class AssistantService {
     if (allowed.includes('course_content_check')) can.push('a quality check of one course');
     if (allowed.includes('engagement_patterns')) can.push('when and how regularly people learn');
     can.push('ideas to motivate learning');
+    return can;
+  }
+
+  private cannotAnswer(allowed: ToolName[], refused: { tool: string; reason: string }[], reason: string): string {
+    const can = this.canShow(allowed);
     const head = refused.length
       ? `Your role can't open ${[...new Set(refused.map((r) => TOOL_PAGES[r.tool as ToolName] ?? r.tool))].join(' or ')}, so I can't answer that.`
       : `I can't answer that from your learning data${reason ? `: ${reason.replace(/[.\s]+$/, '')}` : ''}.`;
     return `${head} I can show:\n\n${can.map((c) => `- ${c}`).join('\n')}`;
+  }
+
+  private smallTalk(kind: SmallTalkKind, message: string, user: AuthenticatedUser): Turn {
+    const allowed = allowedTools(new Set(user.permissions ?? []));
+    return {
+      kind: 'small_talk', answer: assistantSmallTalkReply(kind, message, this.canShow(allowed)), blocks: [], suggestions: [],
+      followups: kind === 'bye' ? [] : this.examples(allowed), sources: [], notes: [], model: null,
+    };
   }
 
   private examples(allowed: ToolName[]): string[] {

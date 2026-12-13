@@ -19,7 +19,7 @@ import {
  * every stored answer records the version. Both are fenced with the tenant
  * directive by the caller. All dynamic text is escaped into fixed tags (A8).
  */
-export const ASSISTANT_PROMPT_VERSION = 'assistant-2026-12-13.3';
+export const ASSISTANT_PROMPT_VERSION = 'assistant-2026-12-13.4';
 
 const ROLE = [
   'You are the learning assistant for the administrator of ONE organisation in a workplace learning platform.',
@@ -73,7 +73,8 @@ export function planSystemPrompt(allowed: ToolName[]): string {
     '- intent "answer": you chose tools. intent "refuse_hr": the request asks for an HR decision about people, a',
     '  ranking of people worst-first, a prediction of who will leave, or personal traits (health, family, religion,',
     '  age and similar); choose no tools. intent "unsupported": the data cannot answer it (say why in',
-    '  unsupported_reason, in one short sentence); choose no tools.',
+    '  unsupported_reason, in one short sentence); choose no tools. intent "small_talk": only a greeting, thanks or',
+    '  friendly chat with no question about learning; choose no tools.',
     '- For "send reminders", "announce" or "assign" requests, plan the tools that show who is behind; the next step',
     '  will offer a draft the admin confirms. Nothing is ever sent.',
     '- Follow-up questions: a turn in <conversation> may end with [Built from ...], the tools and filters behind that',
@@ -106,7 +107,7 @@ export const PLAN_SCHEMA: AiJsonSchema = {
     additionalProperties: false,
     required: ['intent', 'unsupported_reason', 'tools'],
     properties: {
-      intent: { type: 'string', enum: ['answer', 'refuse_hr', 'unsupported'] },
+      intent: { type: 'string', enum: ['answer', 'refuse_hr', 'unsupported', 'small_talk'] },
       unsupported_reason: nullable({ type: 'string' }),
       tools: {
         type: 'array',

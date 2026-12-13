@@ -147,12 +147,15 @@ export class AssistantRepository {
     return rows[0];
   }
 
-  /** The admin's own chats, newest first, titled by their first question. */
+  /** The admin's own chats, newest first, titled by their first question (not by a "hi" before it). */
   async conversations(scope: OrgScope, userId: number): Promise<Array<{ id: string; title: string; questions: number; updated_at: string }>> {
     const rows = await this.db.all<{ id: string; title: string | null; questions: number; updated_at: string }>(sql`
       SELECT c.id, c.updated_at,
              (SELECT LEFT(m.body, 160) FROM ai_assistant_messages m
-               WHERE m.conversation_id = c.id AND m.role = 'admin' ORDER BY m.created_at, m.id LIMIT 1) AS title,
+               WHERE m.conversation_id = c.id AND m.role = 'admin'
+               ORDER BY ((SELECT r.kind FROM ai_assistant_messages r
+                           WHERE r.conversation_id = c.id AND r.role = 'assistant' AND r.created_at >= m.created_at
+                           ORDER BY r.created_at, r.id LIMIT 1) IS NOT DISTINCT FROM 'small_talk'), m.created_at, m.id LIMIT 1) AS title,
              (SELECT COUNT(*)::int FROM ai_assistant_messages m WHERE m.conversation_id = c.id AND m.role = 'admin') AS questions
       FROM ai_assistant_conversations c
       WHERE c.user_id = ${userId} AND c.organization_id = ${scope.organizationId}

@@ -438,6 +438,23 @@ describe('AI assistant', () => {
     expect(await posts()).toBe(before);
   });
 
+  it('answers a greeting kindly, with no model call and no allowance used', async () => {
+    const { agent } = await freshAdmin();
+    const before = assistantCalls();
+    const r = await ask(agent, 'Hi, HOw are you').expect(200);
+    expect(r.body.kind).toBe('small_talk');
+    expect(r.body.answer_markdown).toMatch(/^Hi! I'm doing well/);
+    expect(r.body.answer_markdown).not.toMatch(/can't answer/);
+    expect(r.body.followups.length).toBeGreaterThan(0);
+    expect(assistantCalls()).toBe(before);
+    expect(r.body.usage.questions_left_today).toBe(30);
+    // The chat is named after the first real question, not the greeting.
+    const titles = async () => (await agent.get('/api/admin/ai/assistant/conversations').expect(200)).body.conversations.map((c: any) => c.title);
+    expect(await titles()).toEqual(['Hi, HOw are you']);
+    await ask(agent, 'How are we doing overall?', { conversation_id: r.body.conversation_id }).expect(200);
+    expect(await titles()).toEqual(['How are we doing overall?']);
+  });
+
   it('refuses a people decision before any model call', async () => {
     const { agent } = await freshAdmin();
     const before = assistantCalls();

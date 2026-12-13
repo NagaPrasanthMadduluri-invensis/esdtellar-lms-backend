@@ -260,3 +260,5 @@ outdated dates, reading level.
 - `GET /api/admin/ai/assistant/conversations` → `{ conversations: [{ id, title, questions, updated_at }] }`: the admin's own
   chats, newest first, at most 50, titled by the first question. Chats expire after 30 days.
 - `context.report.window` weekly / monthly / quarterly / yearly (Analytics) is a chart setting, not a period.
+- `kind: "small_talk"`: greetings, thanks, "what can you do". A fixed reply from `assistant-small-talk.ts` (no model call, no allowance).
+  Such a turn never names a chat in the conversations list.
