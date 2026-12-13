@@ -14,7 +14,7 @@ const ctx = (permissions: string[], extra: Partial<PlanContext> = {}): PlanConte
 describe('allowedTools (A2)', () => {
   it('follows the permissions of each tool page', () => {
     expect(allowedTools(new Set(['view_dashboard']))).toEqual(['org_overview', 'motivation_playbook']);
-    expect(allowedTools(new Set(['view_reports']))).toEqual(expect.arrayContaining(['group_report', 'comparison_report', 'course_metrics', 'individual_report', 'engagement_patterns']));
+    expect(allowedTools(new Set(['view_reports']))).toEqual(expect.arrayContaining(['group_report', 'comparison_report', 'course_metrics', 'mandatory_progress', 'individual_report', 'engagement_patterns']));
     expect(allowedTools(new Set(['upload_content']))).toContain('course_content_check');
     expect(allowedTools(new Set(['view_reports']))).not.toContain('course_content_check');
   });
@@ -23,6 +23,7 @@ describe('allowedTools (A2)', () => {
 describe('resolvePeriod', () => {
   it('turns rolling periods into custom ranges', () => {
     expect(resolvePeriod({ period: 'last_30_days' }, '2026-12-13')).toEqual({ key: 'last_30_days', window: 'custom', range: { from: '2026-11-14', to: '2026-12-13' } });
+    expect(resolvePeriod({ period: 'this_quarter' }, '2026-12-13')).toEqual({ key: 'this_quarter', window: 'custom', range: { from: '2026-10-01', to: '2026-12-13' } });
     expect(resolvePeriod({ period: 'nonsense' }, '2026-12-13').window).toBe('year');
   });
 
@@ -70,6 +71,12 @@ describe('validatePlan', () => {
   it('needs exactly one course for a content check', () => {
     expect(validatePlan([{ name: 'course_content_check', course_refs: ['C1'] }], ctx(['manage_courses'])).calls[0].courseIds).toEqual([11]);
     expect(validatePlan([{ name: 'course_content_check', course_refs: [] }], ctx(['manage_courses'])).calls).toEqual([]);
+  });
+
+  it('lists all courses, or the lessons of at most three', () => {
+    expect(validatePlan([{ name: 'course_list', course_refs: ['all'] }], ctx(['manage_courses'])).calls[0]).toEqual(expect.objectContaining({ allCourses: true, courseIds: [] }));
+    expect(validatePlan([{ name: 'course_list', course_refs: ['C1'] }], ctx(['view_reports'])).calls[0]).toEqual(expect.objectContaining({ allCourses: false, courseIds: [11] }));
+    expect(validatePlan([{ name: 'course_list' }], ctx(['view_dashboard'])).calls).toEqual([]);
   });
 
   it('tolerates junk', () => {

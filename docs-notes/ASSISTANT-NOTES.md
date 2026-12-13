@@ -152,6 +152,8 @@ Blocks the tools produce (titles are stable):
 | org_overview | kpi "Organisation at a glance"; table "Completion by department"; chart "Completion rate by department"; table "Courses that may need attention" |
 | group_report | per report: kpi "<Report>: <audience>", table "<Report> by <breakdown>" (with group_by), chart (completion, assessment); several audiences: table "<Report> by group" |
 | comparison_report | table "Comparison by <dimension>"; one bar chart per metric. `by: course` returns the course_metrics blocks |
+| course_list | `all`: table "Courses" (Course, Lessons, Mandatory). Named courses (up to 3): table "Lessons in <course>" (#, Lesson, Type, Minutes) with `row_links`. No learner data |
+| mandatory_progress | table "Mandatory courses by <group>" (group, People, Assigned, Completed, Completion rate, Overdue; last row Everyone); table "Mandatory courses" (Course, People, Completion rate, Overdue). As of today |
 | course_metrics | table "Course metrics" (Course, Enrolled, Completion, Median days, Overdue, First-attempt pass, Rating); chart "Completion rate by course" |
 | individual_report | kpi "Learning report: <name>"; table "Courses: <name>" |
 | course_content_check | kpi "Course quality: <course>" (Outcomes, Assessments, Content); table "Top fixes" (Fix, Priority, Lesson) with row_links; table "Questions to review" (Question, Issue, Answers); table "What we couldn't check" (Check, Why) |
@@ -217,6 +219,8 @@ Models (doc 07): `AI_ASSISTANT_MODEL` (default `openai/gpt-6-luna`), fallback `A
 | org_overview | view_dashboard (+ view_reports for inactivity and courses needing attention) | AnalyticsService.dashboard, AdminIntelligenceRepository |
 | group_report | view_reports | InsightsService.buildGroup |
 | comparison_report | view_reports | InsightsService.buildComparison (by course: course_metrics) |
+| course_list | view_reports, manage_courses or upload_content (any) | AssistantRepository.courseCatalogue, courseSummaries, courseLessons |
+| mandatory_progress | view_reports | AssistantRepository.courseSummaries, assignmentStatus |
 | course_metrics | view_reports | InsightsRepository.assignmentsFiltered, AdminIntelligenceRepository, assistant aggregates |
 | individual_report | view_reports | InsightsService.buildIndividual; Activity Log `ai_assistant.person_viewed` |
 | course_content_check | manage_courses or upload_content | TutorReadinessService, AssessmentsService, tutor index, assistant aggregates |
@@ -242,3 +246,17 @@ outdated dates, reading level.
 - Stored: question with emails/phones redacted; answer and blocks with names (the admin's own history).
   Anonymising a user scrubs their name from assistant messages and deletes their own conversations.
 - Not yet in "My data" export (the tutor's messages are). Add if the owner wants it.
+
+## Changes 2026-12-13 (second release)
+
+- **Small groups are counted by who was active, not who works there.** Rates, scores and hours need 0 or at least 5
+  people behind them (`InsightsService.reportContributors`). Quiet groups are merged into "Smaller groups combined" when
+  together they reach 5; if hiding them would still give a small remainder away, the smallest shown group is hidden too.
+- group_report with metric completion adds the table "Courses in this report" (Course, Learners, Completion rate).
+- `this_quarter` is a period; `quarter` is still the last full quarter (the Reports page's window).
+- The filters behind each answer are stored with its sources and given to the planner on the next turn, so "this report"
+  means the previous answer. The API's `sources` are unchanged.
+- A note printed under a table is no longer repeated in `notes`.
+- `GET /api/admin/ai/assistant/conversations` → `{ conversations: [{ id, title, questions, updated_at }] }`: the admin's own
+  chats, newest first, at most 50, titled by the first question. Chats expire after 30 days.
+- `context.report.window` weekly / monthly / quarterly / yearly (Analytics) is a chart setting, not a period.

@@ -10,12 +10,12 @@ import { AdminInsightsService } from '@/modules/ai-insights/admin-insights.servi
 import { AdminIntelligenceRepository } from '@/modules/ai-insights/admin-intelligence.repository';
 import { AnalyticsService } from '@/modules/reports/analytics.service';
 import { InsightsRepository, type AudienceFilter, type CompletionFilterRow } from '@/modules/reports/insights.repository';
-import { COMPARISON_METRICS, InsightsService, REPORT_TYPES, type BuiltReport } from '@/modules/reports/insights.service';
+import { COMPARISON_METRICS, InsightsService, REPORT_TYPES, type BuiltReport, type ReportContributors, type ReportTypeKey } from '@/modules/reports/insights.service';
 import { reportWindow } from '@/modules/reports/periods.util';
 import { indiaDayOf } from '@/tz';
 
 import { numeric, type Block, type DraftBlock, type ExportSpec, type KpiItem } from './assistant-blocks';
-import { K_ANONYMITY, Pseudonyms, smallGroupNote, splitSmallGroups } from './assistant-guards';
+import { K_ANONYMITY, Pseudonyms, enoughPeople, fewActiveNote, hideSmallRows, smallGroupNote, splitSmallGroups } from './assistant-guards';
 import { PLAYBOOK_NEVER, playbookFor } from './assistant-playbook';
 import type { ToolName, ValidCall } from './assistant-tools';
 import {
@@ -114,6 +114,18 @@ function within(date: string | null, w: { from: string; to: string }): boolean {
   return d !== null && d >= w.from && d <= w.to;
 }
 
+type Learner = { department: string | null; location: string | null; job_level: string | null; job_role: string | null };
+
+/** Breakdown rows added up into one "combined" row; null where the figures can't be added. Averages of scores become "—". */
+function mergeRows(type: string, rows: (string | number)[][]): (string | number)[] | null {
+  const sum = (i: number) => round1(rows.reduce((a, r) => a + (numeric(r[i]) ?? 0), 0));
+  const name = 'Smaller groups combined';
+  if (type === 'completion') return [name, sum(1), sum(2), sum(3), `${pct(sum(3), sum(2))}%`, '—'];
+  if (type === 'assessment') return [name, sum(1), sum(2), `${pct(sum(2), sum(1))}%`, '—'];
+  if (type === 'hours') return [name, sum(1), `${sum(2)}h`, `${sum(1) ? round1(sum(2) / sum(1)) : 0}h`];
+  return null;
+}
+
 /** Report bodies for the export routes (the Reports page DTOs). */
 function periodBody(call: ValidCall): Record<string, unknown> {
   return call.period.range
@@ -155,6 +167,10 @@ export class AssistantRunnerService {
         return call.by === 'course' ? this.courseMetrics(call, ctx, 'comparison_report') : this.comparisonReport(call, ctx);
       case 'course_metrics':
         return this.courseMetrics(call, ctx, 'course_metrics');
+      case 'course_list':
+        return this.courseList(call, ctx);
+      case 'mandatory_progress':
+        return this.mandatoryProgress(call, ctx);
       case 'individual_report':
         return this.individualReport(call, ctx);
       case 'course_content_check':
@@ -186,7 +202,15 @@ export class AssistantRunnerService {
       dept: String(d.dept ?? 'Not set'), total: Number(d.total), pct: Number(d.pct), hours: Number(d.hours_learning),
     }));
     const { kept, hidden } = splitSmallGroups(depts, (d) => d.total);
-    const deptRows = kept.map((d) => ({ department: d.dept, learners: d.total, completion_pct: d.pct, hours: round1(d.hours) }));
+    // Completion is a share of everyone in the department; hours may come from one or two people (A4).
+    const learned = (await this.insights.reportContributors(scope, 'hours', { window: 'all', filter: {} })).now.people;
+    const learnedIn = (names: string[]) => learned.filter((l) => names.includes((l.department ?? '').trim() || 'Not set')).length;
+    const hoursFor = (names: string[], hours: number) => (enoughPeople(learnedIn(names)) ? round1(hours) : null);
+    const deptRows: { department: string; learners: number; completion_pct: number; hours: number | null }[] = kept.map((d) => ({
+      department: d.dept, learners: d.total, completion_pct: d.pct, hours: hoursFor([d.dept], d.hours),
+    }));
+    const hoursHidden = deptRows.filter((d) => d.hours === null).map((d) => d.department);
+    if (hoursHidden.length) notes.push(`Learning hours are left out for ${hoursHidden.length} department${hoursHidden.length === 1 ? '' : 's'} where fewer than ${K_ANONYMITY} people have learned.`);
     if (hidden.length) {
       const learners = hidden.reduce((a, d) => a + d.total, 0);
       // Merged into "Other" only when the merged group is itself big enough (A4).
@@ -195,14 +219,14 @@ export class AssistantRunnerService {
           department: 'Other (smaller departments)',
           learners,
           completion_pct: Math.round(hidden.reduce((a, d) => a + d.pct * d.total, 0) / learners),
-          hours: round1(hidden.reduce((a, d) => a + d.hours, 0)),
+          hours: hoursFor(hidden.map((d) => d.dept), hidden.reduce((a, d) => a + d.hours, 0)),
         });
         notes.push(`${hidden.length} department${hidden.length === 1 ? '' : 's'} with fewer than ${K_ANONYMITY} people ${hidden.length === 1 ? 'is' : 'are'} combined into "Other".`);
       } else {
         notes.push(smallGroupNote(hidden.length, 'department'));
       }
     }
-    const hiddenNames = hidden.map((d) => d.dept).filter(Boolean);
+    const hiddenNames = [...hidden.map((d) => d.dept), ...hoursHidden].filter(Boolean);
     const signals = (dash.insights as { text: string }[])
       .map((i) => i.text)
       .filter((t) => !hiddenNames.some((n) => t.includes(n)));
@@ -274,7 +298,7 @@ export class AssistantRunnerService {
         title: 'Completion by department',
         source: { tool: 'org_overview', period: null },
         columns: ['Department', 'Learners', 'Completion', 'Hours'],
-        rows: deptRows.map((d) => [d.department, d.learners, `${d.completion_pct}%`, `${d.hours}h`]),
+        rows: deptRows.map((d) => [d.department, d.learners, `${d.completion_pct}%`, d.hours === null ? '—' : `${d.hours}h`]),
         note: hidden.length ? notes[notes.length - 1] : null,
         export: ctx.permissions.has('view_reports') ? { method: 'GET', path: '/api/admin/export' } : null,
       },
@@ -339,8 +363,11 @@ export class AssistantRunnerService {
           body: baseBody,
         }];
 
-    const results: Array<{ audience: Audience; people: number; reports: BuiltReport[]; learners: Awaited<ReturnType<InsightsRepository['learnersFiltered']>> }> = [];
+    const results: Array<{ audience: Audience; people: number; reports: (BuiltReport & { hiddenNote?: string | null })[]; learners: Awaited<ReturnType<InsightsRepository['learnersFiltered']>> }> = [];
     let hiddenAudiences = 0;
+    let quietAudiences = 0;
+    const courseRows: CompletionFilterRow[] = [];
+    const w = reportWindow(call.period.window, undefined, call.period.range);
     for (const audience of audiences) {
       const learners = await this.insightsRepo.learnersFiltered(scope, audience.filter);
       const filtered = audience.label !== 'Everyone';
@@ -355,16 +382,31 @@ export class AssistantRunnerService {
         filter: audience.filter,
         groupBy: (call.groupBy ?? null) as never,
       });
-      results.push({ audience, people: learners.length, reports: built.reports, learners });
+      const reports: (BuiltReport & { hiddenNote?: string | null })[] = [];
+      for (const rep of built.reports) {
+        const who = await this.insights.reportContributors(scope, rep.key as ReportTypeKey, {
+          window: call.period.window, range: call.period.range, filter: audience.filter,
+        });
+        const safe = this.withoutFewPeople(rep, who, learners, notes);
+        if (safe) reports.push(safe);
+        else quietAudiences++;
+      }
+      if (call.metrics.includes('completion')) {
+        courseRows.push(...(await this.insightsRepo.assignmentsFiltered(scope, audience.filter)).filter((a) => within(activityAt(a), w)));
+      }
+      results.push({ audience, people: learners.length, reports, learners });
     }
     if (hiddenAudiences) notes.push(smallGroupNote(hiddenAudiences));
+    if (quietAudiences) notes.push(fewActiveNote(quietAudiences, 'report section'));
+    const covered = this.coursesCovered(courseRows, ctx);
 
     const data = {
       period: label,
+      ...(call.metrics.includes('completion') ? { courses_in_report: { total: covered.length, courses: covered.slice(0, 30) } } : {}),
       audiences: results.map((r) => ({
         group: r.audience.label,
         people: r.people,
-        reports: r.reports.map((rep) => this.reportForModel(rep, call, r.learners, ctx, notes)),
+        reports: r.reports.map((rep) => this.reportForModel(rep, call, ctx)),
       })),
     };
 
@@ -390,14 +432,14 @@ export class AssistantRunnerService {
           export: exportFor(r.audience.body),
         });
         if (rep.breakdown) {
-          const b = this.breakdownKept(rep, r.learners, call, notes);
+          const b = rep.breakdown;
           blocks.push({
             type: 'table',
             title: `${rep.title} by ${b.label.toLowerCase()}`,
             source: { tool: 'group_report', period: label },
             columns: b.columns,
             rows: b.rows,
-            note: b.hidden ? smallGroupNote(b.hidden) : null,
+            note: rep.hiddenNote ?? null,
             export: exportFor(r.audience.body),
           });
         }
@@ -426,36 +468,218 @@ export class AssistantRunnerService {
         });
       }
     }
+    if (covered.length) {
+      blocks.push({
+        type: 'table',
+        title: 'Courses in this report',
+        source: { tool: 'group_report', period: label },
+        columns: ['Course', 'Learners', 'Completion rate'],
+        rows: covered.slice(0, 50).map((c) => [c.name, c.learners, c.completion_rate === null ? '—' : `${c.completion_rate}%`]),
+        note: covered.some((c) => c.completion_rate === null)
+          ? `Figures are left out for courses with fewer than ${K_ANONYMITY} learners in this period.${covered.length > 50 ? ` The first 50 of ${covered.length} are listed.` : ''}`
+          : covered.length > 50 ? `The first 50 of ${covered.length} are listed.` : null,
+      });
+    }
     return { tool: 'group_report', period: label, organizationId: scope.organizationId, data, blocks, notes: [...new Set(notes)] };
   }
 
-  /** The people count per breakdown value, from the audience's learners (A4). */
-  private breakdownKept(
+  /**
+   * A report section with every figure that stands on one to four people taken
+   * out (A4), counted by who was ACTIVE in the period, not by who works in the
+   * group. Null when the section itself stands on too few. Hidden groups are
+   * merged into one row when together they are big enough; otherwise the
+   * smallest shown group is hidden too, so the total minus the shown rows
+   * never gives a small group away.
+   */
+  private withoutFewPeople(
     rep: BuiltReport,
-    learners: Array<{ department: string | null; location: string | null; job_level: string | null; job_role: string | null }>,
-    call: ValidCall,
+    who: { now: ReportContributors; before: ReportContributors | null },
+    learners: Learner[],
     notes: string[],
-  ) {
-    const b = rep.breakdown!;
-    const by = b.by as 'department' | 'location' | 'job_level' | 'job_role';
-    const size = new Map<string, number>();
-    for (const l of learners) {
-      const key = (l[by] ?? '').trim() || 'Not set';
-      size.set(key, (size.get(key) ?? 0) + 1);
+  ): (BuiltReport & { hiddenNote?: string | null }) | null {
+    if (!enoughPeople(who.now.people.length)) return null;
+    const mask = (kpis: BuiltReport['kpis'], scored: number) =>
+      kpis.map((k) => (/score/i.test(k.label) && !enoughPeople(scored) ? { ...k, value: '—' } : k));
+    const out: BuiltReport & { hiddenNote?: string | null } = { ...rep, kpis: mask(rep.kpis, who.now.scored.length) };
+    if (rep.previous) {
+      const b = who.before;
+      if (b && enoughPeople(b.people.length)) out.previous = { ...rep.previous, kpis: mask(rep.previous.kpis, b.scored.length) };
+      else delete out.previous;
     }
-    const { kept, hidden } = splitSmallGroups(b.rows, (row) => size.get(String(row[0])) ?? 0);
-    if (hidden.length) notes.push(smallGroupNote(hidden.length, b.label.toLowerCase()));
-    void call;
-    return { label: b.label, columns: b.columns, rows: kept, hidden: hidden.length };
+    if (!rep.breakdown) return out;
+
+    const by = rep.breakdown.by as keyof Pick<Learner, 'department' | 'location' | 'job_level' | 'job_role'>;
+    const count = (rows: Array<Pick<Learner, typeof by>>) => {
+      const m = new Map<string, number>();
+      for (const l of rows) {
+        const key = (l[by] ?? '').trim() || 'Not set';
+        m.set(key, (m.get(key) ?? 0) + 1);
+      }
+      return m;
+    };
+    const size = count(learners);
+    const active = count(who.now.people);
+    const scored = count(who.now.scored);
+    const of = (m: Map<string, number>, row: (string | number)[]) => m.get(String(row[0])) ?? 0;
+    const { kept, hidden, hiddenPeople } = hideSmallRows(
+      rep.breakdown.rows, (r) => of(active, r), (r) => of(size, r) >= K_ANONYMITY && enoughPeople(of(active, r)),
+    );
+    const scoreCol = rep.breakdown.columns.findIndex((c) => /score/i.test(c));
+    const rows = kept.map((r) => r.map((v, i) => (i === scoreCol && !enoughPeople(of(scored, r)) ? '—' : v)));
+    const merged = hidden.length > 1 && hiddenPeople >= K_ANONYMITY ? mergeRows(rep.key, hidden) : null;
+    if (merged) rows.push(merged);
+    const what = rep.breakdown.label.toLowerCase();
+    const note = !hidden.length ? null
+      : merged
+        ? `${hidden.length} ${what}s are combined into one row, because fewer than ${K_ANONYMITY} people were active in at least one of them.`
+        : fewActiveNote(hidden.length, what);
+    if (note) notes.push(note);
+    out.breakdown = { ...rep.breakdown, rows };
+    out.hiddenNote = note;
+    return out;
+  }
+
+  /** The courses behind a completion report: names always, figures only for five learners or more (A4). */
+  private coursesCovered(rows: CompletionFilterRow[], ctx: RunContext) {
+    const byCourse = new Map<number, CompletionFilterRow[]>();
+    for (const a of rows) {
+      const id = Number(a.course_id);
+      byCourse.set(id, [...(byCourse.get(id) ?? []), a]);
+    }
+    return [...byCourse.entries()]
+      .map(([id, list]) => {
+        const people = new Set(list.map((a) => Number(a.user_id))).size;
+        const enough = people >= K_ANONYMITY;
+        return {
+          ref: ctx.courses.add(this.catalogueCourse(ctx, id, list[0].course_name)),
+          name: list[0].course_name,
+          learners: enough ? people : `fewer than ${K_ANONYMITY}`,
+          completion_rate: enough ? pct(list.filter((a) => a.is_complete === true).length, list.length) : null,
+          people,
+        };
+      })
+      .sort((a, b) => b.people - a.people || a.name.localeCompare(b.name))
+      .map(({ people: _people, ...c }) => c);
+  }
+
+  /* ────────────────────────── mandatory_progress ────────────────────────── */
+
+  /**
+   * Where the organisation stands today on its mandatory courses, overall, per
+   * course and per department (or location / level). Every figure stands on at
+   * least five people with such a course assigned (A4).
+   */
+  private async mandatoryProgress(call: ValidCall, ctx: RunContext): Promise<ToolRun> {
+    const { scope } = ctx;
+    const source = { tool: 'mandatory_progress' as const, period: null };
+    const base = { tool: 'mandatory_progress' as const, period: null, organizationId: scope.organizationId };
+    const info = await this.repository.courseSummaries(scope, ctx.catalogue.map((c) => c.id));
+    const courses = ctx.catalogue.filter((c) => info.get(c.id)?.mandatory);
+    if (!courses.length) {
+      return { ...base, data: { mandatory_courses: 0 }, blocks: [], notes: ['No active course is marked as mandatory. A course is mandatory when that is switched on in its settings, or when its category is Compliance.'] };
+    }
+    const rows = await this.repository.assignmentStatus(scope, courses.map((c) => c.id));
+    const figures = (list: typeof rows) => {
+      const done = list.filter((r) => r.is_complete).length;
+      return {
+        people: new Set(list.map((r) => r.user_id)).size, assigned: list.length, completed: done,
+        completion_rate: pct(done, list.length), overdue: list.filter((r) => r.is_overdue).length,
+      };
+    };
+    const notes = ['These are the figures as of today, for everyone with a mandatory course assigned.'];
+    const total = figures(rows);
+    const by = call.groupBy === 'location' || call.groupBy === 'job_level' || call.groupBy === 'job_role' ? call.groupBy : 'department';
+    const label = { department: 'Department', location: 'Location', job_level: 'Job level', job_role: 'Job role' }[by];
+    const groups = new Map<string, typeof rows>();
+    for (const r of rows) {
+      const key = (r[by] ?? '').trim() || 'Not set';
+      groups.set(key, [...(groups.get(key) ?? []), r]);
+    }
+    const all = [...groups.entries()].map(([name, list]) => ({ name, list, ...figures(list) }));
+    const enough = rows.length > 0 && enoughPeople(total.people);
+    const { kept, hidden, hiddenPeople } = hideSmallRows(all, (g) => g.people, (g) => g.people >= K_ANONYMITY);
+    const shown = kept.map(({ list: _l, ...g }) => g).sort((a, b) => a.completion_rate - b.completion_rate);
+    if (hidden.length > 1 && hiddenPeople >= K_ANONYMITY) {
+      shown.push({ name: 'Smaller groups combined', ...figures(hidden.flatMap((g) => g.list)) });
+      notes.push(`${hidden.length} ${label.toLowerCase()}s with few people on mandatory courses are combined into one row, to keep individuals unidentifiable.`);
+    } else if (hidden.length) {
+      notes.push(`${hidden.length} ${label.toLowerCase()}${hidden.length === 1 ? ' has' : 's have'} fewer than ${K_ANONYMITY} people on mandatory courses, so ${hidden.length === 1 ? 'it is' : 'they are'} not shown separately.`);
+    }
+    const perCourse = courses.map((c) => ({ ref: ctx.courses.add(c), name: c.name, ...figures(rows.filter((r) => r.course_id === c.id)) }))
+      .map((c) => (c.people >= K_ANONYMITY ? c : { ref: c.ref, name: c.name, people: c.people ? `fewer than ${K_ANONYMITY}` : 0, assigned: null, completed: null, completion_rate: null, overdue: null }));
+    if (!enough) notes.push(rows.length ? `Fewer than ${K_ANONYMITY} people have a mandatory course, so no figures are shown.` : 'No one has a mandatory course assigned yet.');
+    const show = (v: number | null, unit = '') => (v === null ? '—' : `${v}${unit}`);
+    return {
+      ...base,
+      data: {
+        snapshot: 'today', mandatory_courses: courses.length, courses: perCourse.slice(0, 30),
+        ...(enough ? { total, grouped_by: label.toLowerCase(), groups: shown } : {}),
+      },
+      blocks: [
+        ...(enough ? [{
+          type: 'table' as const, title: `Mandatory courses by ${label.toLowerCase()}`, source,
+          columns: [label, 'People', 'Assigned', 'Completed', 'Completion rate', 'Overdue'],
+          rows: [...shown, { name: 'Everyone', ...total }].map((g) => [g.name, g.people, g.assigned, g.completed, `${g.completion_rate}%`, g.overdue]),
+          note: hidden.length ? notes[1] : null,
+        }] : []),
+        {
+          type: 'table' as const, title: 'Mandatory courses', source,
+          columns: ['Course', 'People', 'Completion rate', 'Overdue'],
+          rows: perCourse.slice(0, 50).map((c) => [c.name, c.people, show(c.completion_rate, '%'), show(c.overdue)]),
+          note: perCourse.some((c) => c.completion_rate === null) ? `Figures are left out for courses with fewer than ${K_ANONYMITY} people.` : null,
+        },
+      ],
+      notes,
+    };
+  }
+
+  /* ───────────────────────────── course_list ────────────────────────────── */
+
+  /** The org's courses, or the lessons of up to three of them. Content only: no learner is read. */
+  private async courseList(call: ValidCall, ctx: RunContext): Promise<ToolRun> {
+    const { scope } = ctx;
+    const source = { tool: 'course_list' as const, period: null };
+    const base = { tool: 'course_list' as const, period: null, organizationId: scope.organizationId };
+    if (call.courseIds.length) {
+      const courses: { ref: string; name: string; lesson_count: number; lessons: { title: string; type: string; minutes: number | null }[] }[] = [];
+      const blocks: DraftBlock[] = [];
+      for (const id of call.courseIds) {
+        const course = ctx.courses.course(id);
+        if (!course) continue;
+        const lessons = (await this.repository.courseLessons(scope, id)).filter((l) => Number(l.is_active) === 1 && Number(l.module_active ?? 1) === 1);
+        courses.push({
+          ref: ctx.courses.add(course), name: course.name, lesson_count: lessons.length,
+          lessons: lessons.slice(0, 60).map((l) => ({ title: l.title, type: String(l.content_type ?? ''), minutes: l.duration_minutes === null ? null : Number(l.duration_minutes) })),
+        });
+        blocks.push({
+          type: 'table', title: `Lessons in ${course.name}`, source,
+          columns: ['#', 'Lesson', 'Type', 'Minutes'],
+          rows: lessons.map((l, i) => [i + 1, l.title, String(l.content_type ?? '—'), l.duration_minutes ?? '—']),
+          row_links: lessons.map((l) => ({ lesson_id: l.public_id, course_id: course.public_id })),
+        });
+      }
+      return { ...base, data: { courses }, blocks, notes: courses.some((c) => !c.lesson_count) ? ['A course with no active lessons shows an empty list.'] : [] };
+    }
+    const all = ctx.catalogue;
+    const info = await this.repository.courseSummaries(scope, all.map((c) => c.id));
+    const rows = all.map((c) => ({ name: c.name, lessons: info.get(c.id)?.lessons ?? 0, mandatory: info.get(c.id)?.mandatory ?? false }));
+    return {
+      ...base,
+      data: { total: rows.length, mandatory_courses: rows.filter((r) => r.mandatory).length, courses: rows.slice(0, 60) },
+      blocks: rows.length ? [{
+        type: 'table', title: 'Courses', source, columns: ['Course', 'Lessons', 'Mandatory'],
+        rows: rows.slice(0, 200).map((r) => [r.name, r.lessons, r.mandatory ? 'Yes' : 'No']),
+        note: rows.length > 200 ? `The first 200 of ${rows.length} are listed.` : null,
+      }] : [],
+      notes: rows.length ? [] : ['There are no active courses yet.'],
+    };
   }
 
   /** One report section as the model sees it: KPIs, previous KPIs, k-anonymous breakdown, pseudonymous trainer rows. */
   private reportForModel(
     rep: BuiltReport,
     call: ValidCall,
-    learners: Array<{ department: string | null; location: string | null; job_level: string | null; job_role: string | null }>,
     ctx: RunContext,
-    notes: string[],
   ) {
     const out: Record<string, unknown> = {
       report: rep.key,
@@ -466,7 +690,7 @@ export class AssistantRunnerService {
       out.previous = { period: rep.previous.label, kpis: Object.fromEntries(rep.previous.kpis.map((k) => [k.label, k.value])) };
     }
     if (rep.breakdown) {
-      const b = this.breakdownKept(rep, learners, call, notes);
+      const b = rep.breakdown;
       out.breakdown = { by: b.label, columns: b.columns, rows: b.rows };
     }
     if (rep.key === 'trainer') {
@@ -498,14 +722,32 @@ export class AssistantRunnerService {
     const { kept, hidden } = splitSmallGroups(built.items, (i) => i.members);
     if (hidden.length) notes.push(smallGroupNote(hidden.length, call.by === 'level' ? 'job level' : call.by!));
     const keptLabels = new Set(kept.map((i) => i.label));
+    // Who stands behind each rate, average and hours total (A4). Enrolments and certificates are plain counts.
+    const column = call.by === 'level' ? 'job_level' : (call.by as 'department' | 'location');
+    const behind: Record<string, ReportTypeKey> = { completion: 'completion', score: 'assessment', hours: 'hours' };
+    let withheld = 0;
+    const guard = async (key: string) => {
+      const type = behind[key];
+      if (!type) return { now: () => true, before: () => true };
+      const who = await this.insights.reportContributors(scope, type, { window: call.period.window, range: call.period.range, filter: {} });
+      const ok = (c: ReportContributors | null) => (label: string) => enoughPeople((c?.people ?? []).filter((p) => p[column] === label).length);
+      return { now: ok(who.now), before: ok(who.before) };
+    };
     const metricLabel = (key: string) => COMPARISON_METRICS.find((m) => m.key === key)?.label ?? key;
 
-    const perMetric = built.reports.map((rep, idx) => {
+    const perMetric: { key: string; label: string; values: BuiltReport['kpis']; previous: BuiltReport['kpis'] | null; previousLabel: string | null }[] = [];
+    for (const [idx, rep] of built.reports.entries()) {
       const key = call.metrics[idx];
-      const values = rep.kpis.filter((k) => keptLabels.has(k.label));
-      const previous = rep.previous?.kpis.filter((k) => keptLabels.has(k.label)) ?? null;
-      return { key, label: metricLabel(key), values, previous, previousLabel: rep.previous?.label ?? null };
-    });
+      const ok = await guard(key);
+      const values = rep.kpis.filter((k) => keptLabels.has(k.label) && ok.now(k.label));
+      withheld += kept.length - values.length;
+      const previous = rep.previous?.kpis.filter((k) => keptLabels.has(k.label) && ok.before(k.label)) ?? null;
+      perMetric.push({ key, label: metricLabel(key), values, previous, previousLabel: rep.previous?.label ?? null });
+    }
+    const withheldNote = withheld
+      ? `Figures shown as "—" are left out because fewer than ${K_ANONYMITY} people were active there in this period.`
+      : null;
+    if (withheldNote) notes.push(withheldNote);
 
     const data = {
       period: label,
@@ -532,10 +774,10 @@ export class AssistantRunnerService {
             source: { tool: 'comparison_report', period: label },
             columns: [dimLabel, 'People', ...perMetric.map((m) => m.label)],
             rows: kept.map((i) => [i.label, i.members, ...perMetric.map((m) => m.values.find((v) => v.label === i.label)?.value ?? '—')]),
-            note: hidden.length ? smallGroupNote(hidden.length, dimLabel.toLowerCase()) : null,
+            note: [hidden.length ? smallGroupNote(hidden.length, dimLabel.toLowerCase()) : null, withheldNote].filter(Boolean).join(' ') || null,
             export: exportSpec,
           },
-          ...perMetric.map((m): DraftBlock => ({
+          ...perMetric.filter((m) => m.values.length).map((m): DraftBlock => ({
             type: 'chart',
             chart: 'bar',
             title: `${m.label} by ${dimLabel.toLowerCase()}`,
@@ -822,6 +1064,11 @@ export class AssistantRunnerService {
       this.analytics.dashboard(scope),
       this.intel.inactivity(scope, 30),
     ]);
+    // Times of day and weekdays of one to four people are those people's habits (A4).
+    if (!enoughPeople(await this.repository.learningTimesPeople(scope, w.from, w.to, departments))) {
+      notes.push(`Fewer than ${K_ANONYMITY} people completed lessons in this period, so days and times are not shown.`);
+      return { tool: 'engagement_patterns', period: label, organizationId: scope.organizationId, data: { available: false, reason: 'too few people were active' }, blocks: [], notes };
+    }
     if (departments.length) notes.push('The hours trend, overdue load and inactivity are for the whole organisation.');
     const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
     const weekdays = DAYS.map((d, i) => ({ day: d, completions: times.weekdays.find((x) => x.dow === i + 1)?.n ?? 0 }));
@@ -939,7 +1186,7 @@ export class AssistantRunnerService {
       const fp = firstPass.get(id);
       const rating = ratings.get(id);
       const eff = effById.get(id);
-      const enough = mine.length >= K_ANONYMITY;
+      const enough = new Set(mine.map((a) => Number(a.user_id))).size >= K_ANONYMITY;
       if (!enough) small++;
       return {
         ref,
@@ -947,7 +1194,7 @@ export class AssistantRunnerService {
         enrolled: mine.length,
         completed: enough ? done.length : null,
         completion_rate: enough ? pct(done.length, mine.length) : null,
-        median_days_to_complete: enough ? median(days) : null,
+        median_days_to_complete: enough && days.length >= K_ANONYMITY ? median(days) : null,
         overdue_share: od && od.withDue >= K_ANONYMITY ? pct(od.overdue, od.withDue) : null,
         first_attempt_pass_rate: fp && fp.learners >= K_ANONYMITY ? pct(fp.firstPass, fp.learners) : null,
         avg_rating: rating?.avg ?? null,

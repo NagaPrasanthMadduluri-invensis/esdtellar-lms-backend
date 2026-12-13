@@ -43,6 +43,13 @@ export class AssistantController {
     });
   }
 
+  /** The admin's own previous chats, newest first (History). */
+  @Get('conversations')
+  @CrossPortal(...ASSISTANT_READERS)
+  conversations(@CurrentScope() scope: OrgScope, @CurrentUser() user: AuthenticatedUser) {
+    return this.assistant.conversations(scope, user.userId);
+  }
+
   @Get('conversations/:conversationId')
   @CrossPortal(...ASSISTANT_READERS)
   conversation(@CurrentScope() scope: OrgScope, @CurrentUser() user: AuthenticatedUser, @Param('conversationId') id: string) {

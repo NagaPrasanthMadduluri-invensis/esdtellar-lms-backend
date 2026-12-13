@@ -15,6 +15,8 @@ export const TOOL_NAMES = [
   'group_report',
   'comparison_report',
   'course_metrics',
+  'course_list',
+  'mandatory_progress',
   'individual_report',
   'course_content_check',
   'engagement_patterns',
@@ -34,6 +36,8 @@ export const TOOL_PERMISSIONS: Record<ToolName, Permission[]> = {
   group_report: ['view_reports'],
   comparison_report: ['view_reports'],
   course_metrics: ['view_reports'],
+  course_list: ['view_reports', 'manage_courses', 'upload_content'],
+  mandatory_progress: ['view_reports'],
   individual_report: ['view_reports'],
   course_content_check: ['manage_courses', 'upload_content'],
   engagement_patterns: ['view_reports'],
@@ -46,14 +50,16 @@ export const TOOL_PAGES: Record<ToolName, string> = {
   group_report: 'Reports',
   comparison_report: 'Reports',
   course_metrics: 'Reports',
+  course_list: 'courses',
+  mandatory_progress: 'Reports',
   individual_report: 'Reports (one person)',
   course_content_check: 'course editing',
   engagement_patterns: 'Analytics',
   motivation_playbook: 'the playbook',
 };
 
-/** Report periods: the Reports page's windows plus three rolling ones the server turns into dates. */
-export const PERIODS = ['month', 'quarter', 'year', 'all', 'custom', 'last_30_days', 'last_90_days', 'last_12_months'] as const;
+/** Report periods: the Reports page's windows plus this quarter and three rolling ones the server turns into dates. `quarter` is the LAST full quarter. */
+export const PERIODS = ['month', 'this_quarter', 'quarter', 'year', 'all', 'custom', 'last_30_days', 'last_90_days', 'last_12_months'] as const;
 export type PeriodKey = (typeof PERIODS)[number];
 
 export const GROUP_METRICS = REPORT_TYPES.map((t) => t.key) as string[];
@@ -173,6 +179,11 @@ export function resolvePeriod(raw: { period?: unknown; from?: unknown; to?: unkn
     const days = key === 'last_30_days' ? 29 : key === 'last_90_days' ? 89 : 364;
     return { key, window: 'custom', range: { from: addDays(today, -days), to: today } };
   }
+  if (key === 'this_quarter') {
+    const [y, m] = today.split('-').map(Number);
+    const start = `${y}-${String(Math.floor((m - 1) / 3) * 3 + 1).padStart(2, '0')}-01`;
+    return { key, window: 'custom', range: { from: start, to: today } };
+  }
   if (key === 'custom') {
     const range = resolveReportRange(
       typeof raw.from === 'string' ? raw.from : null,
@@ -284,6 +295,15 @@ export function validatePlan(rawTools: unknown, ctx: PlanContext): PlanOutcome {
           continue;
         }
       }
+    } else if (name === 'mandatory_progress') {
+      const g = typeof raw.group_by === 'string' ? raw.group_by : null;
+      call.groupBy = g && GROUP_BY_KEYS.includes(g) ? g : 'department';
+    } else if (name === 'course_list') {
+      if (call.courseIds.length > 3) {
+        call.courseIds = call.courseIds.slice(0, 3);
+        callNotes.push('Lessons are listed for up to 3 courses at a time.');
+      }
+      call.allCourses = !call.courseIds.length;
     } else if (name === 'course_metrics') {
       if (!call.allCourses && !call.courseIds.length) call.allCourses = true;
     } else if (name === 'individual_report') {
@@ -337,8 +357,9 @@ export interface ReportContext {
 
 const WINDOW_WORDS: Record<string, string> = {
   month: 'this month', quarter: 'last quarter', year: 'this year', all: 'all time',
-  weekly: 'weekly', monthly: 'monthly', quarterly: 'quarterly', yearly: 'yearly',
 };
+/** Analytics' weekly / monthly / … is how its charts are bucketed, never the period to report on. */
+const CHART_STEPS = ['weekly', 'monthly', 'quarterly', 'yearly'];
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
@@ -365,7 +386,8 @@ export function reportContextHint(
     if (ISO_DAY.test(String(report.from)) && ISO_DAY.test(String(report.to)) && String(report.from) <= String(report.to)) {
       parts.push(`period ${report.from} to ${report.to}`);
     }
-  } else if (window) parts.push(`period ${WINDOW_WORDS[window]}`);
+  } else if (window && CHART_STEPS.includes(window)) parts.push(`charts drawn ${window} (a display setting, not a period)`);
+  else if (window) parts.push(`period ${WINDOW_WORDS[window]}`);
   const departments = known(report.departments, lists.departments);
   const locations = known(report.locations, lists.locations);
   const levels = known(report.levels, lists.levels);

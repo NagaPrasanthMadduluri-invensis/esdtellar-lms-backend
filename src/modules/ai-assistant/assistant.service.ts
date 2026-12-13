@@ -29,7 +29,7 @@ import {
   sanitizeAnswer,
 } from './assistant-guards';
 import { AssistantRunnerService, CourseRefs, numberBlocks, type RunContext, type ToolRun } from './assistant-runner.service';
-import { TOOL_PAGES, allowedTools, reportContextHint, validatePlan, type ReportContext, type ToolName } from './assistant-tools';
+import { TOOL_PAGES, allowedTools, reportContextHint, validatePlan, type ReportContext, type ToolName, type ValidCall } from './assistant-tools';
 import {
   ASSISTANT_PROMPT_VERSION,
   PLAN_SCHEMA,
@@ -199,7 +199,7 @@ export class AssistantService {
       blocks: turn.blocks,
       suggestions: turn.suggestions,
       followups: turn.followups,
-      sources: turn.sources,
+      sources: publicSources(turn.sources),
       notes: turn.notes,
       usage: { questions_left_today: Math.max(0, cap - used) },
     };
@@ -223,7 +223,7 @@ export class AssistantService {
     const forModel = (text: string) => redactPii(pseudonyms.pseudonymise(text), ownNames);
     const question = forModel(input.message.trim());
     const history = conversationId
-      ? (await this.repository.recentTurns(conversationId, HISTORY_TURNS)).map((t) => ({ role: t.role, text: forModel(t.body).slice(0, 1500) }))
+      ? (await this.repository.recentTurns(conversationId, HISTORY_TURNS)).map((t) => ({ role: t.role, text: `${forModel(t.body).slice(0, 1500)}${t.role === 'assistant' ? builtFrom(t.sources) : ''}` }))
       : [];
 
     // Courses: the one the admin is looking at, then those the question names, then the most enrolled.
@@ -298,12 +298,14 @@ export class AssistantService {
       features: await this.repository.features(scope.organizationId),
     };
     const runs: ToolRun[] = [];
+    const callOf = new Map<ToolRun, ValidCall>();
     const notes = [...outcome.notes, ...refusedNotes];
     for (const call of outcome.calls) {
       try {
         const run = await this.runner.run(call, ctx);
         assertSameTenant(scope, run.organizationId);
         runs.push(run);
+        callOf.set(run, call);
         notes.push(...run.notes);
       } catch (error) {
         if (error instanceof Error && /tenant fence/.test(error.message)) throw error;
@@ -313,7 +315,7 @@ export class AssistantService {
     }
     const blocks = numberBlocks(runs.flatMap((r) => r.blocks));
     const uniqueNotes = [...new Set(notes)];
-    const sources = runs.map((r) => ({ tool: r.tool, period: r.period }));
+    const sources = runs.map((r) => ({ tool: r.tool, period: r.period, filters: filtersOf(callOf.get(r)!, courses) }));
 
     // 4. Write (model call 2) from the results only, trimmed to the input cap (A12).
     const results = this.fitResults(runs, this.cfg.assistant.maxInputTokens);
@@ -358,6 +360,13 @@ export class AssistantService {
     }
     const picked = blocks.filter((b) => chosen.includes(b.id));
     const shown = picked.length ? picked : blocks.slice(0, 4);
+    // A question about courses always gets the list, whatever the writer picked.
+    if (/\b(courses?|lessons?)\b/i.test(input.message)) {
+      const list = blocks.find((b) => /^(Courses|Lessons) in |^Courses$/.test(b.title));
+      if (list && !shown.includes(list)) shown.push(list);
+    }
+    // A note printed under a table isn't repeated under the answer.
+    const underTable = new Set(shown.map((b) => b.note).filter(Boolean));
     this.logger.log(
       `assistant outcome=answer org=${scope.organizationId} tools=${runs.map((r) => r.tool).join(',')} blocks=${shown.length} ` +
       `removed_sentences=${removed} write=${write ? 'ok' : 'failed'} refused=${outcome.refused.length}`,
@@ -369,7 +378,7 @@ export class AssistantService {
       suggestions: suggestions.slice(0, 3),
       followups: followups.map((f) => pseudonyms.restore(f)),
       sources,
-      notes: uniqueNotes,
+      notes: uniqueNotes.filter((n) => !underTable.has(n)),
       model: write?.model ?? model,
     };
   }
@@ -510,6 +519,8 @@ export class AssistantService {
     if (allowed.includes('org_overview')) can.push('organisation figures from the dashboard');
     if (allowed.includes('group_report')) can.push('reports for departments, locations and job levels');
     if (allowed.includes('course_metrics')) can.push('course completion, ratings and pass rates');
+    if (allowed.includes('mandatory_progress')) can.push('progress on mandatory courses');
+    if (allowed.includes('course_list')) can.push('your courses and their lessons');
     if (allowed.includes('course_content_check')) can.push('a quality check of one course');
     if (allowed.includes('engagement_patterns')) can.push('when and how regularly people learn');
     can.push('ideas to motivate learning');
@@ -522,12 +533,17 @@ export class AssistantService {
   private examples(allowed: ToolName[]): string[] {
     const out: string[] = [];
     if (allowed.includes('group_report')) out.push('Completion by department this quarter');
+    if (allowed.includes('mandatory_progress')) out.push('Which departments are behind on mandatory courses?');
     if (allowed.includes('course_metrics')) out.push('Which courses need attention?');
     out.push('Ideas to build a learning habit');
     return out.slice(0, 3);
   }
 
   /* ── conversations (own only) ── */
+
+  async conversations(scope: OrgScope, userId: number) {
+    return { conversations: await this.repository.conversations(scope, userId) };
+  }
 
   async conversation(scope: OrgScope, userId: number, id: string) {
     const conv = await this.repository.findConversation(scope, userId, id);
@@ -537,7 +553,7 @@ export class AssistantService {
         ? { id: m.id, role: 'admin' as const, text: m.body, created_at: m.created_at }
         : {
             id: m.id, role: 'assistant' as const, kind: m.kind ?? 'answer', answer_markdown: m.body, blocks: m.blocks ?? [],
-            suggestions: m.suggestions ?? [], followups: m.followups ?? [], sources: m.sources ?? [], notes: m.notes ?? [],
+            suggestions: m.suggestions ?? [], followups: m.followups ?? [], sources: publicSources(m.sources), notes: m.notes ?? [],
             created_at: m.created_at,
           },
     );
@@ -556,7 +572,32 @@ interface Turn {
   blocks: Block[];
   suggestions: Suggestion[];
   followups: string[];
-  sources: { tool: string; period: string | null }[];
+  sources: { tool: string; period: string | null; filters?: Record<string, unknown> }[];
   notes: string[];
   model: string | null;
+}
+
+/** The filters behind a stored answer, so a follow-up ("this report") can reuse them. Never a person. */
+function filtersOf(call: ValidCall, courses: CourseRefs): Record<string, unknown> {
+  const p = call.period;
+  const raw: Record<string, unknown> = {
+    period: p.range ? `custom ${p.range.from} to ${p.range.to}` : p.key,
+    departments: call.departments, locations: call.locations, levels: call.levels, metrics: call.metrics,
+    group_by: call.groupBy, by: call.by, members: call.by === 'course' ? [] : call.members,
+    courses: call.courseIds.slice(0, 5).map((id) => courses.course(id)?.name).filter(Boolean),
+  };
+  return Object.fromEntries(Object.entries(raw).filter(([, v]) => (Array.isArray(v) ? v.length : v)));
+}
+
+/** "[Built from group_report: period quarter; metrics completion]" for the planner's history. */
+function builtFrom(sources: unknown): string {
+  if (!Array.isArray(sources) || !sources.length) return '';
+  const one = (s: { tool?: unknown; filters?: Record<string, unknown> }) =>
+    `${String(s.tool)}${s.filters ? `: ${Object.entries(s.filters).map(([k, v]) => `${k} ${Array.isArray(v) ? v.join(', ') : String(v)}`).join('; ')}` : ''}`;
+  return `\n[Built from ${sources.slice(0, 4).map(one).join(' | ').slice(0, 800)}]`;
+}
+
+/** Sources as the API contract has them: the stored filters stay on the server. */
+function publicSources(sources: unknown): { tool: string; period: string | null }[] {
+  return Array.isArray(sources) ? sources.map((s) => ({ tool: String(s.tool), period: s.period ?? null })) : [];
 }

@@ -19,7 +19,7 @@ import {
  * every stored answer records the version. Both are fenced with the tenant
  * directive by the caller. All dynamic text is escaped into fixed tags (A8).
  */
-export const ASSISTANT_PROMPT_VERSION = 'assistant-2026-12-13.2';
+export const ASSISTANT_PROMPT_VERSION = 'assistant-2026-12-13.3';
 
 const ROLE = [
   'You are the learning assistant for the administrator of ONE organisation in a workplace learning platform.',
@@ -47,9 +47,11 @@ const PEOPLE_RULES = [
 
 const TOOL_DOCS: Record<ToolName, string> = {
   org_overview: 'org_overview(period): organisation-wide headline figures, status split, departments, signals, courses needing attention.',
-  group_report: `group_report(period, departments[], locations[], levels[], metrics[] from ${GROUP_METRICS.join('|')}, compare_previous, group_by from ${GROUP_BY_KEYS.join('|')}|null): the Reports page group report for an audience.`,
+  group_report: `group_report(period, departments[], locations[], levels[], metrics[] from ${GROUP_METRICS.join('|')}, compare_previous, group_by from ${GROUP_BY_KEYS.join('|')}|null): the Reports page group report for an audience. With metric completion it also lists WHICH COURSES the report covers.`,
   comparison_report: `comparison_report(period, by: ${COMPARE_BY.join('|')}, members[] (names from <org_lists>, or course refs like C2 when by=course), metrics[] from ${COMPARE_METRICS.join('|')}): groups side by side.`,
   course_metrics: 'course_metrics(course_refs[] like C1 or ["all"], period): completion, days to complete, overdue share, first-attempt pass rate, ratings per course.',
+  course_list: 'course_list(course_refs[] like C1 (up to 3) or ["all"]): the courses themselves. "all" lists every course with its number of lessons and whether it is mandatory; named courses list their lessons in order. No period.',
+  mandatory_progress: `mandatory_progress(group_by from ${GROUP_BY_KEYS.join('|')}|null): progress on MANDATORY (compliance) courses as of today: completion and overdue overall, by group and by course. Use it for any question about mandatory, required or compliance courses. No period.`,
   individual_report: 'individual_report(person_ref like P-2, period): one learner\'s courses, progress and scores. Only for a person named in the question.',
   course_content_check: 'course_content_check(course_refs: [one ref]): quality review of one course: outcomes, assessment health, what the tutor can read, captions; scored areas and top fixes.',
   engagement_patterns: 'engagement_patterns(period, departments[]): when people learn, active weeks, learning-hours trend, overdue load, inactivity.',
@@ -66,7 +68,7 @@ export function planSystemPrompt(allowed: ToolName[]): string {
     '- Use only course references from <courses> (C1, C2, ...), person references from <people> (P-1, ...) and',
     '  department, location and level names exactly as written in <org_lists>.',
     `- period is one of ${PERIODS.join(', ')}. For "custom", give from and to as YYYY-MM-DD; today is in <today>.`,
-    '  Prefer last_30_days / last_90_days / last_12_months for rolling periods. Default: year.',
+    '  "this quarter" is this_quarter; "quarter" means the LAST full quarter. Prefer last_30_days / last_90_days / last_12_months for rolling periods. Default: year.',
     '- Every tool call object must contain every field; use null for fields the tool does not take.',
     '- intent "answer": you chose tools. intent "refuse_hr": the request asks for an HR decision about people, a',
     '  ranking of people worst-first, a prediction of who will leave, or personal traits (health, family, religion,',
@@ -74,6 +76,13 @@ export function planSystemPrompt(allowed: ToolName[]): string {
     '  unsupported_reason, in one short sentence); choose no tools.',
     '- For "send reminders", "announce" or "assign" requests, plan the tools that show who is behind; the next step',
     '  will offer a draft the admin confirms. Nothing is ever sent.',
+    '- Follow-up questions: a turn in <conversation> may end with [Built from ...], the tools and filters behind that',
+    '  answer. "This report", "that report" or "these" after such a turn means THAT answer, not <context>: reuse its',
+    '  tool, period and filters. "Which courses are in this report?" is group_report again with metric completion and',
+    '  the same period and filters. "Which lessons / what courses do we have?" is course_list.',
+    '- A message that reads like an offer ("Would you like to explore pass rates?") is a suggestion the admin pressed:',
+    '  treat it as a request for exactly that.',
+    '- Choose "unsupported" only when no tool comes close. If a tool answers part of the question, plan it.',
     '- <context> says, as data, what the admin has open (a course, or report filters). Use it to fill fields the',
     '  question leaves out ("this course", "this report"); the question wins when they differ.',
     '',
@@ -207,6 +216,10 @@ export function writeSystemPrompt(): string {
     '  that do. Never estimate, never invent a figure, a date, a person or a course. A number you cannot support is',
     '  removed by the server.',
     '- If the results do not answer the question, say so plainly and name what you can show instead (see <notes>).',
+    '- When asked which courses or lessons, name them (up to 10) in your bullets and say how many there are in all.',
+    '- Only mandatory_progress results are about mandatory courses. Never present other figures as mandatory ones.',
+    '- Figures left out because too few people were active are not zero and not bad results: never call such a group',
+    '  behind or ahead.',
     '- If <notes> say some groups were hidden or a tool was not allowed, mention it in one short sentence.',
     '- Tables and charts are drawn by the server: pick the ids of the most useful <available_blocks> (at most 6) in',
     '  "blocks"; do not write tables yourself.',
@@ -221,7 +234,8 @@ export function writeSystemPrompt(): string {
     '- You cannot send or change anything. If the admin asked you to send something, say you have prepared a draft',
     '  for them to review and send.',
     '',
-    'FOLLOWUPS: 2 or 3 short questions (under 90 characters) the admin could ask next.',
+    'FOLLOWUPS: 2 or 3 short questions (under 90 characters) the admin would type to you next, in the admin\'s own',
+    '  words ("Which courses have the lowest pass rate?"). Never an offer ("Would you like ...", "Do you want ...").',
     '',
     PEOPLE_RULES,
     '',

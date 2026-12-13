@@ -26,7 +26,8 @@ function setup(permissions: string[] = ['view_dashboard', 'view_reports']) {
       recentUsers: [{ name: 'Secret Person' }],
     }),
   };
-  const insights = { buildGroup: jest.fn(), buildComparison: jest.fn(), buildIndividual: jest.fn() };
+  const insights = { buildGroup: jest.fn(), buildComparison: jest.fn(), buildIndividual: jest.fn(),
+    reportContributors: jest.fn().mockResolvedValue({ now: { people: [], scored: [] }, before: null }) };
   const insightsRepo = { learnersFiltered: jest.fn(), assignmentsFiltered: jest.fn().mockResolvedValue([]) };
   const intel = {
     inactivity: jest.fn().mockResolvedValue({ total: 30, inactive: 9 }),
@@ -100,6 +101,75 @@ describe('AssistantRunnerService', () => {
     const run = await runner.run(call({ name: 'comparison_report', by: 'department', members: ['Sales', 'Tiny team'], metrics: ['completion'] }), ctx);
     expect(JSON.stringify(run.data)).not.toContain('Tiny team');
     expect(JSON.stringify(run.blocks)).not.toContain('Tiny team');
+  });
+
+  const person = (id: number, department: string) => ({ user_id: id, department, location: null, job_level: null, job_role: null });
+  const many = (n: number, department: string, from = 0) => Array.from({ length: n }, (_, i) => person(from + i, department));
+  const completion = (rows: (string | number)[][]) => ({
+    reports: [{
+      key: 'completion', title: 'Course completion', kpis: [{ label: 'Completions', value: '6' }, { label: 'Avg best score', value: '86%' }], columns: [], rows: [], totalRows: 0,
+      breakdown: { by: 'department', label: 'Department', columns: ['Department', 'Learners', 'Enrolments', 'Completions', 'Completion rate', 'Avg best score'], rows, total: [] },
+    }],
+  });
+  const byDept = call({ name: 'group_report', metrics: ['completion'], groupBy: 'department', period: { key: 'all', window: 'all', range: null } });
+
+  it('group_report: a big department with ONE active learner is not a row (owner report 2026-12-13)', async () => {
+    const { runner, ctx, insights, insightsRepo } = setup();
+    insightsRepo.learnersFiltered.mockResolvedValue([...many(8, 'Finance'), ...many(9, 'Sales', 20)]);
+    insights.buildGroup.mockResolvedValue(completion([['Finance', 1, 3, 3, '100%', '87%'], ['Sales', 1, 4, 0, '0%', '—']]));
+    const two = [person(1, 'Finance'), person(20, 'Sales')];
+    insights.reportContributors.mockResolvedValue({ now: { people: two, scored: [two[0]] }, before: null });
+    const run = await runner.run(byDept, ctx);
+    const wire = JSON.stringify([run.data, run.blocks]);
+    expect(wire).not.toMatch(/100%|87%|86%|Finance/);
+    expect(run.notes.join(' ')).toMatch(/fewer than 5 people with activity in this period/);
+  });
+
+  it('group_report: quiet departments are merged when together they are five or more, and scores need five scorers', async () => {
+    const { runner, ctx, insights, insightsRepo } = setup();
+    const staff = [...many(8, 'Finance'), ...many(8, 'Sales', 20), ...many(8, 'Support', 40)];
+    insightsRepo.learnersFiltered.mockResolvedValue(staff);
+    insights.buildGroup.mockResolvedValue(completion([['Finance', 2, 4, 1, '25%', '70%'], ['Sales', 3, 6, 4, '67%', '90%'], ['Support', 6, 6, 1, '17%', '55%']]));
+    const people = [...many(2, 'Finance'), ...many(3, 'Sales', 20), ...many(6, 'Support', 40)];
+    insights.reportContributors.mockResolvedValue({ now: { people, scored: [person(40, 'Support')] }, before: null });
+    const table = (await runner.run(byDept, ctx)).blocks.find((b) => b.title.endsWith('by department')) as any;
+    expect(table.rows).toEqual([['Support', 6, 6, 1, '17%', '—'], ['Smaller groups combined', 5, 10, 5, '50%', '—']]);
+  });
+
+  it('group_report: hides the smallest shown group too when the remainder would give one person away', async () => {
+    const { runner, ctx, insights, insightsRepo } = setup();
+    insightsRepo.learnersFiltered.mockResolvedValue([...many(8, 'Finance'), ...many(8, 'Sales', 20), ...many(8, 'Support', 40)]);
+    insights.buildGroup.mockResolvedValue(completion([['Finance', 1, 1, 1, '100%', '—'], ['Sales', 5, 5, 1, '20%', '—'], ['Support', 8, 8, 4, '50%', '—']]));
+    const people = [person(1, 'Finance'), ...many(5, 'Sales', 20), ...many(8, 'Support', 40)];
+    insights.reportContributors.mockResolvedValue({ now: { people, scored: [] }, before: null });
+    const table = (await runner.run(byDept, ctx)).blocks.find((b) => b.title.endsWith('by department')) as any;
+    expect(table.rows).toEqual([['Support', 8, 8, 4, '50%', '—'], ['Smaller groups combined', 6, 6, 2, '33%', '—']]);
+  });
+
+  it('group_report: lists the courses it covers, with figures only for five learners or more', async () => {
+    const { runner, ctx, insights, insightsRepo } = setup();
+    insightsRepo.learnersFiltered.mockResolvedValue(many(8, 'Sales'));
+    insights.buildGroup.mockResolvedValue({ reports: [] });
+    const row = (u: number, c: number, name: string, done: boolean) => ({ user_id: u, course_id: c, course_name: name, is_complete: done, assigned_at: '2026-12-01' });
+    insightsRepo.assignmentsFiltered.mockResolvedValue([...[1, 2, 3, 4, 5].map((u) => row(u, 5, 'Excel', u < 3)), row(1, 9, 'Word', true)]);
+    const run = await runner.run(byDept, ctx);
+    expect((run.data as any).courses_in_report).toEqual({ total: 2, courses: [
+      { ref: 'C1', name: 'Excel', learners: 5, completion_rate: 40 },
+      { ref: 'C2', name: 'Word', learners: 'fewer than 5', completion_rate: null },
+    ] });
+    expect((run.blocks.find((b) => b.title === 'Courses in this report') as any).rows).toEqual([['Excel', 5, '40%'], ['Word', 'fewer than 5', '—']]);
+  });
+
+  it('comparison_report: leaves out a rate that stands on fewer than five active people', async () => {
+    const { runner, ctx, insights } = setup();
+    insights.buildComparison.mockResolvedValue({
+      items: [{ key: 'Sales', label: 'Sales', members: 12 }, { key: 'Ops', label: 'Ops', members: 9 }],
+      reports: [{ kpis: [{ label: 'Sales', value: '60%' }, { label: 'Ops', value: '10%' }] }],
+    });
+    insights.reportContributors.mockResolvedValue({ now: { people: [...many(6, 'Sales'), person(50, 'Ops')], scored: [] }, before: null });
+    const run = await runner.run(call({ name: 'comparison_report', by: 'department', members: ['Sales', 'Ops'], metrics: ['completion'] }), ctx);
+    expect(JSON.stringify([run.data, run.blocks])).not.toContain('10%');
+    expect((run.blocks[0] as any).rows).toEqual([['Sales', 12, '60%'], ['Ops', 9, '—']]);
   });
 
   it('individual_report: logs the view and names the person only in blocks', async () => {

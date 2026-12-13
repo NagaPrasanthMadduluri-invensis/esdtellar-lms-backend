@@ -73,6 +73,12 @@ export type GroupByKey = (typeof GROUP_BY)[number]['key'];
 
 type Attributes = { department: string | null; location: string | null; job_level: string | null; job_role: string | null };
 
+/** The people behind a section's figures, and those behind its average score. */
+export interface ReportContributors {
+  people: (Attributes & { user_id: number })[];
+  scored: (Attributes & { user_id: number })[];
+}
+
 /** Splits rows by one learner attribute, groups in name order and "Not set" last. */
 function splitBy<T extends Attributes>(items: T[], by: GroupByKey): [string, T[]][] {
   const groups = new Map<string, T[]>();
@@ -509,6 +515,54 @@ export class InsightsService {
       reports.push(built);
     }
     return { window: w.label, range: rangeOf(w), reports };
+  }
+
+  /**
+   * WHO stands behind a Group report section, for small-group privacy (the
+   * admin assistant, doc 06 A4): the distinct people whose activity the
+   * figures are made of, not everyone who works there. A department of eight
+   * with one active learner is one person's results. Same rows, same window
+   * rule as `buildOne`, so it cannot disagree with the figures it guards.
+   */
+  async reportContributors(
+    scope: OrgScope,
+    type: ReportTypeKey,
+    spec: Pick<ReportSpec, 'window' | 'range' | 'filter'>,
+  ): Promise<{ now: ReportContributors; before: ReportContributors | null }> {
+    const w = reportWindow(spec.window, undefined, spec.range);
+    const prior = previousReportWindow(w);
+    const unique = (rows: (Attributes & { user_id: number })[]) => [...new Map(rows.map((r) => [Number(r.user_id), r])).values()];
+    if (type === 'completion') {
+      const all = await this.repository.assignmentsFiltered(scope, spec.filter);
+      const at = (win: ReportWindow): ReportContributors => {
+        const rows = all.filter((a) => within(activityAt(a), win));
+        return { people: unique(rows), scored: unique(rows.filter((a) => isComplete(a) && Number(a.best_score) > 0)) };
+      };
+      return { now: at(w), before: prior ? at(prior) : null };
+    }
+    if (type === 'assessment') {
+      const all = await this.repository.attemptsFiltered(scope, spec.filter);
+      const at = (win: ReportWindow): ReportContributors => {
+        const people = unique(all.filter((a) => within(a.submitted_at, win)));
+        return { people, scored: people };
+      };
+      return { now: at(w), before: prior ? at(prior) : null };
+    }
+    if (type === 'hours') {
+      const learners = await this.repository.learnersFiltered(scope, spec.filter);
+      const at = async (win: ReportWindow): Promise<ReportContributors> => {
+        const minutes = await this.hours.minutesByUserInWindow(scope, win.from, win.to);
+        const people = learners.filter((l) => (minutes.get(Number(l.id))?.minutes ?? 0) > 0).map((l) => ({ ...l, user_id: Number(l.id) }));
+        return { people, scored: people };
+      };
+      return { now: await at(w), before: prior ? await at(prior) : null };
+    }
+    // Attendance and trainer delivery: people on a roster.
+    const at = async (win: ReportWindow): Promise<ReportContributors> => {
+      const people = unique(await this.repository.attendanceByLearner(scope, win, spec.filter));
+      return { people, scored: people };
+    };
+    return { now: await at(w), before: prior ? await at(prior) : null };
   }
 
   /** An Individual report — one person, every course and attempt they have. */

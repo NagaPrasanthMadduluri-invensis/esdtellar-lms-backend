@@ -169,10 +169,91 @@ describe('AI assistant', () => {
     const table = r.body.blocks.find((b: any) => b.type === 'table');
     expect(table.rows.map((row: any[]) => row[0])).toEqual([bigDept]);
     expect(table.note).toMatch(/fewer than 5 people/);
-    expect(r.body.notes.join(' ')).toMatch(/fewer than 5 people/);
+    // Said once, under the table, not again under the answer.
+    expect(r.body.notes).not.toContain(table.note);
     expect(table.export).toEqual(expect.objectContaining({ path: '/api/admin/reports/comparison/export' }));
     const results = (writeRequests().slice(-1)[0].body.messages[1].content as string).split('<admin_question>')[0];
     expect(results).not.toContain(smallDept);
+  });
+
+  it('never shows a big department through its one active learner', async () => {
+    const { agent } = await freshAdmin();
+    const dept = uniq('AsstQuiet');
+    const people: Person[] = [];
+    for (let i = 0; i < 6; i++) people.push(await newPerson(adminA, fx.A, 'learner', { department: dept }));
+    const quiet = await buildCourse(adminA, { lessons: 1, name: uniq('Assistant Quiet') });
+    await assign(adminA, quiet.id, [people[0].id]);
+    const r = await ask(agent, plan([
+      { name: 'group_report', metrics: ['completion'], group_by: 'department', period: 'all' },
+      { name: 'comparison_report', by: 'department', members: [bigDept, dept], metrics: ['completion'], period: 'all' },
+    ])).expect(200);
+    const tables = r.body.blocks.filter((b: any) => b.type === 'table');
+    const breakdown = tables.find((b: any) => / by department$/.test(b.title) && b.columns[1] === 'Learners');
+    expect(breakdown.rows.some((row: any[]) => row[0] === dept)).toBe(false);
+    for (const row of breakdown.rows) expect(Number(row[1])).toBeGreaterThanOrEqual(5);
+    const compared = tables.find((b: any) => b.title === 'Comparison by department');
+    expect(compared.rows.find((row: any[]) => row[0] === dept)).toEqual([dept, 6, '—']);
+  });
+
+  it('answers "which courses are in this report?" and remembers the report', async () => {
+    const { agent } = await freshAdmin();
+    const first = await ask(agent, plan([{ name: 'group_report', departments: [bigDept], metrics: ['completion'], period: 'all' }])).expect(200);
+    expect(first.body.sources[0]).toEqual({ tool: 'group_report', period: expect.any(String) });
+    const r = await ask(agent, `Which courses are included in this report? ${plan([{ name: 'group_report', departments: [bigDept], metrics: ['completion'], period: 'all' }])}`, { conversation_id: first.body.conversation_id }).expect(200);
+    const list = r.body.blocks.find((b: any) => b.title === 'Courses in this report');
+    expect(list.rows).toContainEqual([course.name, 6, '33%']);
+    const sent = planRequests().slice(-1)[0].body.messages.find((m: any) => m.role === 'user').content as string;
+    // The stored filters come back from jsonb, which orders its keys itself.
+    const built = sent.match(/\[Built from group_report: ([^\]]+)\]/)?.[1] ?? '';
+    expect(built.split('; ').sort()).toEqual([`departments ${bigDept}`, 'metrics completion', 'period all']);
+  });
+
+  it('reports progress on mandatory courses by department, small ones never alone', async () => {
+    const { agent } = await freshAdmin();
+    const ask1 = () => ask(agent, `Which departments are behind on mandatory courses? ${plan([{ name: 'mandatory_progress' }])}`).expect(200);
+    await dbQuery('UPDATE courses SET is_mandatory = 1 WHERE id = $1', [course.id]);
+    try {
+      const r = await ask1();
+      const table = r.body.blocks.find((b: any) => b.title === 'Mandatory courses by department');
+      expect(table.columns).toEqual(['Department', 'People', 'Assigned', 'Completed', 'Completion rate', 'Overdue']);
+      expect(JSON.stringify(r.body)).not.toContain(smallDept);
+      for (const row of table.rows) expect(Number(row[1])).toBeGreaterThanOrEqual(5);
+      expect(table.rows.at(-1)[0]).toBe('Everyone');
+      const list = r.body.blocks.find((b: any) => b.title === 'Mandatory courses');
+      expect(list.rows.map((row: any[]) => row[0])).toContain(course.name);
+    } finally {
+      await dbQuery('UPDATE courses SET is_mandatory = 0 WHERE id = $1', [course.id]);
+    }
+  });
+
+  it('lists only your own previous chats, newest first', async () => {
+    const { agent } = await freshAdmin();
+    const { agent: colleague } = await freshAdmin();
+    expect((await agent.get('/api/admin/ai/assistant/conversations').expect(200)).body).toEqual({ conversations: [] });
+    const a = await ask(agent, 'How are we doing?').expect(200);
+    const b = await ask(agent, 'What about this month?').expect(200);
+    await ask(agent, 'And last month?', { conversation_id: b.body.conversation_id }).expect(200);
+    const list = (await agent.get('/api/admin/ai/assistant/conversations').expect(200)).body.conversations;
+    expect(list.map((c: any) => [c.id, c.title, c.questions])).toEqual([
+      [b.body.conversation_id, 'What about this month?', 2], [a.body.conversation_id, 'How are we doing?', 1],
+    ]);
+    expect((await colleague.get('/api/admin/ai/assistant/conversations').expect(200)).body).toEqual({ conversations: [] });
+  });
+
+  it('lists the courses, and the lessons of one', async () => {
+    const { agent } = await freshAdmin();
+    const all = await ask(agent, `What courses do we have? ${plan([{ name: 'course_list', course_refs: ['all'] }])}`).expect(200);
+    expect(all.body.blocks[0]).toEqual(expect.objectContaining({ title: 'Courses', columns: ['Course', 'Lessons', 'Mandatory'] }));
+    expect(all.body.blocks[0].rows).toContainEqual([course.name, 2, 'No']);
+    const one = await ask(agent, `Which lessons are in ${course.name}? ${plan([{ name: 'course_list', course_refs: [`@title:${course.name}`] }])}`).expect(200);
+    expect(one.body.blocks[0].title).toBe(`Lessons in ${course.name}`);
+    expect(one.body.blocks[0].rows).toHaveLength(2);
+    // Another org's admin never sees it.
+    await setAssistant(fx.B.id, true);
+    const { agent: other } = await freshAdmin(fx.B, adminB);
+    const theirs = await ask(other, `What courses do we have? ${plan([{ name: 'course_list', course_refs: ['all'] }])}`).expect(200);
+    expect(JSON.stringify(theirs.body)).not.toContain(course.name);
+    await setAssistant(fx.B.id, false);
   });
 
   it('hides a small department asked for directly', async () => {
@@ -300,13 +381,25 @@ describe('AI assistant', () => {
 
   it('finds learning patterns for a department and leaves a small one out', async () => {
     const { agent } = await freshAdmin();
-    const r = await ask(agent, plan([{ name: 'engagement_patterns', departments: [bigDept, smallDept], period: 'last_30_days' }])).expect(200);
+    const question = plan([{ name: 'engagement_patterns', departments: [bigDept, smallDept], period: 'last_30_days' }]);
+    // Two people have learned so far: their habits stay theirs.
+    const few = await ask(agent, question).expect(200);
+    expect(few.body.blocks).toEqual([]);
+    expect(few.body.notes.join(' ')).toMatch(/Fewer than 5 people completed lessons/);
+    // Once all six have, the patterns show.
+    for (const p of bigPeople.slice(2)) {
+      await dbQuery(
+        'INSERT INTO user_lesson_completions (organization_id, user_id, lesson_id, completed_at) VALUES ($1, $2, $3, now()) ON CONFLICT DO NOTHING',
+        [fx.A.id, p.id, course.lessonIds[0]],
+      );
+    }
+    const r = await ask(agent, question).expect(200);
     expect(r.body.kind).toBe('answer');
     const kpi = r.body.blocks.find((b: any) => b.type === 'kpi');
     expect(kpi.title).toBe('Learning habits');
-    expect(kpi.items[0]).toEqual({ label: 'Lesson completions', value: 4 });
+    expect(kpi.items[0]).toEqual({ label: 'Lesson completions', value: 8 });
     const weekday = r.body.blocks.find((b: any) => b.title === 'Lesson completions by weekday');
-    expect(weekday.series[0].data.reduce((a: number, b: number) => a + b, 0)).toBe(4);
+    expect(weekday.series[0].data.reduce((a: number, b: number) => a + b, 0)).toBe(8);
     expect(r.body.notes.join(' ')).toMatch(/1 department with fewer than 5 people/);
     const results = (writeRequests().slice(-1)[0].body.messages[1].content as string).split('<admin_question>')[0];
     expect(results).not.toContain(smallDept);
@@ -331,6 +424,9 @@ describe('AI assistant', () => {
 
   it('drafts an announcement and a thank-you to review, never naming a person in an announcement', async () => {
     const { agent } = await freshAdmin();
+    // Before and after: other suites post in this organisation too.
+    const posts = async () => (await dbQuery<{ n: number }>('SELECT COUNT(*)::int AS n FROM community_posts WHERE organization_id = $1', [fx.A.id]))[0].n;
+    const before = await posts();
     const r = await ask(agent, `Announce our progress E2E_ANNOUNCE ${plan([{ name: 'org_overview' }])}`).expect(200);
     expect(r.body.suggestions).toEqual([
       { kind: 'announcement', label: 'Share a team milestone', draft: 'Great work everyone on this month of learning. Keep it going!', action: { screen: '/admin/community', params: { compose: 'discussion' } } },
@@ -339,8 +435,7 @@ describe('AI assistant', () => {
     const named = await ask(agent, `How is ${bigPeople[1].firstName} Temp doing? Announce it E2E_ANNOUNCE_NAMED ${plan([{ name: 'individual_report', person_ref: '@person' }])}`).expect(200);
     expect(named.body.suggestions.some((s: any) => s.draft && s.draft.includes(bigPeople[1].firstName))).toBe(false);
     // Nothing was posted.
-    const posts = await dbQuery<{ n: number }>("SELECT COUNT(*)::int AS n FROM community_posts WHERE organization_id = $1 AND created_at > now() - interval '1 minute'", [fx.A.id]);
-    expect(posts[0].n).toBe(0);
+    expect(await posts()).toBe(before);
   });
 
   it('refuses a people decision before any model call', async () => {

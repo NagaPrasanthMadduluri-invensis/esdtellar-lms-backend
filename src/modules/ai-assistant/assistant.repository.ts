@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 import { DatabaseService } from '@/database/database.service';
 import { indiaDaySql, indiaHourSql, indiaTodaySql } from '@/database/india-time';
 import { idList } from '@/database/id-list';
+import { isMandatory } from '@/common/course-taxonomy';
 import { contentScope, orgScope, type OrgScope } from '@/database/org-scope';
 import { courseCompleteSql } from '@/modules/journeys/course-complete.sql';
 
@@ -53,6 +54,17 @@ export interface CourseLesson {
  * table it reads. Everything a service already answers (reports, dashboard,
  * hours, engagement, readiness, questions) is called through that service.
  */
+export interface AssignmentStatus {
+  user_id: number;
+  course_id: number;
+  department: string | null;
+  location: string | null;
+  job_level: string | null;
+  job_role: string | null;
+  is_complete: boolean;
+  is_overdue: boolean;
+}
+
 @Injectable()
 export class AssistantRepository {
   constructor(private readonly database: DatabaseService) {}
@@ -95,9 +107,9 @@ export class AssistantRepository {
     return rows[0].id;
   }
 
-  async recentTurns(conversationId: string, limit: number): Promise<Array<{ role: 'admin' | 'assistant'; body: string }>> {
-    const rows = await this.db.all<{ role: 'admin' | 'assistant'; body: string }>(sql`
-      SELECT role, body FROM ai_assistant_messages
+  async recentTurns(conversationId: string, limit: number): Promise<Array<{ role: 'admin' | 'assistant'; body: string; sources: unknown }>> {
+    const rows = await this.db.all<{ role: 'admin' | 'assistant'; body: string; sources: unknown }>(sql`
+      SELECT role, body, sources FROM ai_assistant_messages
       WHERE conversation_id = ${conversationId}
       ORDER BY created_at DESC, id DESC LIMIT ${limit}
     `);
@@ -133,6 +145,20 @@ export class AssistantRepository {
     `);
     await this.db.run(sql`UPDATE ai_assistant_conversations SET updated_at = now() WHERE id = ${conversationId}`);
     return rows[0];
+  }
+
+  /** The admin's own chats, newest first, titled by their first question. */
+  async conversations(scope: OrgScope, userId: number): Promise<Array<{ id: string; title: string; questions: number; updated_at: string }>> {
+    const rows = await this.db.all<{ id: string; title: string | null; questions: number; updated_at: string }>(sql`
+      SELECT c.id, c.updated_at,
+             (SELECT LEFT(m.body, 160) FROM ai_assistant_messages m
+               WHERE m.conversation_id = c.id AND m.role = 'admin' ORDER BY m.created_at, m.id LIMIT 1) AS title,
+             (SELECT COUNT(*)::int FROM ai_assistant_messages m WHERE m.conversation_id = c.id AND m.role = 'admin') AS questions
+      FROM ai_assistant_conversations c
+      WHERE c.user_id = ${userId} AND c.organization_id = ${scope.organizationId}
+      ORDER BY c.updated_at DESC LIMIT 50
+    `);
+    return rows.filter((r) => r.title).map((r) => ({ id: r.id, title: r.title!, questions: Number(r.questions), updated_at: r.updated_at }));
   }
 
   async messages(conversationId: string): Promise<AssistantMessageRow[]> {
@@ -212,6 +238,49 @@ export class AssistantRepository {
     `);
     const r = rows[0];
     return r ? { ...r, id: Number(r.id), enrolled: Number(r.enrolled), public_id: String(r.public_id) } : null;
+  }
+
+  /** Active lesson counts and the mandatory rule's inputs per course, for the course list. */
+  async courseSummaries(scope: OrgScope, courseIds: number[]): Promise<Map<number, { lessons: number; mandatory: boolean }>> {
+    if (!courseIds.length) return new Map();
+    const rows = await this.db.all<{ id: number; lessons: number; is_mandatory: number; category: string | null }>(sql`
+      SELECT c.id, c.is_mandatory, c.category,
+             (SELECT COUNT(*)::int FROM lessons l JOIN course_modules cm ON cm.id = l.module_id
+               WHERE l.course_id = c.id AND l.is_active = 1 AND cm.is_active = 1 AND ${contentScope('l', scope)}) AS lessons
+      FROM courses c WHERE c.id IN ${idList(courseIds)} AND ${contentScope('c', scope)}
+    `);
+    return new Map(rows.map((r) => [Number(r.id), {
+      lessons: Number(r.lessons), mandatory: isMandatory({ isMandatory: Number(r.is_mandatory ?? 0), category: r.category }),
+    }]));
+  }
+
+  /** Every active learner's assignment of these courses, with where it stands today (grouped and k-anonymised by the caller). */
+  async assignmentStatus(scope: OrgScope, courseIds: number[]): Promise<AssignmentStatus[]> {
+    if (!courseIds.length) return [];
+    const rows = await this.db.all<AssignmentStatus>(sql`
+      SELECT s.*, (s.due_date IS NOT NULL AND s.due_date::date < ${indiaTodaySql()} AND NOT s.is_complete) AS is_overdue
+      FROM (
+        SELECT uca.user_id, uca.course_id, uca.due_date, u.department, u.location, u.job_level, u.job_role,
+               ${courseCompleteSql(sql`uca.course_id`, sql`uca.user_id`)} AS is_complete
+        FROM user_course_assignments uca JOIN users u ON u.id = uca.user_id
+        WHERE ${orgScope('uca', scope)} AND uca.course_id IN ${idList(courseIds)} AND u.role = 'learner' AND u.is_active = 1
+      ) s
+    `);
+    return rows.map((r) => ({ ...r, user_id: Number(r.user_id), course_id: Number(r.course_id), is_complete: r.is_complete === true, is_overdue: r.is_overdue === true }));
+  }
+
+  /** How many different learners stand behind `learningTimes` (A4). */
+  async learningTimesPeople(scope: OrgScope, from: string, to: string, departments: string[]): Promise<number> {
+    const dept = departments.length
+      ? sql`AND u.department IN (${sql.join(departments.map((d) => sql`${d}`), sql`, `)})`
+      : sql``;
+    const rows = await this.db.all<{ n: number }>(sql`
+      SELECT COUNT(DISTINCT ulc.user_id)::int AS n
+      FROM user_lesson_completions ulc JOIN users u ON u.id = ulc.user_id
+      WHERE ${orgScope('ulc', scope)} AND u.role = 'learner'
+        AND ${indiaDaySql(sql`ulc.completed_at`)} BETWEEN ${from}::date AND ${to}::date ${dept}
+    `);
+    return Number(rows[0]?.n ?? 0);
   }
 
   /** A course's lessons in learner order, with their stated minutes. */

@@ -133,6 +133,38 @@ export function splitSmallGroups<T>(rows: T[], size: (row: T) => number, k = K_A
   return { kept, hidden };
 }
 
+/**
+ * Whether figures made from `people` contributors may be shown (A4). Nobody is
+ * fine (zero activity names no one); one to four people is not: the figures
+ * would be those people's own results.
+ */
+export function enoughPeople(people: number, k = K_ANONYMITY): boolean {
+  return people === 0 || people >= k;
+}
+
+/**
+ * Split rows into shown and hidden (A4). When the hidden ones together stand
+ * on one to four people, the smallest shown row is hidden too, so the total
+ * minus the shown rows never gives those people away.
+ */
+export function hideSmallRows<T>(rows: T[], people: (row: T) => number, ok: (row: T) => boolean): { kept: T[]; hidden: T[]; hiddenPeople: number } {
+  const kept = rows.filter(ok);
+  const hidden = rows.filter((r) => !ok(r));
+  const total = () => hidden.reduce((a, r) => a + people(r), 0);
+  while (hidden.length && !enoughPeople(total())) {
+    const smallest = kept.filter((r) => people(r) > 0).sort((a, b) => people(a) - people(b))[0];
+    if (!smallest) break;
+    kept.splice(kept.indexOf(smallest), 1);
+    hidden.push(smallest);
+  }
+  return { kept, hidden, hiddenPeople: total() };
+}
+
+/** The note when a group is big enough but too few of its people were active in the period. */
+export function fewActiveNote(count: number, what = 'group'): string {
+  return `${count} ${what}${count === 1 ? ' has' : 's have'} fewer than ${K_ANONYMITY} people with activity in this period, so ${count === 1 ? 'its' : 'their'} figures are not shown separately, to keep individuals unidentifiable.`;
+}
+
 /** The note shown (to admin and model) when groups were left out. */
 export function smallGroupNote(count: number, what = 'group'): string {
   return `${count} ${what}${count === 1 ? '' : 's'} with fewer than ${K_ANONYMITY} people ${count === 1 ? 'is' : 'are'} not shown, to keep individuals unidentifiable.`;
