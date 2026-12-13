@@ -3,6 +3,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { AuthenticatedUser } from '@/common/types/authenticated-request';
 import type { OrgScope } from '@/database/org-scope';
 import { ActivityService } from '@/modules/activity/activity.service';
+import { TutorReadinessService } from '@/modules/ai-tutor/readiness/tutor-readiness.service';
+import { AssessmentsService } from '@/modules/assessments/assessments.service';
 import { AdminInsightsService } from '@/modules/ai-insights/admin-insights.service';
 import { AdminIntelligenceRepository } from '@/modules/ai-insights/admin-intelligence.repository';
 import { AnalyticsService } from '@/modules/reports/analytics.service';
@@ -14,6 +16,18 @@ import { indiaDayOf } from '@/tz';
 import { numeric, type Block, type DraftBlock, type ExportSpec, type KpiItem } from './assistant-blocks';
 import { K_ANONYMITY, Pseudonyms, smallGroupNote, splitSmallGroups } from './assistant-guards';
 import type { ToolName, ValidCall } from './assistant-tools';
+import {
+  STATUS_LABEL,
+  areaResult,
+  contentFindings,
+  isCovered,
+  keyTerms,
+  outcomeFindings,
+  questionFindings,
+  topFixes,
+  type ContentLessonInput,
+  type QuestionInput,
+} from './assistant-quality';
 import { AssistantRepository, type CatalogueCourse } from './assistant.repository';
 
 /** Course references the model may use (`C1`…), issued by the server for this request only. */
@@ -124,6 +138,8 @@ export class AssistantRunnerService {
     private readonly intel: AdminIntelligenceRepository,
     private readonly repository: AssistantRepository,
     private readonly activity: ActivityService,
+    private readonly readiness: TutorReadinessService,
+    private readonly assessments: AssessmentsService,
   ) {}
 
   async run(call: ValidCall, ctx: RunContext): Promise<ToolRun> {
@@ -138,6 +154,8 @@ export class AssistantRunnerService {
         return this.courseMetrics(call, ctx, 'course_metrics');
       case 'individual_report':
         return this.individualReport(call, ctx);
+      case 'course_content_check':
+        return this.courseContentCheck(call, ctx);
       default:
         return {
           tool: call.name, period: null, organizationId: ctx.scope.organizationId,
@@ -591,6 +609,179 @@ export class AssistantRunnerService {
       tool: 'individual_report', period: label, organizationId: scope.organizationId, data, blocks,
       notes: ['This report is about one person: it was recorded in the Activity Log.'],
     };
+  }
+
+  /* ────────────────────────── course_content_check ──────────────────────── */
+
+  /**
+   * The §4 rubric for one course: outcomes (existing report figures plus the
+   * course aggregates), assessment health (per-question counts, coverage
+   * against the tutor index) and content (tutor readiness). The server
+   * scores; the model only explains and prioritises.
+   */
+  private async courseContentCheck(call: ValidCall, ctx: RunContext): Promise<ToolRun> {
+    const { scope } = ctx;
+    const courseId = call.courseIds[0];
+    const course = ctx.courses.course(courseId) ?? (await this.repository.courseById(scope, courseId));
+    if (!course) {
+      return { tool: 'course_content_check', period: null, organizationId: scope.organizationId, data: { found: false }, blocks: [], notes: ["That course isn't in your catalogue."] };
+    }
+    const ref = ctx.courses.add(course);
+    const [lessons, readiness, assignments, ratings, firstPass, overdue, funnel, questionStats, listed, chunks, tokens] = await Promise.all([
+      this.repository.courseLessons(scope, courseId),
+      this.readiness.course(scope, courseId),
+      this.insightsRepo.assignmentsFiltered(scope, {}),
+      this.repository.courseRatings(scope, [courseId]),
+      this.repository.firstAttemptPass(scope, [courseId]),
+      this.repository.overdue(scope, [courseId]),
+      this.repository.lessonFunnel(scope, courseId),
+      this.repository.questionStats(scope, courseId),
+      this.assessments.listByCourse(scope, courseId),
+      this.repository.indexedChunks(scope, courseId),
+      this.repository.lessonTokens(scope, courseId),
+    ]);
+    const lessonPub = new Map(lessons.map((l) => [l.id, l.public_id]));
+    const lessonTitle = new Map(lessons.map((l) => [l.id, l.title]));
+    const couldnt: Array<[string, string]> = [];
+
+    // Outcomes.
+    const mine = assignments.filter((a) => Number(a.course_id) === courseId);
+    const done = mine.filter((a) => a.is_complete === true);
+    const days = done
+      .filter((a) => a.completed_at)
+      .map((a) => Math.max(0, Math.round((Date.parse(String(a.completed_at)) - Date.parse(String(a.assigned_at))) / 86_400_000)));
+    const ordered = lessons.filter((l) => Number(l.is_active) === 1 && Number(l.module_active ?? 1) === 1);
+    const outcome = outcomeFindings({
+      enrolled: mine.length,
+      completed: done.length,
+      medianDays: median(days),
+      overdue: overdue.get(courseId) ?? null,
+      firstPass: firstPass.get(courseId) ?? null,
+      rating: ratings.get(courseId) ?? null,
+      funnel: ordered.map((l) => ({ lessonId: l.id, title: l.title, done: funnel.get(l.id) ?? 0 })),
+    });
+    if (!outcome.checked) couldnt.push(['Outcomes', `Fewer than ${K_ANONYMITY} learners are enrolled, too few to judge.`]);
+    if (!ratings.get(courseId)) couldnt.push(['Ratings', 'Fewer than 3 learners have rated the course.']);
+
+    // Assessment health.
+    const active = (listed.assessments as Array<{ id: number; is_active: number | boolean }>).filter((a) => Number(a.is_active) === 1 || a.is_active === true);
+    const questions: QuestionInput[] = [];
+    const statsById = new Map(questionStats.map((q) => [q.question_id, q]));
+    for (const a of active) {
+      const full = await this.assessments.getForAdmin(scope, Number(a.id)).catch(() => null);
+      if (!full) continue;
+      for (const q of full.questions as Array<{ id: number; question_text?: string; options?: Array<{ option_text?: string; is_correct?: number | boolean }> }>) {
+        const stat = statsById.get(Number(q.id));
+        const right = (q.options ?? []).filter((o) => Number(o.is_correct) === 1 || o.is_correct === true).map((o) => o.option_text ?? '').join(' ');
+        const terms = keyTerms(`${q.question_text ?? ''} ${right}`);
+        let covered: boolean | null = null;
+        if (chunks > 0 && terms.length >= 2) covered = isCovered(await this.repository.bestTermMatch(scope, courseId, terms), terms.length);
+        questions.push({
+          questionId: Number(q.id),
+          text: String(q.question_text ?? '').slice(0, 200),
+          answers: stat?.answers ?? 0,
+          correct: stat?.correct ?? 0,
+          options: stat?.options ?? (q.options ?? []).length,
+          unpicked: stat?.unpicked ?? 0,
+          covered,
+          lessonId: full.assessment.lesson_id ? Number(full.assessment.lesson_id) : null,
+        });
+      }
+    }
+    const qa = questionFindings(questions, active.length);
+    if (active.length && !questions.some((q) => q.answers >= K_ANONYMITY)) couldnt.push(['Question difficulty', `No question has ${K_ANONYMITY} or more answers yet.`]);
+    if (active.length && chunks === 0) couldnt.push(['Questions vs lessons', "The AI tutor hasn't read this course yet, so questions can't be compared with the lessons."]);
+
+    // Content, from the tutor index.
+    let content: ReturnType<typeof contentFindings> | null = null;
+    if (chunks > 0 || readiness.lessons.some((l) => l.sources.length)) {
+      const byId = new Map(lessons.map((l) => [l.id, l]));
+      const inputs: ContentLessonInput[] = readiness.lessons.map((l) => {
+        const row = byId.get(Number(l.lesson_id));
+        const indexable = !['quiz', 'session'].includes(l.content_type) && !!row && Number(row.is_active) === 1 && Number(row.module_active ?? 1) === 1;
+        const readable = l.sources.filter((x) => x.chunk_count > 0).length;
+        const media = l.sources.find((x) => /minute/.test(String(x.readable_unit ?? '')) && x.readable_count);
+        const textTokens = tokens.get(Number(l.lesson_id)) ?? 0;
+        const estimated = media?.readable_count ? Number(media.readable_count) : textTokens > 0 ? Math.round((textTokens * 0.75) / 200) : null;
+        return {
+          lessonId: Number(l.lesson_id),
+          title: l.title,
+          contentType: l.content_type,
+          minutes: row?.duration_minutes ? Number(row.duration_minutes) : null,
+          indexable,
+          readable,
+          unreadable: l.sources.filter((x) => ['failed', 'unsupported', 'skipped_too_large'].includes(String(x.status))).length,
+          hasCaptions: l.sources.some((x) => String(x.asset_ref).endsWith(':captions') && x.chunk_count > 0),
+          estimatedMinutes: estimated,
+        };
+      });
+      content = contentFindings(inputs);
+    } else {
+      couldnt.push(['Lesson content', "The AI tutor hasn't read this course yet (turn on the AI tutor to index it)."]);
+    }
+    couldnt.push(
+      ['Links', 'Links inside lessons are not tested yet.'],
+      ['Images', 'Alt text on images is not checked yet.'],
+      ['Learning objectives', 'Courses have no objectives field to compare lessons with.'],
+      ['Dates and reading level', 'Outdated dates and reading level are not checked yet.'],
+    );
+
+    const areas = [
+      areaResult('outcomes', 'Outcomes', outcome.findings, outcome.evidence, outcome.checked),
+      areaResult('assessments', 'Assessments', qa.findings, qa.evidence),
+      areaResult('content', 'Content', content?.findings ?? [], content?.evidence ?? [], !!content),
+    ];
+    const all = [...outcome.findings, ...qa.findings, ...(content?.findings ?? [])];
+    const fixes = topFixes(all);
+
+    const data = {
+      course: { ref, name: course.name },
+      areas: areas.map((a) => ({ area: a.label, status: a.status ? STATUS_LABEL[a.status] : 'Not checked', evidence: a.evidence })),
+      top_fixes: fixes.map((f) => ({ fix: f.text, severity: STATUS_LABEL[f.severity], lesson: f.lessonId ? lessonTitle.get(f.lessonId) ?? null : null })),
+      flagged_questions: qa.flagged.slice(0, 10).map((q) => ({ question: q.text, issue: q.issue, answers: q.answers })),
+      could_not_check: couldnt.map(([what, why]) => `${what}: ${why}`),
+    };
+    const coursePub = course.public_id;
+    const link = (id: number | null | undefined) => (id && lessonPub.get(id) ? { lesson_id: lessonPub.get(id)!, course_id: coursePub } : null);
+    const blocks: DraftBlock[] = [
+      {
+        type: 'kpi',
+        title: `Course quality: ${course.name}`,
+        source: { tool: 'course_content_check', period: null },
+        items: areas.map((a): KpiItem => ({
+          label: a.label,
+          value: a.status ? STATUS_LABEL[a.status] : 'Not checked',
+          ...(a.status ? { status: a.status } : {}),
+          detail: a.evidence.slice(0, 2).join('; ') || undefined,
+        })),
+      },
+      {
+        type: 'table',
+        title: 'Top fixes',
+        source: { tool: 'course_content_check', period: null },
+        columns: ['Fix', 'Priority', 'Lesson'],
+        rows: fixes.length ? fixes.map((f) => [f.text, STATUS_LABEL[f.severity], f.lessonId ? lessonTitle.get(f.lessonId) ?? '—' : '—']) : [['Nothing to fix from what we could check', 'Good', '—']],
+        row_links: fixes.length ? fixes.map((f) => link(f.lessonId)) : [null],
+      },
+    ];
+    if (qa.flagged.length) {
+      blocks.push({
+        type: 'table',
+        title: 'Questions to review',
+        source: { tool: 'course_content_check', period: null },
+        columns: ['Question', 'Issue', 'Answers'],
+        rows: qa.flagged.slice(0, 20).map((q) => [q.text, q.issue, q.answers]),
+        row_links: qa.flagged.slice(0, 20).map((q) => link(q.lessonId)),
+      });
+    }
+    blocks.push({
+      type: 'table',
+      title: "What we couldn't check",
+      source: { tool: 'course_content_check', period: null },
+      columns: ['Check', 'Why'],
+      rows: couldnt,
+    });
+    return { tool: 'course_content_check', period: null, organizationId: scope.organizationId, data, blocks, notes: [] };
   }
 
   /* ───────────────────────────── course_metrics ─────────────────────────── */

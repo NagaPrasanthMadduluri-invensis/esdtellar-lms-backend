@@ -22,6 +22,22 @@ const writeRequests = () => fakeAi.requests().filter((r) => r.body?.response_for
 const assistantCalls = () => planRequests().length + writeRequests().length;
 const plan = (tools: Array<Record<string, unknown>>) => `PLAN:${JSON.stringify(tools)}`;
 
+async function addChunk(course: BuiltCourse, lessonId: number, text: string) {
+  const [{ organization_id: org }] = await dbQuery<{ organization_id: number }>('SELECT organization_id FROM lessons WHERE id = $1', [lessonId]);
+  const ref = `lesson:${lessonId}:body`;
+  const [src] = await dbQuery<{ id: number }>(
+    `INSERT INTO ai_content_sources (organization_id, course_id, lesson_id, asset_ref, content_type, source_version, status, chunk_count)
+     VALUES ($1, $2, $3, $4, 'article', 'v1', 'ready', 1)
+     ON CONFLICT (asset_ref) DO UPDATE SET chunk_count = ai_content_sources.chunk_count + 1 RETURNING id`,
+    [org, course.id, lessonId, ref],
+  );
+  await dbQuery(
+    `INSERT INTO ai_content_chunks (source_id, organization_id, course_id, module_id, lesson_id, asset_ref, content_type, locator, chunk_text, token_count)
+     VALUES ($1, $2, $3, $4, $5, $6, 'article', '{}', $7, 50)`,
+    [src.id, org, course.id, course.moduleId, lessonId, ref, text],
+  );
+}
+
 describe('AI assistant', () => {
   let app: NestExpressApplication;
   const fx = fixtures();
@@ -210,6 +226,49 @@ describe('AI assistant', () => {
     const r = await ask(agent, plan([{ name: 'individual_report', person_ref: 'P-77' }])).expect(200);
     expect(r.body.kind).toBe('unsupported');
     expect(r.body.blocks).toEqual([]);
+  });
+
+  it('checks a course against the quality rubric, with lessons to open', async () => {
+    const { agent } = await freshAdmin();
+    const ladder = await buildCourse(adminA, { lessons: 2, name: uniq('Ladder safety') });
+    await addChunk(ladder, ladder.lessonIds[0], 'Always inspect the ladder rungs and feet before climbing.');
+    const { body: { assessment: a } } = await adminA.post(`/api/admin/courses/${ladder.id}/assessments`).send({ title: 'Quiz', passing_score: 60 }).expect(201);
+    await adminA.post(`/api/admin/assessments/${a.id}/questions`).send({
+      question_text: 'Which part of the ladder do you inspect before climbing?',
+      options: [{ option_text: 'The rungs and feet', is_correct: true }, { option_text: 'The paint' }],
+    }).expect(201);
+    await adminA.post(`/api/admin/assessments/${a.id}/questions`).send({
+      question_text: 'What is the maximum torque for a hydraulic wrench?',
+      options: [{ option_text: 'Fifty newton metres', is_correct: true }, { option_text: 'Ten' }],
+    }).expect(201);
+    await adminA.post(`/api/admin/assessments/${a.id}/attach`).expect(200);
+
+    const r = await ask(agent, `Check this course ${plan([{ name: 'course_content_check', course_refs: [`@title:${ladder.name}`] }])}`,
+      { context: { course_id: ladder.publicId } }).expect(200);
+    expect(r.body.kind).toBe('answer');
+    const card = r.body.blocks.find((b: any) => b.type === 'kpi');
+    expect(card.title).toBe(`Course quality: ${ladder.name}`);
+    expect(card.items.map((i: any) => [i.label, i.value, i.status ?? null])).toEqual([
+      ['Outcomes', 'Not checked', null],
+      ['Assessments', 'Fix first', 'fix_first'],
+      ['Content', 'Fix first', 'fix_first'],
+    ]);
+    const fixes = r.body.blocks.find((b: any) => b.title === 'Top fixes');
+    const [{ public_id: lesson2 }] = await dbQuery<{ public_id: string }>('SELECT public_id FROM lessons WHERE id = $1', [ladder.lessonIds[1]]);
+    expect(fixes.row_links).toContainEqual({ lesson_id: lesson2, course_id: ladder.publicId });
+    const questions = r.body.blocks.find((b: any) => b.title === 'Questions to review');
+    expect(questions.rows).toEqual([['What is the maximum torque for a hydraulic wrench?', 'no lesson seems to cover it', 0]]);
+    const couldnt = r.body.blocks.find((b: any) => b.title === "What we couldn't check");
+    expect(couldnt.rows.map((row: string[]) => row[0])).toEqual(expect.arrayContaining(['Outcomes', 'Links']));
+    // The planner was told which course the admin was looking at.
+    const planUser = planRequests().slice(-1)[0].body.messages.find((m: any) => m.role === 'user').content as string;
+    expect(planUser).toMatch(/The admin is looking at course C1\./);
+  });
+
+  it('keeps the content check to roles that manage courses', async () => {
+    const { agent } = await limitedAdmin(app, adminA, fx.A, ['view_reports']);
+    const r = await ask(agent, plan([{ name: 'course_content_check', course_refs: [`@title:${course.name}`] }])).expect(200);
+    expect(r.body.kind).toBe('no_access');
   });
 
   it('refuses a people decision before any model call', async () => {

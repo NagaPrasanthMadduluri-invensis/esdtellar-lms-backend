@@ -339,6 +339,29 @@ export class AssistantRepository {
     return Number(rows[0]?.best ?? 0);
   }
 
+  /** Indexed tokens per lesson of one course (the tutor index; content), for "longer than stated". */
+  async lessonTokens(scope: OrgScope, courseId: number): Promise<Map<number, number>> {
+    const rows = await this.db.all<{ lesson_id: number; tokens: number }>(sql`
+      SELECT ch.lesson_id, COALESCE(SUM(ch.token_count), 0)::int AS tokens
+      FROM ai_content_chunks ch
+      WHERE ch.course_id = ${courseId} AND ch.lesson_id IS NOT NULL
+        AND ch.organization_id IN (${scope.organizationId}, ${scope.platformOrganizationId})
+        AND ch.content_type NOT IN ('video', 'audio')
+      GROUP BY ch.lesson_id
+    `);
+    return new Map(rows.map((r) => [Number(r.lesson_id), Number(r.tokens)]));
+  }
+
+  /** Whether the tutor index holds anything for the course. */
+  async indexedChunks(scope: OrgScope, courseId: number): Promise<number> {
+    const rows = await this.db.all<{ n: number }>(sql`
+      SELECT COUNT(*)::int AS n FROM ai_content_chunks ch
+      WHERE ch.course_id = ${courseId}
+        AND ch.organization_id IN (${scope.organizationId}, ${scope.platformOrganizationId})
+    `);
+    return Number(rows[0]?.n ?? 0);
+  }
+
   /* ── engagement patterns (ACTIVITY counts) ── */
 
   /**
