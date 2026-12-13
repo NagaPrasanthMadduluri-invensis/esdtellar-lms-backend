@@ -271,6 +271,51 @@ describe('AI assistant', () => {
     expect(r.body.kind).toBe('no_access');
   });
 
+  it('finds learning patterns for a department and leaves a small one out', async () => {
+    const { agent } = await freshAdmin();
+    const r = await ask(agent, plan([{ name: 'engagement_patterns', departments: [bigDept, smallDept], period: 'last_30_days' }])).expect(200);
+    expect(r.body.kind).toBe('answer');
+    const kpi = r.body.blocks.find((b: any) => b.type === 'kpi');
+    expect(kpi.title).toBe('Learning habits');
+    expect(kpi.items[0]).toEqual({ label: 'Lesson completions', value: 4 });
+    const weekday = r.body.blocks.find((b: any) => b.title === 'Lesson completions by weekday');
+    expect(weekday.series[0].data.reduce((a: number, b: number) => a + b, 0)).toBe(4);
+    expect(r.body.notes.join(' ')).toMatch(/1 department with fewer than 5 people/);
+    const results = (writeRequests().slice(-1)[0].body.messages[1].content as string).split('<admin_question>')[0];
+    expect(results).not.toContain(smallDept);
+  });
+
+  it('recommends only the fixed playbook, without features the org switched off', async () => {
+    const { agent } = await freshAdmin();
+    await dbQuery('UPDATE organizations SET community_enabled = 0 WHERE id = $1', [fx.A.id]);
+    try {
+      const r = await ask(agent, `How do I build a learning habit? E2E_ANNOUNCE ${plan([{ name: 'motivation_playbook', goal: 'build_habit' }])}`).expect(200);
+      const table = r.body.blocks.find((b: any) => b.title === 'Practices that help');
+      const names = table.rows.map((row: string[]) => row[0]);
+      expect(names).toContain('Small weekly goals and streaks');
+      expect(names).not.toContain('Social learning in community groups');
+      // Community is off, so no community post is offered; recognition falls back to the leaderboard.
+      expect(r.body.suggestions.map((s: any) => s.kind)).toEqual(['recognition']);
+      expect(r.body.suggestions[0].action).toEqual({ screen: '/admin/leaderboard', params: {} });
+    } finally {
+      await dbQuery('UPDATE organizations SET community_enabled = 1 WHERE id = $1', [fx.A.id]);
+    }
+  });
+
+  it('drafts an announcement and a thank-you to review, never naming a person in an announcement', async () => {
+    const { agent } = await freshAdmin();
+    const r = await ask(agent, `Announce our progress E2E_ANNOUNCE ${plan([{ name: 'org_overview' }])}`).expect(200);
+    expect(r.body.suggestions).toEqual([
+      { kind: 'announcement', label: 'Share a team milestone', draft: 'Great work everyone on this month of learning. Keep it going!', action: { screen: '/admin/community', params: { compose: 'discussion' } } },
+      { kind: 'recognition', label: 'Thank finishers', draft: 'Thank you to everyone who finished a course this month!', action: { screen: '/admin/community', params: { compose: 'discussion', kind: 'recognition' } } },
+    ]);
+    const named = await ask(agent, `How is ${bigPeople[1].firstName} Temp doing? Announce it E2E_ANNOUNCE_NAMED ${plan([{ name: 'individual_report', person_ref: '@person' }])}`).expect(200);
+    expect(named.body.suggestions.some((s: any) => s.draft && s.draft.includes(bigPeople[1].firstName))).toBe(false);
+    // Nothing was posted.
+    const posts = await dbQuery<{ n: number }>("SELECT COUNT(*)::int AS n FROM community_posts WHERE organization_id = $1 AND created_at > now() - interval '1 minute'", [fx.A.id]);
+    expect(posts[0].n).toBe(0);
+  });
+
   it('refuses a people decision before any model call', async () => {
     const { agent } = await freshAdmin();
     const before = assistantCalls();

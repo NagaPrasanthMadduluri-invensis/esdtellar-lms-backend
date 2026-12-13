@@ -5,6 +5,7 @@ import type { OrgScope } from '@/database/org-scope';
 import { ActivityService } from '@/modules/activity/activity.service';
 import { TutorReadinessService } from '@/modules/ai-tutor/readiness/tutor-readiness.service';
 import { AssessmentsService } from '@/modules/assessments/assessments.service';
+import { EngagementService } from '@/modules/engagement/engagement.service';
 import { AdminInsightsService } from '@/modules/ai-insights/admin-insights.service';
 import { AdminIntelligenceRepository } from '@/modules/ai-insights/admin-intelligence.repository';
 import { AnalyticsService } from '@/modules/reports/analytics.service';
@@ -15,6 +16,7 @@ import { indiaDayOf } from '@/tz';
 
 import { numeric, type Block, type DraftBlock, type ExportSpec, type KpiItem } from './assistant-blocks';
 import { K_ANONYMITY, Pseudonyms, smallGroupNote, splitSmallGroups } from './assistant-guards';
+import { PLAYBOOK_NEVER, playbookFor } from './assistant-playbook';
 import type { ToolName, ValidCall } from './assistant-tools';
 import {
   STATUS_LABEL,
@@ -140,6 +142,7 @@ export class AssistantRunnerService {
     private readonly activity: ActivityService,
     private readonly readiness: TutorReadinessService,
     private readonly assessments: AssessmentsService,
+    private readonly engagement: EngagementService,
   ) {}
 
   async run(call: ValidCall, ctx: RunContext): Promise<ToolRun> {
@@ -156,6 +159,10 @@ export class AssistantRunnerService {
         return this.individualReport(call, ctx);
       case 'course_content_check':
         return this.courseContentCheck(call, ctx);
+      case 'engagement_patterns':
+        return this.engagementPatterns(call, ctx);
+      case 'motivation_playbook':
+        return this.motivationPlaybook(call, ctx);
       default:
         return {
           tool: call.name, period: null, organizationId: ctx.scope.organizationId,
@@ -782,6 +789,118 @@ export class AssistantRunnerService {
       rows: couldnt,
     });
     return { tool: 'course_content_check', period: null, organizationId: scope.organizationId, data, blocks, notes: [] };
+  }
+
+  /* ─────────────────────────── engagement_patterns ──────────────────────── */
+
+  /**
+   * When and how regularly people learn (doc 06 §5 signals): lesson
+   * completions by weekday and part of day, active weeks out of the last four,
+   * the monthly learning-hours trend, overdue load and 30-day inactivity.
+   * Counts only; a named department under five people is left out.
+   */
+  private async engagementPatterns(call: ValidCall, ctx: RunContext): Promise<ToolRun> {
+    const { scope } = ctx;
+    const label = this.label(call);
+    const notes: string[] = [];
+    const w = reportWindow(call.period.window, undefined, call.period.range);
+    let departments = call.departments;
+    if (departments.length) {
+      const learners = await this.insightsRepo.learnersFiltered(scope, {});
+      const size = (d: string) => learners.filter((l) => (l.department ?? '') === d).length;
+      const { kept, hidden } = splitSmallGroups(departments, size);
+      if (hidden.length) notes.push(smallGroupNote(hidden.length, 'department'));
+      departments = kept;
+      if (!kept.length) {
+        return { tool: 'engagement_patterns', period: label, organizationId: scope.organizationId, data: { available: false }, blocks: [], notes };
+      }
+    }
+    const [times, weeks, trend, dash, inactivity] = await Promise.all([
+      this.repository.learningTimes(scope, w.from, w.to, departments),
+      this.repository.activeWeeks(scope, departments),
+      this.engagement.orgTrend(scope, 'monthly'),
+      this.analytics.dashboard(scope),
+      this.intel.inactivity(scope, 30),
+    ]);
+    if (departments.length) notes.push('The hours trend, overdue load and inactivity are for the whole organisation.');
+    const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    const weekdays = DAYS.map((d, i) => ({ day: d, completions: times.weekdays.find((x) => x.dow === i + 1)?.n ?? 0 }));
+    const totalCompletions = weekdays.reduce((a, d) => a + d.completions, 0);
+    const parts = ['morning', 'afternoon', 'evening'].map((p) => ({ part: p, completions: times.dayparts.find((x) => x.part === p)?.n ?? 0 }));
+    const weekBuckets = [0, 1, 2, 3, 4].map((n) => ({ weeks: n, learners: weeks.find((x) => x.weeks === n)?.learners ?? 0 }));
+    const learnersCounted = weekBuckets.reduce((a, b) => a + b.learners, 0);
+    const series = trend.series.slice(-6);
+    const data = {
+      period: label,
+      scope: departments.length ? departments : 'whole organisation',
+      lesson_completions: totalCompletions,
+      by_weekday: weekdays,
+      by_time_of_day: parts,
+      habit_last_4_weeks: {
+        learners: learnersCounted,
+        active_every_week: weekBuckets[4].learners,
+        active_2_or_3_weeks: weekBuckets[2].learners + weekBuckets[3].learners,
+        active_1_week: weekBuckets[1].learners,
+        not_active: weekBuckets[0].learners,
+      },
+      learning_hours_by_month: series.map((p) => ({ month: p.label, hours: Math.round(p.learningHours * 10) / 10 })),
+      overdue_assignments: dash.headline.overdue,
+      assignments: dash.headline.assigned,
+      inactive_30_days: { inactive: inactivity.inactive, of_learners: inactivity.total },
+    };
+    if (totalCompletions === 0) notes.push('No lessons were completed in this period, so there is no pattern of days and times yet.');
+    const src = { tool: 'engagement_patterns' as const, period: label };
+    const blocks: DraftBlock[] = [
+      {
+        type: 'kpi',
+        title: 'Learning habits',
+        source: src,
+        items: [
+          { label: 'Lesson completions', value: totalCompletions },
+          { label: 'Learned every week (last 4)', value: `${pct(weekBuckets[4].learners, learnersCounted)}%` },
+          { label: 'Not active (last 4 weeks)', value: `${pct(weekBuckets[0].learners, learnersCounted)}%` },
+          { label: 'Inactive 30 days', value: inactivity.inactive },
+          { label: 'Overdue assignments', value: dash.headline.overdue },
+        ],
+      },
+      {
+        type: 'chart', chart: 'bar', title: 'Lesson completions by weekday', source: src,
+        labels: weekdays.map((d) => d.day.slice(0, 3)), series: [{ name: 'Completions', data: weekdays.map((d) => d.completions) }], unit: '',
+      },
+      {
+        type: 'chart', chart: 'bar', title: 'Lesson completions by time of day', source: src,
+        labels: ['Morning', 'Afternoon', 'Evening'], series: [{ name: 'Completions', data: parts.map((p) => p.completions) }], unit: '',
+      },
+      {
+        type: 'chart', chart: 'line', title: 'Learning hours by month', source: { tool: 'engagement_patterns', period: null },
+        labels: series.map((p) => p.label), series: [{ name: 'Learning hours', data: series.map((p) => Math.round(p.learningHours * 10) / 10) }], unit: 'h',
+      },
+    ];
+    return { tool: 'engagement_patterns', period: label, organizationId: scope.organizationId, data, blocks, notes };
+  }
+
+  /* ─────────────────────────── motivation_playbook ──────────────────────── */
+
+  /** The fixed, reviewed practices (doc 06 §5) for a goal; switched-off features are left out. */
+  private async motivationPlaybook(call: ValidCall, ctx: RunContext): Promise<ToolRun> {
+    const practices = playbookFor(call.goal ?? 'general', ctx.features);
+    const data = {
+      goal: call.goal ?? 'general',
+      practices: practices.map((p) => ({ practice: p.practice, how: p.how, use_this_signal: p.signal })),
+      never: PLAYBOOK_NEVER,
+      ...(ctx.features.community ? {} : { note: 'Community is switched off for this organisation.' }),
+    };
+    return {
+      tool: 'motivation_playbook', period: null, organizationId: ctx.scope.organizationId, data,
+      blocks: [{
+        type: 'table',
+        title: 'Practices that help',
+        source: { tool: 'motivation_playbook', period: null },
+        columns: ['Practice', 'How'],
+        rows: practices.map((p) => [p.practice, p.how]),
+      }],
+      notes: [],
+    };
   }
 
   /* ───────────────────────────── course_metrics ─────────────────────────── */

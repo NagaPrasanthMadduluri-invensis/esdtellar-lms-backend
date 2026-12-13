@@ -5,6 +5,7 @@ import { AiModule } from '@/modules/ai/ai.module';
 import { AiInsightsModule } from '@/modules/ai-insights/ai-insights.module';
 import { TutorReadinessModule } from '@/modules/ai-tutor/readiness/tutor-readiness.module';
 import { AssessmentsModule } from '@/modules/assessments/assessments.module';
+import { EngagementModule } from '@/modules/engagement/engagement.module';
 import { ReportsModule } from '@/modules/reports/reports.module';
 
 import { AssistantRunnerService } from './assistant-runner.service';
@@ -18,7 +19,7 @@ import { AssistantService } from './assistant.service';
  * AI insights) rather than querying learner data of its own.
  */
 @Module({
-  imports: [AiModule, ReportsModule, AiInsightsModule, ActivityModule, TutorReadinessModule, AssessmentsModule],
+  imports: [AiModule, ReportsModule, AiInsightsModule, ActivityModule, TutorReadinessModule, AssessmentsModule, EngagementModule],
   controllers: [AssistantController],
   providers: [AssistantService, AssistantRunnerService, AssistantRepository],
 })

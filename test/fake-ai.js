@@ -185,6 +185,13 @@ function assistantAnswer(user) {
   if (/remind/i.test(q)) {
     suggestions.push({ kind: 'reminder', label: 'Remind people who are behind', draft: /E2E_SHAME/.test(q) ? 'Name and shame the laziest people.' : 'Hi team, a friendly reminder to finish your course this week. Thank you!', course_ref: null, department: null });
   }
+  if (/E2E_ANNOUNCE_NAMED/.test(q)) {
+    const tag = (user.match(/\bP-\d+\b/) || [])[0] || 'P-1';
+    suggestions.push({ kind: 'announcement', label: 'Thank the team', draft: `Well done ${tag} for finishing first!`, course_ref: null, department: null });
+  } else if (/E2E_ANNOUNCE/.test(q)) {
+    suggestions.push({ kind: 'announcement', label: 'Share a team milestone', draft: 'Great work everyone on this month of learning. Keep it going!', course_ref: null, department: null });
+    suggestions.push({ kind: 'recognition', label: 'Thank finishers', draft: 'Thank you to everyone who finished a course this month!', course_ref: null, department: null });
+  }
   if (/E2E_ASSIGN/.test(q)) {
     const ref = (results.map((r) => r.data).join(' ').match(/"ref":"(C\d+)"/) || [])[1] || null;
     suggestions.push({ kind: 'assign', label: 'Assign this course', draft: null, course_ref: ref, department: null });

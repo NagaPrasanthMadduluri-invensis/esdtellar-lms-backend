@@ -288,7 +288,7 @@ export class AssistantService {
     // 3. Run each tool through the existing services; every result is org-checked (A1).
     const ctx: RunContext = {
       scope, user, permissions, pseudonyms, courses, catalogue, lists,
-      features: { community: true, leaderboard: true },
+      features: await this.repository.features(scope.organizationId),
     };
     const runs: ToolRun[] = [];
     const notes = [...outcome.notes, ...refusedNotes];
@@ -341,9 +341,13 @@ export class AssistantService {
       suggestions = this.suggestions(reply.suggestions, ctx, check, user);
       followups = this.followups(reply.followups);
     }
+    // A9: "send / remind / announce" never sends; at least the screen to do it opens.
     if (SEND_WORDS.test(input.message) && !suggestions.some((s) => s.kind === 'reminder' || s.kind === 'announcement')) {
-      const reminder = this.button('reminder', 'Review reminders on the dashboard', null, ctx, user);
-      if (reminder) suggestions.unshift(reminder);
+      const announce = /\b(announce|post)\b/i.test(input.message);
+      const button = announce
+        ? this.button('announcement', 'Draft a community post', null, ctx, user)
+        : this.button('reminder', 'Review reminders on the dashboard', null, ctx, user);
+      if (button) suggestions.unshift(button);
     }
     const picked = blocks.filter((b) => chosen.includes(b.id));
     const shown = picked.length ? picked : blocks.slice(0, 4);
@@ -457,9 +461,11 @@ export class AssistantService {
       case 'reminder':
         return has('view_dashboard') ? make('/admin/dashboard', { panel: 'action-required' }, 'Review reminders on the dashboard') : null;
       case 'announcement':
-        return has('moderate_community') ? make('/admin/community', { compose: 'discussion' }, 'Draft a community post') : null;
+        return has('moderate_community') && ctx.features.community ? make('/admin/community', { compose: 'discussion' }, 'Draft a community post') : null;
       case 'recognition':
-        return has('view_reports') ? make('/admin/leaderboard', { tab: 'recognition' }, 'Open recognition') : null;
+        // Celebrating is a community post the admin writes; the leaderboard shows who to thank.
+        if (has('moderate_community') && ctx.features.community) return make('/admin/community', { compose: 'discussion', kind: 'recognition' }, 'Draft a thank-you post');
+        return has('view_reports') && ctx.features.leaderboard ? make('/admin/leaderboard', {}, 'Open the leaderboard') : null;
       case 'assign':
         return has('assign_learning') && course ? make('/admin/assign-learning', { course: course.public_id }, `Assign ${course.name}`) : null;
       case 'open_course':

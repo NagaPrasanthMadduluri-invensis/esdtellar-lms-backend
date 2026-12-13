@@ -68,6 +68,14 @@ export class AssistantRepository {
     return Number(rows[0]?.v ?? 0) === 1;
   }
 
+  /** The org's community and leaderboard switches (playbook practices that need them). */
+  async features(organizationId: number): Promise<{ community: boolean; leaderboard: boolean }> {
+    const rows = await this.db.all<{ community: number; leaderboard: number }>(sql`
+      SELECT community_enabled AS community, leaderboard_enabled AS leaderboard FROM organizations WHERE id = ${organizationId}
+    `);
+    return { community: Number(rows[0]?.community ?? 0) === 1, leaderboard: Number(rows[0]?.leaderboard ?? 0) === 1 };
+  }
+
   /* ── conversations (ACTIVITY, own only) ── */
 
   async findConversation(scope: OrgScope, userId: number, id: string): Promise<{ id: string } | null> {
