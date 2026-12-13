@@ -43,6 +43,95 @@ describe('groundAnswer', () => {
     expect(g.answer).toBe('Both apply [04:15] [Page 4]. Also [04:15] [Page 4].');
   });
 
+  it('a handle at the end of a paragraph covers every sentence in it (production answer shape)', () => {
+    const answer = [
+      "Silence isn't treated as consent because consent has to be given clearly and freely. Someone who stays quiet",
+      'may feel pressured, unsure or unsafe, so their silence tells you nothing about what they want. [[c1]]',
+      '',
+      'The lesson says that if you are unsure, you should stop and ask, and respect the answer. [[c2]]',
+      '',
+      'Does that help with the cab situation in the video?',
+    ].join('\n');
+    const g = groundAnswer(answer, [r('c1'), r('c2')]);
+    expect(g).toEqual(expect.objectContaining({ grounded: true, reason: 'ok' }));
+    expect(g.answer).toContain('[04:15]');
+    expect(g.answer).toContain('\n\nThe lesson says');
+    expect(g.stats).toEqual(expect.objectContaining({ blocks: 3, factual: 2, cited: 2, dropped: 0 }));
+  });
+
+  it('bullets: a lead-in and each cited bullet; handle at the end covers the bullet', () => {
+    const answer = [
+      "From the lessons you've completed:",
+      '- Check your gloves before every shift. Look for tears and wear. [[c1]]',
+      '- Report any tear to the shift lead at once. [[c2]]',
+      '- Store gloves away from heat. [[c1]]',
+      '',
+      'Which of these would you like to go over?',
+    ].join('\n');
+    const g = groundAnswer(answer, [r('c1'), r('c2')]);
+    expect(g.reason).toBe('ok');
+    expect(g.answer.split('\n')).toEqual([
+      "From the lessons you've completed:",
+      '- Check your gloves before every shift. Look for tears and wear. [04:15]',
+      '- Report any tear to the shift lead at once. [Page 4]',
+      '- Store gloves away from heat. [04:15]',
+      '',
+      'Which of these would you like to go over?',
+    ]);
+  });
+
+  it('keeps the cited blocks and drops uncited factual ones when the rest is sensible', () => {
+    const answer = [
+      'Escalation starts with the team lead. If they are away, go to the risk owner. [[c1]]',
+      '',
+      'Most companies also keep a hotline open around the clock.',
+      '',
+      'The form is on the intranet. [[c2]]',
+      '',
+      'Managers are trained every year on this.',
+    ].join('\n');
+    const g = groundAnswer(answer, [r('c1'), r('c2')]);
+    expect(g).toEqual(expect.objectContaining({ grounded: true, reason: 'trimmed' }));
+    expect(g.answer).not.toContain('hotline');
+    expect(g.answer).not.toContain('Managers');
+    expect(g.answer).toBe('Escalation starts with the team lead. If they are away, go to the risk owner. [04:15]\n\nThe form is on the intranet. [Page 4]');
+    expect(g.stats).toEqual(expect.objectContaining({ factual: 4, cited: 2, dropped: 2 }));
+  });
+
+  it('drops a lead-in whose bullets were all dropped', () => {
+    const answer = [
+      'Escalation starts with the team lead. [[c1]]',
+      '',
+      'Other things to know:',
+      '- Hotlines are open all day.',
+      '- Managers get yearly training.',
+    ].join('\n');
+    const g = groundAnswer(answer, [r('c1')]);
+    expect(g.reason).toBe('trimmed');
+    expect(g.answer).toBe('Escalation starts with the team lead. [04:15]');
+  });
+
+  it('refuses when cited blocks are too few to stand alone, or nothing valid is cited', () => {
+    const answer = ['One fact. [[c1]]', '', 'Two.', '', 'Three.', '', 'Four.'].join('\n');
+    expect(groundAnswer(answer, [r('c1')])).toEqual(expect.objectContaining({ grounded: false, reason: 'too_many_uncited' }));
+    expect(groundAnswer('Para one is long. More here. [[c7]]\n\nPara two.', [r('c1')]).reason).toBe('no_citations');
+  });
+
+  it('a paragraph whose handle sits only in an early sentence is not covered by it', () => {
+    expect(groundAnswer('A [[c1]]. B is true. C is true. D is true.', [r('c1')]).grounded).toBe(false);
+  });
+
+  it('counts invented handles for the log, and removes them', () => {
+    const g = groundAnswer('Real fact. [[c1]] [[c8]]', [r('c1')]);
+    expect(g.stats.inventedHandles).toBe(1);
+    expect(g.answer).toBe('Real fact. [04:15]');
+  });
+
+  it('a "could only read part of the course" note needs no citation', () => {
+    const g = groundAnswer("I could only read part of this course, so this covers what I could read.\n\n- Gloves first. [[c1]]", [r('c1')]);
+    expect(g.reason).toBe('ok');
+  });
+
   it('cleans follow-ups', () => {
     expect(cleanFollowups(['What next?', 7, '<b>x</b>', 'y'.repeat(120), 'a', 'b'])).toEqual(['What next?', 'bx/b', 'a']);
     expect(cleanFollowups(null)).toEqual([]);
@@ -79,6 +168,22 @@ describe('tutor prompt', () => {
     expect(msg.match(/<\/lesson_context>/g)).toHaveLength(1);
     expect(msg.match(/<\/learner_question>/g)).toHaveLength(1);
     expect(escapeForPrompt('a<b>&')).toBe('a&lt;b&gt;&amp;');
+  });
+
+  it('adds the broad-question rules and the outline only for an overview', () => {
+    expect(tutorSystemPrompt('tutor')).not.toContain('BROAD QUESTIONS');
+    expect(tutorSystemPrompt('tutor', { overview: true })).toContain('3 to 6 bullet points');
+    expect(tutorSystemPrompt('hint_only', { overview: true })).toContain('do not restate any');
+    const msg = tutorUserMessage({
+      courseTitle: 'C', lessonTitle: 'L', chunks: [], history: [], question: 'what did I learn',
+      overview: {
+        scope: 'course', basis: 'completed', completedCount: 1, partial: true,
+        outline: [{ module: 'M <1>', lessons: [{ title: 'Gloves', readable: true, completed: true }, { title: 'Hats', readable: false, completed: false }] }],
+      },
+    });
+    expect(msg).toContain('<overview_request scope="course" basis="completed" completed="1" partial="true"/>');
+    expect(msg).toContain('<module title="M &lt;1&gt;">');
+    expect(msg).toContain('<lesson title="Hats" readable="no" completed="no"/>');
   });
 
   it('hint-only mode forbids answers, tutor mode teaches', () => {

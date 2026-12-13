@@ -5,7 +5,7 @@ import type { AiJsonSchema } from '@/modules/ai/ai-client.service';
  * answer records `TUTOR_PROMPT_VERSION`, so a later change can be traced.
  * The browser never sends prompt text; everything here is built server-side.
  */
-export const TUTOR_PROMPT_VERSION = 'tutor-2026-12-12.3';
+export const TUTOR_PROMPT_VERSION = 'tutor-2026-12-13.1';
 
 export type TutorMode = 'tutor' | 'hint_only';
 
@@ -32,9 +32,10 @@ const CITING = [
   'HOW TO ANSWER',
   '- Answer in plain, friendly English, short paragraphs or a short list. Aim for under 180 words unless the learner',
   '  asks for more detail.',
-  '- Every factual sentence must be supported by at least one excerpt. Put the excerpt\'s handle right after the',
-  '  sentence, like this: [[c2]]. Use only handles that appear in this message. Never write a time, page, slide or',
-  '  section number yourself; the handle is enough.',
+  '- Everything you state must come from the excerpts. End EVERY paragraph and EVERY bullet you write from the',
+  '  excerpts with the handle of the excerpt it comes from, like this: [[c2]]. A sentence that rests on a different',
+  '  excerpt may carry its own handle too. Use only handles that appear in this message. Never write a time, page,',
+  '  slide or section number yourself; the handle is enough.',
   '- A video excerpt may mark what was on screen with [On screen at MM:SS · kind] and pictures with [Picture at MM:SS].',
   '  When you quote on-screen text, say it was "on screen at MM:SS", copying the time from that marker exactly. Never',
   '  write a time that is not given in a marker.',
@@ -78,8 +79,33 @@ const OUTPUT = [
   `  (empty only for ${NOT_COVERED}).`,
 ].join('\n');
 
-export function tutorSystemPrompt(mode: TutorMode): string {
-  return [KNOWLEDGE, CITING, mode === 'hint_only' ? HINT_ONLY : TEACHING, OUTPUT].join('\n\n');
+const OVERVIEW = [
+  'BROAD QUESTIONS (an <overview_request> is present)',
+  '- The learner asked for a summary, recap, overview or "what did I learn". The excerpts are a sample taken evenly',
+  '  across the part named by <overview_request scope="...">, in order; they are not search results.',
+  '- Give a short structured recap: one short lead-in line, then 3 to 6 bullet points, each one key point from the',
+  '  excerpts with its handle, in the order the excerpts come. If there are fewer distinct points, give fewer.',
+  '- Do not invent content beyond the excerpts. Do not guess what an unread part says from its title.',
+  '- <course_outline> lists module and lesson titles in order, for orientation only. It is not an excerpt: never cite',
+  '  it, and never state anything from a title alone as something the lesson teaches.',
+  '- If basis="completed", start with "From the lessons you\'ve completed:" and recap only those lessons.',
+  '- If basis="available" and completed="0", start by saying the learner hasn\'t completed a lesson yet, so this is',
+  '  what the lessons open to them cover.',
+  '- If <course_outline> marks lessons readable="no", or partial="true" is set, add one short sentence saying the',
+  '  tutor could only read part of the course, so the recap covers only what it could read.',
+  '- Do not answer NOT_COVERED for a broad question while there are excerpts; recap what they say.',
+].join('\n');
+
+const OVERVIEW_HINT_ONLY = [
+  '- An assessment is in progress: name the topics the excerpts cover, each with its handle, but do not restate any',
+  '  specific rule, threshold, step order or action.',
+].join('\n');
+
+export function tutorSystemPrompt(mode: TutorMode, options: { overview?: boolean } = {}): string {
+  const parts = [KNOWLEDGE, CITING, mode === 'hint_only' ? HINT_ONLY : TEACHING];
+  if (options.overview) parts.push(mode === 'hint_only' ? `${OVERVIEW}\n${OVERVIEW_HINT_ONLY}` : OVERVIEW);
+  parts.push(OUTPUT);
+  return parts.join('\n\n');
 }
 
 export const TUTOR_ANSWER_SCHEMA: AiJsonSchema = {
@@ -119,10 +145,23 @@ export interface PromptTurn {
   text: string;
 }
 
+/** For a broad question: what part is recapped, from which lessons, and the course outline. */
+export interface PromptOverview {
+  scope: 'lesson' | 'course';
+  /** lesson: the current lesson; completed: the learner's completed lessons; available: lessons open to them; all: admin preview. */
+  basis: 'lesson' | 'completed' | 'available' | 'all';
+  completedCount: number | null;
+  /** Some lessons in scope have nothing the tutor can read. */
+  partial: boolean;
+  /** Course scope only: modules in order, each with its lessons. */
+  outline: { module: string; lessons: { title: string; readable: boolean; completed: boolean | null }[] }[];
+}
+
 /** The user message (doc 04 §1): lesson info, excerpts, history, position, question. */
 export function tutorUserMessage(input: {
   courseTitle: string;
   lessonTitle: string;
+  overview?: PromptOverview | null;
   chunks: PromptChunk[];
   history: PromptTurn[];
   position?: { contentType: string; label: string } | null;
@@ -133,6 +172,29 @@ export function tutorUserMessage(input: {
   parts.push(
     `<lesson_info course="${attr(input.courseTitle)}" lesson="${attr(input.lessonTitle)}"/>`,
   );
+  const o = input.overview;
+  if (o) {
+    parts.push(
+      `<overview_request scope="${o.scope}" basis="${o.basis}"` +
+        (o.completedCount !== null ? ` completed="${o.completedCount}"` : '') +
+        (o.partial ? ' partial="true"' : '') + '/>',
+    );
+    if (o.outline.length) {
+      parts.push(
+        '<course_outline>\n' +
+          o.outline
+            .map((m) =>
+              `<module title="${attr(m.module)}">\n` +
+              m.lessons
+                .map((l) => `<lesson title="${attr(l.title)}" readable="${l.readable ? 'yes' : 'no'}"` +
+                  (l.completed === null ? '' : ` completed="${l.completed ? 'yes' : 'no'}"`) + '/>')
+                .join('\n') +
+              '\n</module>')
+            .join('\n') +
+          '\n</course_outline>',
+      );
+    }
+  }
   for (const c of input.chunks) {
     parts.push(
       `<lesson_context id="${attr(c.handle)}" type="${attr(c.contentType)}" label="${attr(c.label)}"` +

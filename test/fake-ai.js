@@ -107,6 +107,22 @@ function pictures(parsed) {
   return { pictures: out };
 }
 
+/**
+ * Like a real model, the tutor stand-in says NOT_COVERED when the question's
+ * content words appear nowhere in the excerpts (a 5-letter prefix counts, so
+ * "escalating" matches "escalation"). Questions without content words
+ * ("And then?") are answered.
+ */
+const GENERIC = new Set(('what when where which does this that with about have from your mean slide page video lesson part ' +
+  'section course explain tell more please work works would could should there their they them then than will into ' +
+  'just some like know want need right first').split(' '));
+function relevant(question, excerpts) {
+  const words = (question.toLowerCase().match(/[a-z]{4,}/g) || []).filter((w) => !GENERIC.has(w) && !/^e2e/.test(w));
+  if (!words.length) return true;
+  const text = excerpts.toLowerCase();
+  return words.some((w) => text.includes(w.slice(0, 5)));
+}
+
 function start(port) {
   const server = http.createServer((req, res) => {
     let body = '';
@@ -140,8 +156,17 @@ function start(port) {
         const user = (parsed.messages || []).find((m) => m.role === 'user')?.content || '';
         const handle = (user.match(/<lesson_context id="(c\d+)"/) || [])[1];
         const q = (user.match(/<learner_question>([\s\S]*?)<\/learner_question>/) || [])[1] || '';
+        const blocks = [...user.matchAll(/<lesson_context id="(c\d+)"[^>]*>\n([\s\S]*?)\n<\/lesson_context>/g)].map((m) => ({ handle: m[1], text: m[2] }));
+        const overview = /<overview_request /.test(user);
         if (/E2E_NOT_COVERED/.test(q) || !handle) out.answer_markdown = 'NOT_COVERED';
         else if (/E2E_FAKE_HANDLE/.test(q)) out.answer_markdown = 'Made up fact [[c9]].';
+        else if (overview) {
+          // Like a model following the broad-question rules: a lead-in, then
+          // one cited bullet per excerpt (at most 6), in order.
+          const lead = /basis="completed"/.test(user) ? "From the lessons you've completed:" : 'Here are the key points:';
+          const bullets = blocks.slice(0, 6).map((b) => `- ${b.text.split(/\s+/).slice(0, 10).join(' ')} [[${b.handle}]]`);
+          out.answer_markdown = `${lead}\n\n${bullets.join('\n')}\n\nWhich of these would you like to go over?`;
+        } else if (!relevant(q, blocks.map((b) => b.text).join(' '))) out.answer_markdown = 'NOT_COVERED';
         else out.answer_markdown = `The lesson explains this [[${handle}]]. What would you try first?`;
         out.followups = ['What comes next?'];
       }

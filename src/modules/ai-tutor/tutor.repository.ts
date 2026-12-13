@@ -5,6 +5,14 @@ import { DatabaseService } from '@/database/database.service';
 import { contentScope, type OrgScope } from '@/database/org-scope';
 
 import type { ReadFacts } from './ingest/vision/vision.types';
+import type { ChunkMeta } from './tutor-overview';
+
+export interface OutlineLesson {
+  id: number;
+  title: string;
+  module_id: number;
+  module_title: string;
+}
 
 export interface ChunkHit {
   id: number;
@@ -123,7 +131,8 @@ export class TutorRepository {
     const ids = lessonIds.length ? lessonIds : [-1];
     return sql`ch.course_id = ${courseId}
       AND (ch.lesson_id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)}) OR ch.lesson_id IS NULL)
-      AND ch.organization_id IN (${scope.organizationId}, ${scope.platformOrganizationId})`;
+      AND ch.organization_id IN (${scope.organizationId}, ${scope.platformOrganizationId})
+      AND (ch.lesson_id IS NULL OR l.content_type IS DISTINCT FROM 'quiz')`;
   }
 
   /** Keyword search (always available). Current lesson boosted ×1.5. */
@@ -135,8 +144,22 @@ export class TutorRepository {
     question: string,
     limit: number,
   ): Promise<ChunkHit[]> {
-    const terms = tsQueryTerms(question);
-    if (!terms) return [];
+    return this.searchTerms(scope, courseId, lessonIds, currentLessonId, tsQueryTerms(question), limit);
+  }
+
+  /**
+   * Keyword search with ready-made `to_tsquery` terms. Callers build them with
+   * `tsQueryTerms` / `widerQueryTerms`, which keep only [a-z0-9], `|` and `:*`.
+   */
+  async searchTerms(
+    scope: OrgScope,
+    courseId: number,
+    lessonIds: number[],
+    currentLessonId: number,
+    terms: string,
+    limit: number,
+  ): Promise<ChunkHit[]> {
+    if (!terms || !/^[a-z0-9:* |]+$/.test(terms)) return [];
     const rows = await this.db.all<ChunkHit>(sql`
       SELECT ch.id, ch.lesson_id, l.public_id AS lesson_public_id, l.title AS lesson_title,
              ch.asset_ref, ch.content_type, ch.locator, ch.heading, ch.chunk_text, ch.suspicious,
@@ -221,6 +244,111 @@ export class TutorRepository {
       LIMIT 2
     `);
     return rows.map((r) => ({ ...r, id: Number(r.id), score: 0 }));
+  }
+
+  /**
+   * Wider fallback: the current lesson's chunks nearest the learner's place
+   * (closest video time or page), else the lesson's opening chunks.
+   */
+  async chunksNearPosition(
+    scope: OrgScope,
+    courseId: number,
+    lessonId: number,
+    position: TutorPosition,
+    limit: number,
+  ): Promise<ChunkHit[]> {
+    let distance = sql`ch.source_id`; // no place: the lesson's opening chunks
+    if (position.seconds !== undefined) {
+      distance = sql`abs(coalesce((ch.locator->>'start_seconds')::numeric, 0) - ${position.seconds})`;
+    } else if (position.page !== undefined) {
+      distance = sql`abs(coalesce((ch.locator->>'page_number')::int, 1) - ${position.page})`;
+    } else if (position.scorm?.unitIndex) {
+      distance = sql`abs(coalesce((ch.locator->>'unit_index')::int, 1) - ${position.scorm.unitIndex})`;
+    }
+    const rows = await this.db.all<ChunkHit>(sql`
+      SELECT ch.id, ch.lesson_id, l.public_id AS lesson_public_id, l.title AS lesson_title,
+             ch.asset_ref, ch.content_type, ch.locator, ch.heading, ch.chunk_text, ch.suspicious,
+             0 AS score
+      FROM ai_content_chunks ch
+      LEFT JOIN lessons l ON l.id = ch.lesson_id
+      WHERE ${this.scopeFilter(scope, courseId, [lessonId])} AND ch.lesson_id = ${lessonId}
+      ORDER BY ${distance}, ch.source_id, ch.id
+      LIMIT ${limit}
+    `);
+    return rows.map((r) => ({ ...r, id: Number(r.id), score: 0 }));
+  }
+
+  /** Section titles of a lesson in document order (for suggested questions; titles only, never sent to a model). */
+  async lessonSections(scope: OrgScope, courseId: number, lessonId: number, limit: number): Promise<string[]> {
+    const rows = await this.db.all<{ title: string }>(sql`
+      SELECT t.title FROM (
+        SELECT coalesce(nullif(ch.heading, ''), ch.locator->>'section_title', ch.locator->>'unit_title') AS title,
+               min(ch.source_id) AS s, min(ch.id) AS i
+        FROM ai_content_chunks ch
+        LEFT JOIN lessons l ON l.id = ch.lesson_id
+        WHERE ${this.scopeFilter(scope, courseId, [lessonId])} AND ch.lesson_id = ${lessonId}
+        GROUP BY 1
+      ) t
+      WHERE t.title IS NOT NULL AND length(t.title) BETWEEN 3 AND 60
+      ORDER BY t.s, t.i
+      LIMIT ${limit}
+    `);
+    return rows.map((r) => r.title);
+  }
+
+  /**
+   * The course outline for broad questions: module and lesson titles in
+   * course order, only for `lessonIds` (what the learner may open, or every
+   * live lesson in the admin preview), live lessons in live modules, never a
+   * graded test or quiz lesson. Titles only: the outline is never cited.
+   */
+  async courseOutline(scope: OrgScope, courseId: number, lessonIds: number[]): Promise<OutlineLesson[]> {
+    if (!lessonIds.length) return [];
+    const rows = await this.db.all<OutlineLesson>(sql`
+      SELECT l.id, l.title, cm.id AS module_id, cm.title AS module_title
+      FROM lessons l JOIN course_modules cm ON cm.id = l.module_id
+      WHERE l.course_id = ${courseId} AND cm.course_id = ${courseId}
+        AND l.id IN (${sql.join(lessonIds.map((id) => sql`${id}`), sql`, `)})
+        AND l.is_active = 1 AND cm.is_active = 1 AND l.content_type IS DISTINCT FROM 'quiz'
+        AND ${contentScope('l', scope)}
+      ORDER BY cm.sort_order, cm.created_at, l.sort_order, l.created_at
+    `);
+    return rows.map((r) => ({ ...r, id: Number(r.id), module_id: Number(r.module_id) }));
+  }
+
+  /**
+   * Where every chunk of these lessons sits, without its text, in document
+   * order per lesson (source, then chunk). Broad questions sample from this,
+   * then read only the chosen chunks' text.
+   */
+  async chunkIndex(scope: OrgScope, courseId: number, lessonIds: number[]): Promise<ChunkMeta[]> {
+    if (!lessonIds.length) return [];
+    const rows = await this.db.all<ChunkMeta>(sql`
+      SELECT ch.id, ch.lesson_id, ch.source_id, ch.heading,
+             coalesce(ch.locator->>'heading_anchor_id', ch.locator->>'section_title', ch.locator->>'unit_index') AS section,
+             (length(ch.chunk_text) + 3) / 4 AS tokens
+      FROM ai_content_chunks ch
+      LEFT JOIN lessons l ON l.id = ch.lesson_id
+      WHERE ${this.scopeFilter(scope, courseId, lessonIds)} AND ch.lesson_id IS NOT NULL
+      ORDER BY ch.lesson_id, ch.source_id, ch.id
+    `);
+    return rows.map((r) => ({ ...r, id: Number(r.id), lesson_id: Number(r.lesson_id), source_id: Number(r.source_id), tokens: Number(r.tokens) }));
+  }
+
+  /** The chosen chunks' rows, re-checked against the same scope. Order is the caller's. */
+  async chunksByIds(scope: OrgScope, courseId: number, lessonIds: number[], ids: number[]): Promise<ChunkHit[]> {
+    if (!ids.length) return [];
+    const rows = await this.db.all<ChunkHit>(sql`
+      SELECT ch.id, ch.lesson_id, l.public_id AS lesson_public_id, l.title AS lesson_title,
+             ch.asset_ref, ch.content_type, ch.locator, ch.heading, ch.chunk_text, ch.suspicious,
+             0 AS score
+      FROM ai_content_chunks ch
+      LEFT JOIN lessons l ON l.id = ch.lesson_id
+      WHERE ${this.scopeFilter(scope, courseId, lessonIds)}
+        AND ch.id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})
+    `);
+    const byId = new Map(rows.map((r) => [Number(r.id), { ...r, id: Number(r.id), score: 0 }]));
+    return ids.map((id) => byId.get(id)).filter((x): x is ChunkHit => !!x);
   }
 
   /**
