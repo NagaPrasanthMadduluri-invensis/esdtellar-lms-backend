@@ -127,6 +127,60 @@ describe('reports and analytics', () => {
       await adminA.get('/api/admin/analytics').query({ granularity: 'daily' }).expect(400);
     });
 
+    it('records the dashboard figures nightly and serves them back as levels per period (0127, 2026-12-13)', async () => {
+      const { DatabaseService } = await import('@/database/database.service');
+      const { AnalyticsService } = await import('@/modules/reports/analytics.service');
+      const { OrganizationsService } = await import('@/modules/organizations/organizations.service');
+      const { KpiSnapshotsRepository } = await import('@/modules/kpi-snapshots/kpi-snapshots.repository');
+      const { KpiSnapshotsService } = await import('@/modules/kpi-snapshots/kpi-snapshots.service');
+      const job = new KpiSnapshotsService(
+        new KpiSnapshotsRepository(app.get(DatabaseService)),
+        app.get(AnalyticsService),
+        app.get(OrganizationsService),
+      );
+      const day = localDay(new Date());
+      const { recorded, failed } = await job.recordAll();
+      expect(failed).toBe(0);
+      expect(recorded).toBeGreaterThanOrEqual(2);
+      // Today's row equals the dashboard tile it is the history of; a second run overwrites.
+      await job.recordAll();
+      const head = (await adminA.get('/api/admin/dashboard').expect(200)).body.headline;
+      const rows = await dbQuery(
+        'SELECT completion_rate, in_progress, overdue, total_learners FROM org_kpi_snapshots WHERE organization_id = $1 AND day = $2::date',
+        [fx.A.id, day],
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        completion_rate: head.completionRate, in_progress: head.inProgress,
+        overdue: head.overdue, total_learners: head.totalLearners,
+      });
+      // The platform organization is never recorded.
+      expect(await dbQuery('SELECT 1 FROM org_kpi_snapshots s JOIN organizations o ON o.id = s.organization_id WHERE o.is_platform')).toHaveLength(0);
+
+      // An older record in an earlier month: the month shows its LAST stored day; a month with none is null.
+      const lastMonthEnd = `${day.slice(0, 7)}-01`;
+      await dbQuery(
+        `INSERT INTO org_kpi_snapshots (organization_id, day, total_learners, completion_rate, in_progress, overdue)
+         VALUES ($1, ($2::date - 20), 5, 11, 3, 7), ($1, ($2::date - 1), 5, 22, 4, 9)
+         ON CONFLICT DO NOTHING`,
+        [fx.A.id, lastMonthEnd],
+      );
+      const r = await adminA.get('/api/admin/analytics').query({ granularity: 'monthly' }).expect(200);
+      const { periods, series } = r.body;
+      for (const s of ['completionRate', 'inProgress', 'overdue']) expect(series[s]).toHaveLength(periods.length);
+      const now = periods.length - 1;
+      expect(periods[now].key).toBe(day.slice(0, 7));
+      expect(series.completionRate[now]).toBe(head.completionRate);
+      expect(series.overdue[now]).toBe(head.overdue);
+      expect(series.completionRate[now - 1]).toBe(22);
+      expect(series.overdue[now - 1]).toBe(9);
+      expect(series.inProgress.slice(0, Math.max(0, now - 2)).every((v: number | null) => v === null)).toBe(true);
+
+      // Org B never sees org A's records.
+      const b = await adminB.get('/api/admin/analytics').query({ granularity: 'monthly' }).expect(200);
+      expect(b.body.series.completionRate.at(-2)).not.toBe(22);
+    });
+
     it('says the trend is insufficient with fewer than three periods of hours, and sufficient once there are three', async () => {
       // Org B: no learning at all yet -> not a trend.
       const before = await adminB.get('/api/admin/analytics').query({ granularity: 'monthly' }).expect(200);

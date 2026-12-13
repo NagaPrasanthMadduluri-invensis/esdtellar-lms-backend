@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { NotFoundException } from '@nestjs/common';
 
 import type { OrgScope } from '@/database/org-scope';
+import { kpiSeries } from '@/modules/kpi-snapshots/kpi-series';
 import { OrgOptionsService } from '@/modules/org-options/org-options.service';
 import { LearningHoursService } from '@/modules/learning-hours/learning-hours.service';
 import { NotificationsService } from '@/modules/notifications/notifications.service';
@@ -213,8 +214,15 @@ export class InsightsService {
   // ═══════════════════════════ ANALYTICS ═══════════════════════════════
 
   async analytics(scope: OrgScope, granularity: Granularity, fullHistory = false) {
-    const extent = await this.repository.activityExtent(scope);
-    const periods = buildPeriods(granularity, extent.first, extent.last, undefined, fullHistory);
+    const [extent, kpiRows] = await Promise.all([
+      this.repository.activityExtent(scope),
+      this.repository.kpiSnapshots(scope),
+    ]);
+    /* A nightly record is a reading of the org too: the axis reaches the last
+       one even when nobody learned since, so the latest level is on it. */
+    const lastKpi = kpiRows.at(-1)?.day ?? null;
+    const last = [extent.last, lastKpi].filter((d): d is string => !!d).sort().at(-1) ?? null;
+    const periods = buildPeriods(granularity, extent.first ?? lastKpi, last, undefined, fullHistory);
     /* WEEKS ARE QUERIED AT THEIR OWN UNIT. Every coarser granularity folds
        monthly rows — one query shape, and a quarter that cannot disagree
        with the sum of its own months (§10.12). A week straddles two months,
@@ -309,6 +317,10 @@ export class InsightsService {
         learnersJoined: this.series(periods, joinedSeries),
         learnersActive: this.series(periods, activeSeries),
         certificates: this.series(periods, certSeries),
+        /* Levels, not counts: each period's last nightly record (0127), null
+           where none was stored yet. History starts the day the worker first
+           ran; nothing earlier can be rebuilt. */
+        ...kpiSeries(periods, kpiRows, granularity),
         modes: modeSeries.map((m) => ({ name: m.mode, data: m.data.map(round1) })),
         types: typeSeries.map((t) => ({ name: t.type, data: t.data.map(round1) })),
       },

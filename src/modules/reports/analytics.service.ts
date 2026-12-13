@@ -112,6 +112,22 @@ export class AnalyticsService {
     return this.repository.learnerStats(scope, this.thisMonth, this.lastMonth);
   }
 
+  /**
+   * The four "today" figures of the dashboard headline, from the same
+   * snapshot `dashboard()` reads, so a nightly record cannot disagree with
+   * the tile it is the history of. The worker stores these per day
+   * (`org_kpi_snapshots`, 0127) because none of them can be rebuilt later.
+   */
+  async headlineFigures(scope: OrgScope) {
+    const { counts, total, overdueCourses } = await this.snapshot(scope);
+    return {
+      totalLearners: total,
+      completionRate: total ? Math.round((counts.completed / total) * 100) : 0,
+      inProgress: counts.inProgress,
+      overdue: overdueCourses,
+    };
+  }
+
   async dashboard(scope: OrgScope) {
     const [raw, recentUsers, recentAttempts, snap, certificates] = await Promise.all([
       this.repository.dashboardCounts(scope),

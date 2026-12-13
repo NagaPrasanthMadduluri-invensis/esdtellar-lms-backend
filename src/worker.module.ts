@@ -9,6 +9,7 @@ import { EmailModule } from './modules/email/email.module';
 import { PgBossService } from './modules/email/queue/pg-boss.service';
 import { RemindersModule } from './modules/reminders/reminders.module';
 import { RetentionModule } from './modules/retention/retention.module';
+import { KpiSnapshotsModule } from './modules/kpi-snapshots/kpi-snapshots.module';
 import { AlertsModule } from './modules/alerts/alerts.module';
 import { TutorIngestWorkerModule } from './modules/ai-tutor/ingest/tutor-ingest-worker.module';
 
@@ -47,6 +48,9 @@ import { TutorIngestWorkerModule } from './modules/ai-tutor/ingest/tutor-ingest-
     RemindersModule,
     // The data-retention sweep (PDPA #7), scheduled by PgBossService.
     RetentionModule,
+    // Nightly dashboard figures per org (0127). Pulls ReportsModule's graph
+    // into the worker: the cost of reusing the ONE headline calculation.
+    KpiSnapshotsModule,
     // Heartbeat, API health check and incident clocks for Cliq alerts (§10.50).
     AlertsModule,
     /*

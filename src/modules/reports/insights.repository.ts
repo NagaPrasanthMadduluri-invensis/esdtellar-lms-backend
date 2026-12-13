@@ -170,6 +170,19 @@ export class InsightsRepository {
 
   // ───────────────────────── Analytics: time series ─────────────────────
 
+  /**
+   * The stored daily dashboard figures (0127), oldest first. Written nightly by
+   * the worker; the only history completion rate, in progress and overdue have.
+   */
+  async kpiSnapshots(scope: OrgScope) {
+    return this.db.all<{ day: string; completion_rate: number; in_progress: number; overdue: number }>(sql`
+      SELECT s.day::text AS day, s.completion_rate, s.in_progress, s.overdue
+      FROM org_kpi_snapshots s
+      WHERE ${orgScope('s', scope)}
+      ORDER BY s.day
+    `);
+  }
+
   /** Earliest and latest activity, so the period axis matches the real data. */
   async activityExtent(scope: OrgScope): Promise<{ first: string | null; last: string | null }> {
     const rows = await this.db.all<{ first: string | null; last: string | null }>(sql`

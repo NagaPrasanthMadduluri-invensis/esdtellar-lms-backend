@@ -12,6 +12,7 @@ import { EmailFailureAlertsService } from '@/modules/reminders/email-failure-ale
 import { PasswordResetService } from '@/modules/auth/password-reset.service';
 import { WorkerWatchService } from '@/modules/alerts/watchdog.service';
 import { RetentionService } from '@/modules/retention/retention.service';
+import { KpiSnapshotsService } from '@/modules/kpi-snapshots/kpi-snapshots.service';
 import {
   TUTOR_INGEST_QUEUE,
   TUTOR_RECONCILE_QUEUE,
@@ -69,6 +70,7 @@ export class PgBossService implements OnModuleInit, OnApplicationShutdown {
     private readonly failureAlerts: EmailFailureAlertsService,
     private readonly passwordReset: PasswordResetService,
     private readonly retention: RetentionService,
+    private readonly kpiSnapshots: KpiSnapshotsService,
     /** Heartbeat, API health check and incident clocks for the Cliq alerts (§10.50). */
     private readonly watch: WorkerWatchService,
     /** AI tutor ingestion: the first on-demand queue (v2 docs/ai-tutor/02 §1). */
@@ -108,12 +110,13 @@ export class PgBossService implements OnModuleInit, OnApplicationShutdown {
     await this.registerFailureAlerts();
     await this.registerWelcomeReconcile();
     await this.registerRetentionSweep();
+    await this.registerKpiSnapshots();
     await this.registerWatch();
     await this.registerTutorIngest();
 
     this.logger.log(
       'Worker started — email drain every minute, due-today at 08:00 and ' +
-        'due-soon at 09:00 UTC, prune at 03:00 UTC, retention sweep at 04:00 UTC.',
+        'due-soon at 09:00 UTC, prune at 03:00 UTC, retention sweep at 04:00 UTC, KPI snapshots at 18:20 UTC.',
     );
   }
 
@@ -258,6 +261,28 @@ export class PgBossService implements OnModuleInit, OnApplicationShutdown {
     await boss.schedule(queue, '0 4 * * *', undefined, {
       singletonKey: 'retention-sweep',
     });
+  }
+
+  /**
+   * Dashboard figures per organization, once a day (0127; v2 dashboard
+   * trends). 18:20 UTC is 23:50 India: the record is where the India day
+   * ended. Also sent once at start, so the first point exists the day it ships
+   * rather than the next night; a second run the same day only overwrites.
+   */
+  private async registerKpiSnapshots(): Promise<void> {
+    const boss = this.boss!;
+    const queue = 'kpi-snapshots';
+    await boss.createQueue(queue);
+    await boss.work(queue, async () => {
+      try {
+        const { recorded, failed } = await this.kpiSnapshots.recordAll();
+        this.logger.log(`KPI snapshots: ${recorded} organizations recorded, ${failed} failed.`);
+      } catch (error) {
+        this.logger.warn(`${queue} failed: ${String(error)}`);
+      }
+    });
+    await boss.schedule(queue, '20 18 * * *', undefined, { singletonKey: queue });
+    await boss.send(queue, {}, { singletonKey: `${queue}-boot` });
   }
 
   /**

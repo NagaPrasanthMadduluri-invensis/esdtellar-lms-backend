@@ -99,3 +99,6 @@ export * from './due-date-extensions.schema';
 
 /** My progress shared with a manager, for a date range (0100). */
 export * from './progress-shares.schema';
+
+/** Daily dashboard figures per organization, for trends (0127). */
+export * from './kpi-snapshots.schema';
