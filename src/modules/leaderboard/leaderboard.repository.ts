@@ -3,6 +3,7 @@ import { courseCompletedAtSql } from '@/modules/journeys/course-complete.sql';
 import { sql, type SQL } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
+import { learningDaysSql } from '@/modules/learning-hours/learning-days.sql';
 import { indiaDaySql, indiaDayStartSql, indiaMonthSql } from '@/database/india-time';
 import { orgScope, type OrgScope } from '@/database/org-scope';
 import { pointEventsSql } from '@/modules/leaderboard/point-events.sql';
@@ -238,17 +239,7 @@ export class LeaderboardRepository {
    */
   async activityDays(scope: OrgScope, sinceDays: number): Promise<ActivityDayRow[]> {
     return this.db.all<ActivityDayRow>(sql`
-      SELECT DISTINCT d.user_id, d.day::text AS day FROM (
-        SELECT c.user_id, ${indiaDaySql(sql`c.completed_at`)} AS day
-        FROM user_lesson_completions c
-        WHERE ${orgScope('c', scope)}
-          AND c.completed_at >= now() - (${sinceDays} || ' days')::interval
-        UNION
-        SELECT a.user_id, ${indiaDaySql(sql`a.submitted_at`)} AS day
-        FROM user_assessment_attempts a
-        WHERE ${orgScope('a', scope)}
-          AND a.submitted_at >= now() - (${sinceDays} || ' days')::interval
-      ) d
+      SELECT DISTINCT d.user_id, d.day::text AS day FROM (${learningDaysSql(scope, sinceDays)}) d
       JOIN users u ON u.id = d.user_id AND u.role = 'learner' AND u.is_active = 1
         AND ${orgScope('u', scope)}
     `);

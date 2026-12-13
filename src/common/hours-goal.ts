@@ -52,20 +52,55 @@ export function weekBounds(now: Date): { start: string; end: string } {
 }
 
 /**
- * The weekly pace that matches the organisation's yearly goal (owner,
- * 2026-12-08): yearly hours over 52 weeks, in minutes, rounded to 5 and at
- * least 5. 30 h a year is 35 min a week. Null when the organisation set no
- * goal: the 120 h default is not a target anyone chose, so it is never offered.
+ * Working weeks in a year: 52 less about six weeks of leave and public
+ * holidays (owner, 2026-12-13). The weekly pace is set over these, so a year
+ * with normal leave still reaches the goal.
+ */
+export const WORKING_WEEKS_PER_YEAR = 46;
+
+/**
+ * The weekly pace that matches the organisation's yearly goal: yearly hours
+ * over 46 working weeks, in minutes, rounded UP to 5 and at least 5. 30 h a
+ * year is 40 min a week. Null when the organisation set no goal: the 120 h
+ * default is not a target anyone chose, so it is never offered.
+ *
+ * Owner, 2026-12-13: this pace is REQUIRED, not a suggestion. It is every
+ * learner's minimum weekly goal; a learner may aim higher, never lower.
  */
 export function orgWeeklyPaceMinutes(stored: number | null | undefined): number | null {
   const n = Number(stored);
   if (!Number.isFinite(n) || n <= 0) return null;
-  return Math.max(5, Math.round((n * 60) / 52 / 5) * 5);
+  return Math.max(5, Math.ceil((n * 60) / WORKING_WEEKS_PER_YEAR / 5) * 5);
 }
 
-/** A weekly goal a learner may save: one of the four, or the org pace. */
+/**
+ * The weekly goals a learner may choose. Without an organisation goal: the
+ * four standard ones. With one: the organisation pace first, then only goals
+ * ABOVE it, at least two, so there is always a stretch to aim for.
+ */
+export function weeklyGoalOptions(orgPace: number | null): number[] {
+  if (orgPace === null) return [...WEEKLY_GOAL_OPTIONS];
+  const above = [...WEEKLY_GOAL_OPTIONS, 240].filter((v) => v > orgPace);
+  const r15 = (v: number) => Math.ceil(v / 15) * 15;
+  for (const extra of [r15(orgPace * 1.5), r15(orgPace * 2)]) {
+    if (above.length >= 2) break;
+    if (extra > orgPace && !above.includes(extra)) above.push(extra);
+  }
+  return [orgPace, ...above.sort((a, b) => a - b).slice(0, 3)];
+}
+
+/**
+ * The goal that applies this week: the learner's own choice, lifted to the
+ * organisation pace when it is lower or unset. Null only when neither exists.
+ */
+export function effectiveWeeklyGoal(chosen: number | null, orgPace: number | null): number | null {
+  if (orgPace === null) return chosen;
+  return chosen !== null && chosen > orgPace ? chosen : orgPace;
+}
+
+/** A weekly goal a learner may save: one of `weeklyGoalOptions`, never below the org pace. */
 export function isAllowedWeeklyGoal(value: unknown, orgPace: number | null): boolean {
-  return isWeeklyGoalOption(value) || (orgPace !== null && Number(value) === orgPace);
+  return weeklyGoalOptions(orgPace).includes(Number(value));
 }
 
 /** Hours either side of an even pace that still count as "on track". */
@@ -122,4 +157,56 @@ export function yearGoalProgress(goalHours: number, hours: number, now: Date) {
     catch_up_minutes_per_week: catchUp,
     projected_date: projected,
   };
+}
+
+export type WeeklyStreakStatus = 'active' | 'paused' | 'none';
+
+/**
+ * Weeks in a row on target (owner, 2026-12-13), replacing the daily streak on
+ * Home: employees learn around their work, so a week is the fair unit, and a
+ * weekend or a day of leave never breaks it.
+ *
+ * A week counts when its minutes reach `target` (the same minutes the weekly
+ * goal counts: lessons, video watched, SCORM time, sessions). With no target
+ * at all, any learning counts. The running week adds one once it is met and
+ * never breaks the streak while it is still running. ONE missed week pauses
+ * the streak (kept, not grown); a SECOND missed week in a row ends it.
+ *
+ * The target is today's goal applied to past weeks too: a goal history is not
+ * stored, and judging old weeks by today's goal is the stricter reading.
+ *
+ * minutesByWeek: week start (`YYYY-MM-DD`, Monday) to minutes.
+ */
+export function weeklyStreak(
+  minutesByWeek: Map<string, number>,
+  target: number | null,
+  now: Date,
+  maxWeeks = 104,
+): { weeks: number; status: WeeklyStreakStatus; this_week_met: boolean; target_minutes: number } {
+  const need = target && target > 0 ? target : 1;
+  const { start } = weekBounds(now);
+  const met = (weekStart: string) => (minutesByWeek.get(weekStart) ?? 0) >= need;
+  const back = (iso: string) => {
+    const [y, m, d] = iso.split('-').map(Number);
+    const t = new Date(y, m - 1, d - 7);
+    return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+  };
+  const thisWeekMet = met(start);
+  let weeks = thisWeekMet ? 1 : 0;
+  let misses = 0;
+  let lastFullMissed = false;
+  let cursor = back(start);
+  for (let i = 0; i < maxWeeks; i++, cursor = back(cursor)) {
+    if (met(cursor)) {
+      weeks += 1;
+      misses = 0;
+    } else {
+      if (i === 0) lastFullMissed = true;
+      misses += 1;
+      if (misses >= 2) break;
+    }
+  }
+  const status: WeeklyStreakStatus =
+    weeks === 0 ? 'none' : lastFullMissed && !thisWeekMet ? 'paused' : 'active';
+  return { weeks, status, this_week_met: thisWeekMet, target_minutes: need };
 }

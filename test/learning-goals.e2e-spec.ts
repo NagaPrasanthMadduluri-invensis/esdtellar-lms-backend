@@ -11,6 +11,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 
 import { createTestApp } from './app';
 import { dbQuery, fixtures, newPerson, signIn, type Agent } from './helpers';
+import { makeCourse } from './support/6';
 
 describe('learning goals', () => {
   let app: NestExpressApplication;
@@ -66,7 +67,7 @@ describe('learning goals', () => {
 
       const goal = (await learnerA.get('/api/learner/goal').expect(200)).body;
       expect(goal.organization_goal).toEqual({
-        yearly: 240, monthly: 20, year: new Date().getFullYear(), is_set: true, weekly_pace_minutes: 275,
+        yearly: 240, monthly: 20, year: new Date().getFullYear(), is_set: true, weekly_pace_minutes: 315,
       });
     });
 
@@ -135,15 +136,49 @@ describe('learning goals', () => {
       await dbQuery('UPDATE users SET weekly_goal_minutes = NULL WHERE id = $1', [fx.A.learner.id]);
     });
 
-    it('offers the weekly pace that matches 30 h a year (35 min) and recommends it', async () => {
+    it('makes the pace for 30 h a year (40 min, over 46 working weeks) every learner\'s minimum goal (owner 2026-12-13)', async () => {
+      await dbQuery('UPDATE users SET weekly_goal_minutes = NULL WHERE id = $1', [fx.A.learner.id]);
       await adminA.patch('/api/admin/organization').send({ yearly_hours_goal: 30 }).expect(200);
       const { weekly_goal, organization_goal } = (await learnerA.get('/api/learner/goal').expect(200)).body;
-      expect(weekly_goal.org_pace_minutes).toBe(35);
+      expect(weekly_goal.org_pace_minutes).toBe(40);
       expect(weekly_goal.org_yearly_hours).toBe(30);
-      expect(weekly_goal.recommended).toBe(35);
-      expect(organization_goal).toMatchObject({ is_set: true, weekly_pace_minutes: 35 });
-      const set = (await learnerA.put('/api/learner/goal').send({ minutes: 35 }).expect(200)).body.weekly_goal;
-      expect(set.goal_minutes).toBe(35);
+      expect(weekly_goal.working_weeks).toBe(46);
+      expect(weekly_goal.recommended).toBe(40);
+      expect(organization_goal).toMatchObject({ is_set: true, weekly_pace_minutes: 40 });
+      // No goal of their own: the organisation pace applies.
+      expect(weekly_goal).toMatchObject({ goal_minutes: 40, chosen_minutes: null, goal_source: 'organisation' });
+      // Only the pace and goals above it are offered; below is refused.
+      expect(weekly_goal.options[0]).toBe(40);
+      expect(weekly_goal.options.slice(1).every((m: number) => m > 40)).toBe(true);
+      await learnerA.put('/api/learner/goal').send({ minutes: 30 }).expect(400);
+      // A learner may aim higher, and that is their goal.
+      const up = (await learnerA.put('/api/learner/goal').send({ minutes: 120 }).expect(200)).body.weekly_goal;
+      expect(up).toMatchObject({ goal_minutes: 120, chosen_minutes: 120, goal_source: 'learner' });
+      // A lower goal saved before the organisation set one is lifted to the pace.
+      await dbQuery('UPDATE users SET weekly_goal_minutes = 30 WHERE id = $1', [fx.A.learner.id]);
+      const lifted = (await learnerA.get('/api/learner/goal').expect(200)).body.weekly_goal;
+      expect(lifted).toMatchObject({ goal_minutes: 40, chosen_minutes: 30, goal_source: 'organisation' });
+      const set = (await learnerA.put('/api/learner/goal').send({ minutes: 40 }).expect(200)).body.weekly_goal;
+      expect(set.goal_minutes).toBe(40);
+      // Weeks in a row on that goal ride along.
+      expect(set.streak).toEqual(expect.objectContaining({ target_minutes: 40, this_week_met: expect.any(Boolean) }));
+      expect(['active', 'paused', 'none']).toContain(set.streak.status);
+      const dash = (await learnerA.get('/api/learner/dashboard').expect(200)).body;
+      expect(dash.weekly_goal.streak).toEqual(set.streak);
+    });
+
+    it('counts watching part of a video as a learning day and as weekly minutes (owner 2026-12-13)', async () => {
+      const person = await newPerson(adminA, fx.A);
+      const course = await makeCourse(adminA, [person.id]);
+      await dbQuery(
+        'INSERT INTO lesson_video_progress (organization_id, user_id, lesson_id, watched_seconds, updated_at) VALUES ($1, $2, $3, 600, now())',
+        [fx.A.id, person.id, course.lessonId],
+      );
+      const me = await signIn(app, person);
+      const dash = (await me.get('/api/learner/dashboard').expect(200)).body;
+      expect(dash.learned_today).toBe(true);
+      expect(dash.streak).toBeGreaterThanOrEqual(1);
+      expect(dash.weekly_goal.minutes_this_week).toBeGreaterThanOrEqual(10);
     });
 
     it('sends this year against the goal, on the goal route and on Home', async () => {
@@ -156,13 +191,13 @@ describe('learning goals', () => {
       expect(dash.year_goal).toEqual(year_goal);
     });
 
-    it('another organisation without a goal gets no pace and no year row, and may not save 35', async () => {
+    it('another organisation without a goal gets no pace and no year row, and may not save 40', async () => {
       const b = (await learnerB.get('/api/learner/goal').expect(200)).body;
       expect(b.weekly_goal.org_pace_minutes).toBeNull();
       expect(b.weekly_goal.recommended).toBe(120);
       expect(b.year_goal).toBeNull();
       expect(b.organization_goal.is_set).toBe(false);
-      await learnerB.put('/api/learner/goal').send({ minutes: 35 }).expect(400);
+      await learnerB.put('/api/learner/goal').send({ minutes: 40 }).expect(400);
     });
 
     it('clearing the organisation goal hides the year row again', async () => {
@@ -170,7 +205,7 @@ describe('learning goals', () => {
       const a = (await learnerA.get('/api/learner/goal').expect(200)).body;
       expect(a.year_goal).toBeNull();
       expect(a.weekly_goal.org_pace_minutes).toBeNull();
-      await learnerA.put('/api/learner/goal').send({ minutes: 35 }).expect(400);
+      await learnerA.put('/api/learner/goal').send({ minutes: 40 }).expect(400);
     });
   });
 

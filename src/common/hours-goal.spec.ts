@@ -1,5 +1,6 @@
 import {
   DEFAULT_YEARLY_HOURS_GOAL,
+  effectiveWeeklyGoal,
   isAllowedWeeklyGoal,
   isWeeklyGoalOption,
   monthlyGoalFromYearly,
@@ -7,6 +8,9 @@ import {
   weekBounds,
   yearGoalProgress,
   yearlyGoal,
+  weeklyGoalOptions,
+  weeklyStreak,
+  WORKING_WEEKS_PER_YEAR,
 } from './hours-goal';
 
 describe('hours-goal', () => {
@@ -40,14 +44,64 @@ describe('hours-goal', () => {
     expect(weekBounds(new Date(2027, 0, 1))).toEqual({ start: '2026-12-28', end: '2027-01-04' });
   });
 
-  it('matches the organisation pace: 30 h a year is 35 min a week; unset is null', () => {
-    expect(orgWeeklyPaceMinutes(30)).toBe(35);
-    expect(orgWeeklyPaceMinutes(120)).toBe(140);
+  it('sets the organisation pace over 46 working weeks, rounded up to 5: 30 h a year is 40 min a week; unset is null', () => {
+    expect(WORKING_WEEKS_PER_YEAR).toBe(46);
+    expect(orgWeeklyPaceMinutes(30)).toBe(40);
+    expect(orgWeeklyPaceMinutes(120)).toBe(160);
     expect(orgWeeklyPaceMinutes(1)).toBe(5);
     expect(orgWeeklyPaceMinutes(null)).toBeNull();
-    expect(isAllowedWeeklyGoal(35, 35)).toBe(true);
+  });
+
+  it('never lets a learner choose below the organisation pace, and always offers a stretch (owner 2026-12-13)', () => {
+    expect(weeklyGoalOptions(null)).toEqual([30, 60, 120, 180]);
+    expect(weeklyGoalOptions(40)).toEqual([40, 60, 120, 180]);
+    expect(weeklyGoalOptions(160)).toEqual([160, 180, 240]);
+    expect(weeklyGoalOptions(240)[0]).toBe(240);
+    expect(weeklyGoalOptions(240).length).toBeGreaterThanOrEqual(3);
+    expect(weeklyGoalOptions(240).slice(1).every((v) => v > 240)).toBe(true);
+    expect(isAllowedWeeklyGoal(40, 40)).toBe(true);
+    expect(isAllowedWeeklyGoal(30, 40)).toBe(false);
     expect(isAllowedWeeklyGoal(35, null)).toBe(false);
     expect(isAllowedWeeklyGoal(60, null)).toBe(true);
+  });
+
+  it('applies the organisation pace when the learner chose less or nothing', () => {
+    expect(effectiveWeeklyGoal(null, 40)).toBe(40);
+    expect(effectiveWeeklyGoal(30, 40)).toBe(40);
+    expect(effectiveWeeklyGoal(120, 40)).toBe(120);
+    expect(effectiveWeeklyGoal(60, null)).toBe(60);
+    expect(effectiveWeeklyGoal(null, null)).toBeNull();
+  });
+
+  describe('weekly streak', () => {
+    const sun = new Date(2026, 11, 13); // Sunday; this week starts Mon 7 Dec
+    const w = (entries: [string, number][]) => new Map(entries);
+
+    it('counts weeks on target, the running week only once met', () => {
+      const m = w([['2026-11-23', 60], ['2026-11-30', 45], ['2026-12-07', 10]]);
+      expect(weeklyStreak(m, 40, sun)).toEqual({ weeks: 2, status: 'active', this_week_met: false, target_minutes: 40 });
+      m.set('2026-12-07', 40);
+      expect(weeklyStreak(m, 40, sun).weeks).toBe(3);
+    });
+
+    it('a weekend never breaks it: a week is the unit', () => {
+      expect(weeklyStreak(w([['2026-12-07', 50]]), 40, sun).weeks).toBe(1);
+    });
+
+    it('one missed week pauses, two missed weeks end it', () => {
+      // last full week (30 Nov) missed, the two before met
+      const paused = weeklyStreak(w([['2026-11-16', 50], ['2026-11-23', 50], ['2026-11-30', 5]]), 40, sun);
+      expect(paused).toMatchObject({ weeks: 2, status: 'paused' });
+      // met again this week: the pause is over and the streak grows
+      expect(weeklyStreak(w([['2026-11-16', 50], ['2026-11-23', 50], ['2026-12-07', 45]]), 40, sun)).toMatchObject({ weeks: 3, status: 'active' });
+      // two missed in a row before the old run: it is gone
+      expect(weeklyStreak(w([['2026-11-16', 50]]), 40, sun)).toMatchObject({ weeks: 0, status: 'none' });
+    });
+
+    it('below target is not on target; with no goal any learning counts', () => {
+      expect(weeklyStreak(w([['2026-11-30', 39]]), 40, sun).weeks).toBe(0);
+      expect(weeklyStreak(w([['2026-11-30', 1]]), null, sun)).toMatchObject({ weeks: 1, target_minutes: 1 });
+    });
   });
 
   it('places this year against an even pace', () => {

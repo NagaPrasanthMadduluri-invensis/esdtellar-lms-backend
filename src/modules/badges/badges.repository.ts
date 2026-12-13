@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
+import { learningDaysSql } from '@/modules/learning-hours/learning-days.sql';
 import { indiaDaySql } from '@/database/india-time';
 import { orgScope, type OrgScope } from '@/database/org-scope';
 import { finishedEarlySql } from '@/modules/leaderboard/point-events.sql';
@@ -147,21 +148,13 @@ export class BadgesRepository {
   }
 
   /**
-   * The distinct days this learner completed a lesson or submitted an
-   * assessment in the last `sinceDays` days: the learning streak's input,
+   * The distinct days this learner learned (`learningDaysSql`) in the last
+   * `sinceDays` days: the learning streak's input,
    * the same definition as Home's streak (`LearnerRepository.activityDates`).
    */
   async activityDays(scope: OrgScope, userId: number, sinceDays: number): Promise<string[]> {
     const rows = await this.db.all<{ day: string }>(sql`
-      SELECT DISTINCT day::text AS day FROM (
-        SELECT ${indiaDaySql(sql`c.completed_at`)} AS day FROM user_lesson_completions c
-        WHERE c.user_id = ${userId} AND ${orgScope('c', scope)}
-          AND c.completed_at >= now() - (${sinceDays} || ' days')::interval
-        UNION
-        SELECT ${indiaDaySql(sql`a.submitted_at`)} AS day FROM user_assessment_attempts a
-        WHERE a.user_id = ${userId} AND ${orgScope('a', scope)}
-          AND a.submitted_at >= now() - (${sinceDays} || ' days')::interval
-      ) d
+      SELECT DISTINCT day::text AS day FROM (${learningDaysSql(scope, sinceDays, userId)}) d
     `);
     return rows.map((r) => String(r.day));
   }

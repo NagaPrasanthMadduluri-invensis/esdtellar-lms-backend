@@ -4,6 +4,7 @@ import { Injectable } from '@nestjs/common';
 import { and, eq, sql } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
+import { learningDaysSql } from '@/modules/learning-hours/learning-days.sql';
 import { indiaDaySql, indiaDaysWindowSql, indiaMonthSql } from '@/database/india-time';
 import { contentScope, orgScope, type OrgScope } from '@/database/org-scope';
 import { organizations, userCourseAssignments, userLessonCompletions, users } from '@/database/schema';
@@ -222,24 +223,14 @@ export class LearnerRepository {
    * The peer is org-scoped (`u`), so this never names another tenant's people.
    */
   /**
-   * The distinct LOCAL days this learner did something — a lesson completion or
-   * an assessment attempt — within the window, newest first. The service folds
+   * The distinct LOCAL days this learner learned (`learningDaysSql`: a lesson,
+   * an assessment, video watched or SCORM time) within the window, newest first. The service folds
    * them into a consecutive-day streak. Timestamps are grouped in SQL by their
    * India day (`indiaDaySql`); the window keeps it to one small scan.
    */
   async activityDates(scope: OrgScope, userId: number, sinceDays: number) {
     return this.db.all<{ day: string }>(sql`
-      SELECT DISTINCT day::text AS day FROM (
-        SELECT ${indiaDaySql(sql`c.completed_at`)} AS day
-        FROM user_lesson_completions c
-        WHERE c.user_id = ${userId} AND ${orgScope('c', scope)}
-          AND c.completed_at >= now() - (${sinceDays} || ' days')::interval
-        UNION
-        SELECT ${indiaDaySql(sql`a.submitted_at`)} AS day
-        FROM user_assessment_attempts a
-        WHERE a.user_id = ${userId} AND ${orgScope('a', scope)}
-          AND a.submitted_at >= now() - (${sinceDays} || ' days')::interval
-      ) d
+      SELECT DISTINCT day::text AS day FROM (${learningDaysSql(scope, sinceDays, userId)}) d
       ORDER BY day DESC
     `);
   }

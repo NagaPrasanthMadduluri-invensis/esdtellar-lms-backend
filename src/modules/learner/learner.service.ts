@@ -293,12 +293,15 @@ function yearlyHours(rows: LabelledPeriod[], monthlyGoal: number) {
 
 import type { ChangePasswordDto } from './dto/change-password.dto';
 import {
+  effectiveWeeklyGoal,
   isAllowedWeeklyGoal,
   monthlyGoalFromYearly,
   orgWeeklyPaceMinutes,
   RECOMMENDED_WEEKLY_GOAL,
   weekBounds,
-  WEEKLY_GOAL_OPTIONS,
+  weeklyGoalOptions,
+  weeklyStreak,
+  WORKING_WEEKS_PER_YEAR,
   yearGoalProgress,
   yearlyGoal,
 } from '@/common/hours-goal';
@@ -522,34 +525,43 @@ export class LearnerService {
   }
 
   /**
-   * The learner's own weekly goal (0099) and the minutes they have learned
-   * this week, Monday to Sunday. The minutes come from the same per-week
-   * buckets the Learning Hours page draws, so the two cannot disagree.
+   * The weekly goal (0099) and the minutes learned this week, Monday to Sunday,
+   * from the same per-week buckets the Learning Hours page draws.
+   *
+   * Owner, 2026-12-13: when the organisation set a yearly goal, its weekly pace
+   * (yearly hours over 46 working weeks) is EVERY learner's minimum. A learner
+   * with no goal, or a lower saved one, gets the pace; they may choose more.
+   * `goal_minutes` is the goal that applies; `chosen_minutes` what they saved.
+   * `streak` is weeks in a row on that goal (one missed week pauses it).
    */
   async weeklyGoal(scope: OrgScope, userId: number) {
-    const [goalMinutes, weeks, stored] = await Promise.all([
+    const [chosen, weeks, stored] = await Promise.all([
       this.repository.weeklyGoalMinutes(scope, userId),
       this.hours.learnerHoursByPeriod(scope, userId, 'week'),
       this.repository.yearlyHoursGoal(scope.organizationId),
     ]);
-    // The weekly time that matches the organisation's yearly goal (owner,
-    // 2026-12-08): offered first and recommended when the org set a goal.
     const pace = orgWeeklyPaceMinutes(stored);
-    const { start, end } = weekBounds(referenceNow());
-    const minutes = Math.round(
-      weeks.find((w) => w.period === start)?.total ?? 0,
-    );
+    const goalMinutes = effectiveWeeklyGoal(chosen, pace);
+    const now = referenceNow();
+    const { start, end } = weekBounds(now);
+    const byWeek = new Map(weeks.map((w) => [w.period, w.total]));
+    const minutes = Math.round(byWeek.get(start) ?? 0);
     return {
       goal_minutes: goalMinutes,
+      chosen_minutes: chosen,
+      // 'organisation': the pace applies (nothing higher chosen); 'learner': their own higher goal; null: no goal.
+      goal_source: goalMinutes === null ? null : pace !== null && goalMinutes === pace ? 'organisation' : 'learner',
       minutes_this_week: minutes,
       remaining_minutes: goalMinutes === null ? null : Math.max(0, goalMinutes - minutes),
       pct: goalMinutes ? Math.min(100, Math.round((minutes / goalMinutes) * 100)) : null,
       week_start: start,
       week_end: end,
-      options: [...WEEKLY_GOAL_OPTIONS],
+      options: weeklyGoalOptions(pace),
       org_pace_minutes: pace,
       org_yearly_hours: pace === null ? null : yearlyGoal(stored),
+      working_weeks: WORKING_WEEKS_PER_YEAR,
       recommended: pace ?? RECOMMENDED_WEEKLY_GOAL,
+      streak: weeklyStreak(byWeek, goalMinutes, now),
     };
   }
 
@@ -579,9 +591,9 @@ export class LearnerService {
         await this.repository.yearlyHoursGoal(scope.organizationId),
       );
       if (!isAllowedWeeklyGoal(minutes, pace)) {
-        const allowed = pace === null ? WEEKLY_GOAL_OPTIONS : [pace, ...WEEKLY_GOAL_OPTIONS];
+        const allowed = weeklyGoalOptions(pace);
         throw new BadRequestException(
-          `minutes must be one of ${allowed.join(', ')}, or null for no weekly goal`,
+          `minutes must be one of ${allowed.join(', ')}, or null for ${pace === null ? 'no weekly goal' : 'the organisation pace'}`,
         );
       }
     }
