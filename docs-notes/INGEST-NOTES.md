@@ -129,7 +129,8 @@ expressions and `${…}` templates refused), then `JSON.parse`d or base64-decode
    `courseData = deserialize(`), H5P (`h5p.json`, `content/content.json` or `H5PIntegration =`), Captivate
    (`assets/js/CPM.js`), iSpring (`data/player.js` + `data/slideN.js`), Lectora (`trivantis*.js`), a hosted-course
    launcher (≤ 6 content files, ≤ 300 characters of own text, a remote frame / redirect / `launch_url`-style
-   setting), video (an mp4 and ≤ 3 pages), else plain HTML.
+   setting), video (an mp4 and ≤ 3 pages), else plain HTML. Videos are read since reader `s4` (see "Videos
+   inside packages").
 3. Readers (`readers/*.ts`):
    - Rise: one lesson = one unit ("Lesson 3: Data privacy"), numbered as the menu shows them (section dividers
      are not lessons); blocks in array order; text fields (heading, title, paragraph, description, caption,
@@ -238,7 +239,7 @@ committed — fixtures are synthetic copies of the shapes. What the real files s
   quiz screens are dropped. When a single SCO lists no files (Tin Can golf) the package's other pages are
   read as its units. The video rule now also needs ≤ 600 characters of visible text.
 
-Not done yet (doc 08 build order 5–10): captions inside video packages; sandboxed rendering of slides drawn
+Not done yet (doc 08 build order 5–10): sandboxed rendering of slides drawn
 by package code (static picture files and narration are read since reader `s3`, see "Pictures, scans and
 narration"; classic Captivate has a reader); Captivate 12+, dominKnow, Gomo, Elucidat
 readers; deep links into a slide or SCO (needs every SCO's href stored and a player that can launch one); Rise
@@ -334,6 +335,64 @@ Not verified: real OpenRouter calls (none were made while building this; the fak
 recorded replies), real human speech and real frames, the Docker build with the static binary, R2 throughput
 and ffmpeg's reconnect behaviour against R2 itself, behaviour under the low-credit 402s seen in research
 (each part/batch then ends `failed` and is retried on later nights).
+
+#### Videos inside packages (reader s4)
+
+Code: `scorm/unit-video.ts` (finding the files), `scorm/scorm.extractor.ts` (`readVideos`), and
+`TutorIngestService.packageVideoReader` (the bridge to `TutorVideoService.read`). There is no second pipeline: a
+package's video goes through the same prepare / transcribe / frames / assemble jobs as a plain video lesson.
+
+- **Which videos**: every HTML page unit's `<video src>` / `<source src>` (quiz containers left out; hidden
+  players kept), then quoted `.mp4/.m4v/.webm/.mov` names in the page's markup and inline scripts (video.js
+  `data-setup`, JW Player / Plyr `file:` / `src:`, `<a>`, `<embed>`; `\/` and `&quot;` undone), then — only when the
+  page names none — the same in up to 8 local scripts it loads (jQuery / player libraries / SCORM wrappers
+  skipped). A name counts only if it resolves to a file in the package. A detected "video package" whose page
+  names no file gives all its video files to its first page (a unit is made when there is none). One file is read
+  once per package; at most 20 videos per package (`MAX_PACKAGE_VIDEOS`), the rest → partial. Storyline / Rise /
+  H5P videos are not looked for yet.
+- **Captions win**: the video's `<track>` (kind captions/subtitles/none), else a `.vtt/.srt` the page's player
+  config names when the page has one video, else `clip.vtt` / `clip.en.vtt` / `clip_en.srt` beside it (no
+  language first, then English, `.vtt` before `.srt`), else the folder's only caption file when the folder has
+  only that video. Read as text (SRT converted by `toWebVtt`), windows from the captions reader; no model call.
+  An empty/unparseable caption file falls back to the video reader.
+- **Reading**: `video.read({organizationId: owner org}, {key: <storage_prefix><path>, media: 'video'})`.
+  ffmpeg opens a presigned link to the package object (never downloaded by the worker; `getObjectStream` is never
+  called on it), so memory is the same as a plain video. Same cache key (`video:<org>:md5:<ETag>:<size>`, the
+  package's single-part PUT ETag is the MD5): the same file in a lesson and in a package, or in two packages, is
+  read and charged once. Same allowance, 3-hour limit (`TUTOR_VIDEO_MAX_SECONDS`) and `TUTOR_VIDEO_ENABLED`.
+  Only the object key is passed: no package, unit, lesson or person name reaches the AI. Package code is never run.
+- **Waiting**: when any video is still being read, the package read returns nothing else; the source is
+  `running` with the plain-video wording ("Reading the video's speech and screen (no captions needed)…") and
+  `content_hash` = the video's hash, so assemble (or a failed/over-budget stop) re-runs it. Every caption-free
+  video is started before waiting on the first; a package of several videos re-waits on the next one.
+- **Chunks**: the unit's locator plus `media_start_seconds` / `media_end_seconds` (the window inside the
+  video; text blocks of the unit have neither), heading = unit title, after the unit's own text. Citation label
+  "Video at 01:24 in <unit title>" (else "… in Page 1"), from `citationLabel`. Answer-key screens are counted
+  in `quarantined_blocks` with the video wording.
+- **Status**: `ready` when every video was read and every unit gave text ("Read 1 of 1 page (video package).
+  Read the package's video from its speech and screen (no captions needed)." / "…from its caption file in the
+  package."). `partial` when the page has text and a video wasn't read ("The package's video wasn't read: reading
+  videos is switched off on this server." / "…your organization's monthly allowance for reading videos is used
+  up; it is read next month." / "…its file is missing from the package's storage." / "…video reading isn't set
+  up…" / "…the tutor couldn't open the video file.") or the video's own reason ("The package's video: Read the
+  first 3 hours."); `unsupported` with no other text ("This package is a video, and the tutor didn't read it:
+  …"). A page whose `<video>` file is not in the package: "1 video the package's pages show is missing from it."
+- **Retry and cache**: `read_facts.videos` = videos read (readiness: `read_by` `speech_screen`, summary "N
+  videos inside packages read"); an unread video adds to `unread` with why `video_off` / `budget` / `failed` /
+  `missing` / `format` / `not_set_up` / `limit`. The nightly reconcile re-queues `retry` = budget / failed, and
+  `video_off` only once `TUTOR_VIDEO_ENABLED` is on (never nightly while it is off). A package read with a video
+  left for a passing reason (off, allowance, failed, not set up) is not cached. A finished video read used only
+  by a package is dropped from the cache after 30 days (the package's own cached read keeps its text).
+- `SCORM_READER_VERSION` `s4`: the nightly reconcile re-reads every package.
+
+Tests: `scorm/scorm-video.spec.ts` (detection, locating videos and captions, outcomes with a fake reader);
+e2e `test/ai-tutor-scorm-video.e2e-spec.ts`: a lavfi-made 40 s mp4 in a SCORM 1.2 package uploaded through the
+real route, read by the real video jobs with the fake AI, cited by the tutor; the cache across packages; a
+sidecar `.vtt`; over the allowance; switched off then on. Skipped without ffmpeg.
+
+Not verified: real authoring-tool video packages (the four production packages were not opened; fixtures are
+synthetic), player configs other than the shapes above, packages whose video is streamed (HLS `.m3u8`, not
+read), multipart-uploaded package files (the cache then keys on the object key), and any real model call.
 
 #### Pictures, scans and narration (vision + transcription)
 

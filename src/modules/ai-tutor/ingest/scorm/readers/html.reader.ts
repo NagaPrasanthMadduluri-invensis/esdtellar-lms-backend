@@ -34,6 +34,7 @@ import { dirOf } from '../package-files';
 import { isQuizFileName, isQuizMarker, isQuizOnlyTitle } from '../scorm-quarantine';
 import type { ReaderContext, ReaderOutput, ScormUnit } from '../scorm.types';
 import { pageMedia, unitMedia } from '../unit-media';
+import { pageVideos } from '../unit-video';
 
 const PAGE = /\.(?:html?|xhtml)$/i;
 /** The LMS wrapper's pages, not the course's. */
@@ -87,6 +88,7 @@ export async function readHtml(ctx: ReaderContext): Promise<ReaderOutput> {
   const { files, sco, tally } = ctx;
   const units: ScormUnit[] = [];
   let missing = 0;
+  let missingVideos = 0;
   let pages = scoPages(sco);
   if (ctx.siblingPages && sco.href && !sco.files.length) {
     const root = dirOf(sco.href);
@@ -134,10 +136,18 @@ export async function readHtml(ctx: ReaderContext): Promise<ReaderOutput> {
     const v = visibleText(html, { templates: true });
     tally.parts += v.quizParts;
     const media = lectora ? unitMedia(files, lectoraMedia(html), [dirOf(page), '']) : pageMedia(files, page, v.media);
-    units.push({ scoId: sco.scoId, scoTitle: sco.title, kind: 'page', index: n, title: v.title, blocks: lectora ?? v.blocks, media });
+    const vids = await pageVideos(files, page, html, v.videos);
+    missingVideos += vids.missing;
+    units.push({
+      scoId: sco.scoId, scoTitle: sco.title, kind: 'page', index: n, title: v.title, blocks: lectora ?? v.blocks, media,
+      ...(vids.videos.length ? { videos: vids.videos } : {}),
+    });
   }
   const partialReasons = missing
     ? [`${missing} ${missing === 1 ? 'page' : 'pages'} the package lists ${missing === 1 ? 'is' : 'are'} missing from it.`]
     : [];
+  if (missingVideos) {
+    partialReasons.push(`${missingVideos} ${missingVideos === 1 ? 'video' : 'videos'} the package's pages show ${missingVideos === 1 ? 'is' : 'are'} missing from it.`);
+  }
   return { found: units.length > 0, units, partialReasons };
 }

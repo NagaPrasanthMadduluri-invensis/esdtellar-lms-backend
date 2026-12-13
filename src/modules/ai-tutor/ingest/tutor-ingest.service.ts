@@ -21,7 +21,7 @@ import { extractPdf, PdfUnavailableError } from './extractors/pdf.extractor';
 import { extractPlainText } from './extractors/plain-text.extractor';
 import type { Chunk, Extraction } from './ingest.types';
 import type { PackageSource } from './scorm/package-files';
-import { extractScorm, SCORM_READER_VERSION } from './scorm/scorm.extractor';
+import { extractScorm, SCORM_READER_VERSION, type PackageVideoOutcome, type PackageVideoReader } from './scorm/scorm.extractor';
 import { TutorIngestQueue, type TutorIngestJob } from './tutor-ingest.queue';
 import { TutorIngestRepository } from './tutor-ingest.repository';
 import { TutorVideoService, VIDEO_STATUS } from './video/tutor-video.service';
@@ -71,6 +71,16 @@ export const READ_REASONS = {
 export const SCORM_CACHE_EXTRACTOR = `scorm-reader@${SCORM_READER_VERSION}`;
 /** The cache name of a package read with pictures and narration (vision on) or without. */
 export const scormCacheExtractor = (vision: boolean) => (vision ? `${SCORM_CACHE_EXTRACTOR}+vision` : SCORM_CACHE_EXTRACTOR);
+
+/** The video reader's plain reason → why a package's video was not read. */
+function videoWhy(reason: string): UnreadWhy {
+  if (reason === VIDEO_STATUS.switchedOff) return 'video_off';
+  if (reason.startsWith(VIDEO_STATUS.budgetPrefix)) return 'budget';
+  if (reason === VIDEO_STATUS.missing) return 'missing';
+  if (reason === VIDEO_STATUS.notSetUp || reason === VIDEO_STATUS.storageOff) return 'not_set_up';
+  if (reason === VIDEO_STATUS.cantOpen || reason === VIDEO_STATUS.nothingInside) return 'format';
+  return 'failed';
+}
 
 /** A storage failure while reading a package: thrown on, so pg-boss retries the job. */
 class PackageStorageError extends Error {}
@@ -292,6 +302,7 @@ export class TutorIngestService {
           result = await extractScorm(source, { packageId: read.packageId, title: read.title, entryPoint: read.entryPoint }, undefined, {
             reader,
             limits: { maxImageBytes: this.ai.tutorVision.maxImageBytes, maxAudioBytes: this.ai.tutorVision.maxNarrationBytes },
+            videos: this.packageVideoReader(asset.organizationId, read.storagePrefix),
           });
         } catch (error) {
           if (error instanceof PackageStorageError) throw error.cause ?? error;
@@ -299,14 +310,18 @@ export class TutorIngestService {
           this.logger.warn(`SCORM ${asset.assetRef} unreadable: ${error instanceof Error ? error.message : String(error)}`);
           return { ok: false, status: 'failed', reason: READ_REASONS.packageBroken };
         }
-        const { tool, unitsRead, unitsTotal, contentHash, ...extraction } = result;
+        const { tool, unitsRead, unitsTotal, contentHash, videoPending, videosToRetry, ...extraction } = result;
+        if (videoPending) {
+          // The video jobs re-read this source when the video's read is done (found by the video's content hash).
+          return { ok: 'pending', contentHash: videoPending.contentHash, reason: videoPending.reason };
+        }
         this.logger.log(`SCORM ${asset.assetRef}: ${tool ?? 'unknown'} package, ${unitsRead}/${unitsTotal} units with text.`);
         const facts = extraction.facts;
         if (facts?.pending) {
           return { ok: 'pending', again: true, contentHash, reason: VISION_STATUS.progress(facts.vision + facts.speech, facts.vision + facts.speech + facts.unread, "the package's pictures and narration") };
         }
-        // A read still waiting on the allowance or a failed model call is not kept: it is read again.
-        if (!facts || facts.retry === null || facts.retry === 'off') {
+        // A read still waiting on the allowance, a failed model call or the video switch is not kept: it is read again.
+        if ((!facts || facts.retry === null || facts.retry === 'off') && !videosToRetry) {
           await this.repository.storeOutput(key, extractor, { extraction, contentHash } satisfies CachedScormRead);
         }
         return { ok: true, extraction, contentHash };
@@ -437,6 +452,26 @@ export class TutorIngestService {
   }
 
   /**
+   * A package's caption-free videos, read by the same pipeline as a plain
+   * video lesson: ffmpeg opens a presigned link to the package object (the
+   * file never passes through this process's memory), the read is cached by
+   * the owner org + the object's ETag and size (the same file in a lesson and
+   * a package is read and charged once), and the monthly allowance, the
+   * 3-hour limit and TUTOR_VIDEO_ENABLED apply unchanged. Only the object key
+   * is passed on: no package, lesson or person name reaches the AI.
+   */
+  private packageVideoReader(organizationId: number, prefix: string): PackageVideoReader {
+    return {
+      read: async (path): Promise<PackageVideoOutcome> => {
+        const out = await this.video.read({ organizationId }, { key: `${prefix}${path}`, media: 'video' });
+        if (out.ok === true) return { ok: true, extraction: out.extraction };
+        if (out.ok === 'pending') return { ok: 'pending', contentHash: out.contentHash, reason: out.reason };
+        return { ok: false, why: videoWhy(out.reason) };
+      },
+    };
+  }
+
+  /**
    * A package's files in object storage, read with the same byte cap as
    * every other file. The listing is taken once per read.
    */
@@ -521,7 +556,11 @@ export class TutorIngestService {
 
     // Pictures and narration: held by the allowance or failed at the model are
     // read again; once vision is switched on, so is everything it skipped.
-    for (const ref of await this.repository.sourceRefsToRetry(this.vision.enabled ? ['budget', 'failed', 'off'] : ['budget', 'failed'])) {
+    // Packages whose videos were skipped while video reading was off are read once it is on.
+    const kinds: Array<'off' | 'budget' | 'failed' | 'video_off'> = ['budget', 'failed'];
+    if (this.vision.enabled) kinds.push('off');
+    if (this.ai.tutorVideo.enabled) kinds.push('video_off');
+    for (const ref of await this.repository.sourceRefsToRetry(kinds)) {
       const resolved = await this.resolve(ref);
       if (!resolved?.gateOpen) continue;
       await this.queue.requeueAsset(resolved.asset, 'reconcile: pictures and narration');

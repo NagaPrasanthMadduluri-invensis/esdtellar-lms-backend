@@ -104,7 +104,7 @@ export async function readUnitMedia(
   limits: MediaLimits,
 ): Promise<UnitMediaResult> {
   const result: UnitMediaResult = { picturesRead: 0, narrationRead: 0, unreadPictures: [], unreadNarration: [] };
-  const pictureUnits = units.filter((u) => !hasText(u) && u.media?.images.length);
+  const pictureUnits = units.filter((u) => !hasText(u) && !u.videoRead && u.media?.images.length);
   const narrationUnits = units.filter((u) => u.media?.audio.length && !u.blocks.some((b) => b.text.startsWith('Notes:')));
   if (!pictureUnits.length && !narrationUnits.length) return result;
 

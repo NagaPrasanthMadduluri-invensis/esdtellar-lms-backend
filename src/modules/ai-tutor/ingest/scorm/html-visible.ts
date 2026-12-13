@@ -53,6 +53,17 @@ export interface VisibleText {
    * hidden elements and quiz containers are left out.
    */
   media: { images: string[]; audio: string[] };
+  /**
+   * `<video>` elements outside quiz containers (hidden ones too: players often
+   * hide the element until play): their `src` / `<source src>` and their
+   * caption / subtitle `<track src>`, as written (relative to the page).
+   */
+  videos: PageVideo[];
+}
+
+export interface PageVideo {
+  sources: string[];
+  tracks: string[];
 }
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
@@ -373,7 +384,23 @@ export function visibleText(html: string, opts: VisibleOptions = {}): VisibleTex
     for (const c of el.children) if (typeof c !== 'string') collect(c);
   };
   collect(root);
-  return { title: headingTitle ?? docTitle, blocks, quizParts: drops.size, media };
+  const videos: PageVideo[] = [];
+  const collectVideos = (el: El) => {
+    if (drops.has(el) || el.tag === 'head' || el.tag === 'template' || el.tag === 'script') return;
+    if (el.tag === 'video') {
+      const kids = el.children.filter((c): c is El => typeof c !== 'string');
+      const sources = [el.attrs.src, ...kids.filter((c) => c.tag === 'source').map((c) => c.attrs.src)]
+        .map(local).filter((v): v is string => !!v);
+      const tracks = kids
+        .filter((c) => c.tag === 'track' && ['', 'captions', 'subtitles'].includes((c.attrs.kind ?? '').trim().toLowerCase()))
+        .map((c) => local(c.attrs.src)).filter((v): v is string => !!v);
+      if (sources.length) videos.push({ sources: [...new Set(sources)], tracks: [...new Set(tracks)] });
+      return;
+    }
+    for (const c of el.children) if (typeof c !== 'string') collectVideos(c);
+  };
+  collectVideos(root);
+  return { title: headingTitle ?? docTitle, blocks, quizParts: drops.size, media, videos };
 }
 
 /** Plain text of an HTML snippet (tool data fields), headings and lists kept as lines. */

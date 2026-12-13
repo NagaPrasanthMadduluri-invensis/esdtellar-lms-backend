@@ -121,6 +121,8 @@ export function readinessSummary(sources: ReadinessSourceFacts[], scope = 'this 
   if (vision) tail.push(`${vision} read from pictures`);
   const speech = sources.reduce((n, s) => n + (s.readFacts?.speech ?? 0), 0);
   if (speech) tail.push(`${speech} with narration transcribed`);
+  const videos = sources.reduce((n, s) => n + (s.readFacts?.videos ?? 0), 0);
+  if (videos) tail.push(`${plural(videos, 'video')} inside packages read`);
   const unread = sources.reduce((n, s) => n + (s.readFacts?.unread ?? 0), 0);
   if (unread) {
     const whys = [...new Set(sources.map((s) => (s.readFacts?.unread ? s.readFacts.unreadWhy : null)).filter((w): w is UnreadWhy => !!w))];
@@ -143,6 +145,7 @@ export const SHORT_WHY: Record<UnreadWhy, string> = {
   later: 'still reading',
   not_set_up: 'not set up on this server',
   missing: 'files missing',
+  video_off: 'video reading switched off',
 };
 
 /** The admin card's per-source counts of vision / transcription, with the full reason. */
@@ -174,6 +177,6 @@ export function readBy(s: { assetRef: string; contentType: string; chunkCount: n
   if (s.chunkCount <= 0) return null;
   if ((s.readFacts?.vision ?? 0) > 0 || s.contentType === 'image') return 'vision';
   if (s.assetRef.endsWith(':captions')) return 'captions';
-  if (s.contentType === 'video' || s.contentType === 'audio' || (s.readFacts?.speech ?? 0) > 0) return 'speech_screen';
+  if (s.contentType === 'video' || s.contentType === 'audio' || (s.readFacts?.speech ?? 0) > 0 || (s.readFacts?.videos ?? 0) > 0) return 'speech_screen';
   return 'text';
 }

@@ -10,6 +10,11 @@
  *  4. run its reader (Storyline, Rise, H5P, iSpring, Captivate), else the
  *     generic HTML reader (which also reads Lectora's text boxes);
  *     every reader drops quiz data from the structured data BEFORE flattening;
+ *  4a. videos the pages show (`<video>`, player configs; a "video package"'s
+ *     own video files) are read from a sidecar caption file in the package
+ *     when there is one, else through the video pipeline (speech and screen,
+ *     `PackageVideoReader`); their windows keep the unit's locator plus
+ *     `media_start_seconds` / `media_end_seconds` (unit-video.ts);
  *  4b. with a media reader (TUTOR_VISION_ENABLED): the pictures of units with
  *     no text and every unit's narration are read by the vision / speech
  *     models (unit-media.ts) and added to their unit;
@@ -28,12 +33,15 @@
 import { createHash } from 'node:crypto';
 
 import type { ScormLocator, ScormUnitKind } from '@/common/tutor-content';
+import { toWebVtt } from '@/modules/media/captions.util';
 
+import { extractCaptions } from '../extractors/captions.extractor';
 import type { Block, Extraction } from '../ingest.types';
+import { VIDEO_REASONS } from '../video/video-chunks';
 import { detectTool } from './detect';
 import { parseCmi5, parseImsManifest, parseTincan, type ManifestSco, type PackageManifest } from './manifest';
 import { normalisePath, PackageFiles, PACKAGE_LIMITS, type PackageLimits, type PackageSource } from './package-files';
-import { factsOf, UNREAD_WORDS, type MediaReader, type ReadFacts } from '../vision/vision.types';
+import { factsOf, UNREAD_WORDS, type MediaReader, type ReadFacts, type UnreadWhy } from '../vision/vision.types';
 import { readCaptivate } from './readers/captivate.reader';
 import { readH5p } from './readers/h5p.reader';
 import { readHtml } from './readers/html.reader';
@@ -43,6 +51,7 @@ import { readStoryline } from './readers/storyline.reader';
 import { isQuizTitle, QuizTally } from './scorm-quarantine';
 import type { ReaderOutput, ScormTool, ScormUnit } from './scorm.types';
 import { readUnitMedia, type MediaLimits } from './unit-media';
+import { MAX_PACKAGE_VIDEOS, packageVideos, type UnitVideo } from './unit-video';
 
 export { SCORM_READER_VERSION } from './scorm.types';
 
@@ -61,12 +70,37 @@ export interface ScormExtraction extends Extraction {
   unitsRead: number;
   unitsTotal: number;
   facts?: ReadFacts;
+  /**
+   * A video is still being read by the video jobs: nothing else is returned;
+   * the source waits ('running', `reason`) under the video's content hash and
+   * is read again when the video's read is finished.
+   */
+  videoPending?: { contentHash: string; reason: string };
+  /** Videos left unread for a reason that passes (switched off, allowance, a failed read): the read is not cached. */
+  videosToRetry?: number;
 }
 
-/** The vision / speech step for a package (absent in tests of the text readers). */
+/**
+ * What reading one video file of a package gave (the worker: the video
+ * pipeline, cached by the file's ETag and size, charged to the owner org).
+ * `extraction` blocks carry `{ start_seconds, end_seconds }` locators.
+ */
+export type PackageVideoOutcome =
+  | { ok: true; extraction: Extraction }
+  | { ok: 'pending'; contentHash: string; reason: string }
+  | { ok: false; why: UnreadWhy };
+
+export interface PackageVideoReader {
+  /** Read one video file (a package path); never throws for the file itself. */
+  read(path: string): Promise<PackageVideoOutcome>;
+}
+
+/** The vision / speech / video steps for a package (absent in tests of the text readers). */
 export interface ScormMediaOptions {
-  reader: MediaReader;
-  limits: MediaLimits;
+  reader?: MediaReader;
+  limits?: MediaLimits;
+  /** Caption-free videos; without it they are not read ("switched off"). Sidecar captions are read either way. */
+  videos?: PackageVideoReader;
 }
 
 const TOOL_LABEL: Record<ScormTool, string> = {
@@ -74,7 +108,7 @@ const TOOL_LABEL: Record<ScormTool, string> = {
   lectora: 'Lectora', video: 'video package', hosted: 'hosted course', html: 'HTML pages',
 };
 /** Tools detected but without a reader yet: page text only, always partial. */
-const NO_READER: ScormTool[] = ['video'];
+const NO_READER: ScormTool[] = [];
 
 const UNIT_WORDS: Record<ScormUnitKind, [string, string]> = {
   slide: ['slide', 'slides'], page: ['page', 'pages'], lesson: ['lesson', 'lessons'],
@@ -87,7 +121,7 @@ export const SCORM_REASONS = {
   noLaunch: "The tutor couldn't find the package's course pages.",
   allQuiz: 'Everything the tutor found in this package is quiz questions, so it was left out.',
   noText: "The tutor found no text it can read in this package. It may be pictures, video or narration only.",
-  video: "This package is a video. The tutor can't read videos inside packages yet.",
+  video: 'This package is a video with no speech or on-screen text the tutor can read.',
   limit: 'The package is larger than the tutor reads (2,000 files or 200 MB), so only part of it was read.',
 } as const;
 
@@ -99,6 +133,44 @@ const noTextFor = (tool: ScormTool) =>
       : SCORM_REASONS.noText;
 
 const plural = (n: number, [one, many]: [string, string]) => `${n} ${n === 1 ? one : many}`;
+
+/** Why a video inside a package was not read, in plain words ("The package's video wasn't read: …"). */
+export const PACKAGE_VIDEO_WORDS: Partial<Record<UnreadWhy, string>> = {
+  video_off: 'reading videos is switched off on this server',
+  budget: "your organization's monthly allowance for reading videos is used up; it is read next month",
+  missing: "its file is missing from the package's storage",
+  not_set_up: "video reading isn't set up on this server yet",
+  format: "the tutor couldn't open the video file",
+  failed: "the video reader couldn't read it this time; it is tried again tonight",
+  limit: `the tutor reads at most ${MAX_PACKAGE_VIDEOS} videos per package`,
+};
+const videoWords = (why: UnreadWhy) => PACKAGE_VIDEO_WORDS[why] ?? UNREAD_WORDS[why];
+
+/** A video's windows → blocks at the unit's locator plus the time window inside the video. */
+function videoBlocks(x: Extraction, locator: ScormLocator, heading: string | null): Block[] {
+  return x.blocks.map((b) => ({
+    text: b.text,
+    kind: b.kind,
+    heading,
+    locator: {
+      ...locator,
+      media_start_seconds: Math.floor(Number(b.locator.start_seconds ?? 0)),
+      media_end_seconds: Math.ceil(Number(b.locator.end_seconds ?? b.locator.start_seconds ?? 0)),
+    },
+  }));
+}
+
+/** A sidecar caption file → caption windows, or null when it holds no cues. */
+async function readCaptionFile(files: PackageFiles, path: string): Promise<Extraction | null> {
+  const text = await files.text(path);
+  if (!text) return null;
+  try {
+    const x = extractCaptions(toWebVtt(text));
+    return x.blocks.length ? x : null;
+  } catch {
+    return null;
+  }
+}
 
 async function readManifest(files: PackageFiles): Promise<PackageManifest | null> {
   const ims = files.resolve('imsmanifest.xml');
@@ -211,14 +283,31 @@ export async function extractScorm(
   const tooLarge = files.skippedCount('too_large');
   if (tooLarge) partialReasons.push(`${plural(tooLarge, ['file was', 'files were'])} too large to read.`);
 
-  // Pictures of picture-only units, and narration (vision / speech).
+  // Videos: a "video package" whose pages name none gives its own video files to its first page.
+  if (tool === 'video' && !units.some((u) => u.videos?.length)) {
+    const all = packageVideos(files);
+    if (all.length) {
+      if (!units.length) {
+        const sco = content[0];
+        units.push({ scoId: sco.scoId, scoTitle: sco.title, kind: 'page', index: 1, title: sco.title ?? info.title, blocks: [] });
+      }
+      units[0].videos = all;
+    }
+  }
   const notes: string[] = [];
+  const video = await readVideos(units, files, media?.videos, (u) => locatorOf(info, tool, u), tool === 'video');
+  if (video.pending) return done({ tool, videoPending: video.pending });
+  partialReasons.push(...video.partialReasons);
+  notes.push(...video.notes);
+  const videosToRetry = video.unread.filter((w) => w === 'video_off' || w === 'budget' || w === 'failed' || w === 'not_set_up').length;
+
+  // Pictures of picture-only units, and narration (vision / speech).
   let facts: ReadFacts | undefined;
   let unreadPictureWhy: { also: string; why: string } | null = null;
-  if (media) {
+  if (media?.reader && media.limits) {
     const m = await readUnitMedia(units, files, media.reader, tally, media.limits);
     for (let i = units.length - 1; i >= 0; i--) if (units[i].quiz) units.splice(i, 1);
-    facts = factsOf(m.picturesRead, m.narrationRead, [...m.unreadPictures, ...m.unreadNarration]);
+    facts = factsOf(m.picturesRead, m.narrationRead, [...m.unreadPictures, ...m.unreadNarration, ...video.unread]);
     const kindsNow = [...new Set(units.map((u) => u.kind))];
     const w: [string, string] = kindsNow.length === 1 ? UNIT_WORDS[kindsNow[0]] : ['part', 'parts'];
     if (m.picturesRead) notes.push(`${plural(m.picturesRead, w)} ${m.picturesRead === 1 ? 'was' : 'were'} read from ${m.picturesRead === 1 ? 'its pictures' : 'their pictures'} by the AI picture reader.`);
@@ -236,9 +325,12 @@ export async function extractScorm(
       if (narrationWhy === 'limit' || narrationWhy === 'failed' || narrationWhy === 'budget') partialReasons.push(sentence);
       else notes.push(sentence);
     }
+  } else if (video.unread.length || video.read) {
+    facts = factsOf(0, 0, video.unread);
   }
+  if (facts && video.read) facts.videos = video.read;
 
-  const withText = units.filter((u) => u.blocks.some((b) => b.text.trim()));
+  const withText = units.filter((u) => u.blocks.some((b) => b.text.trim()) || video.blocks.get(u)?.length);
   const kinds = [...new Set(units.map((u) => u.kind))];
   const words: [string, string] = kinds.length === 1 ? UNIT_WORDS[kinds[0]] : ['part', 'parts'];
   const empty = units.length - withText.length;
@@ -253,10 +345,12 @@ export async function extractScorm(
     if (!units.length && tally.total > 0 && !limits.length) return done({ tool, emptyReason: SCORM_REASONS.allQuiz, facts });
     const why = readerFailed
       ? `This looks like a ${TOOL_LABEL[tool]} package, but the tutor couldn't read its course data.`
+      : video.unreadWhy
+        ? `${tool === 'video' ? 'This package is a video' : 'This package shows video'}, and the tutor didn't read it: ${videoWords(video.unreadWhy)}.`
       : unreadPictureWhy
         ? `This looks like a ${TOOL_LABEL[tool]} package whose ${words[1]} are pictures and narration, and the tutor didn't read them: ${unreadPictureWhy.why}.`
         : noTextFor(tool);
-    return done({ tool, unsupportedReason: [why, ...limits].join(' '), unitsTotal: units.length, facts });
+    return done({ tool, unsupportedReason: [why, ...limits].join(' '), unitsTotal: units.length, facts, videosToRetry });
   }
 
   const blocks: Block[] = [];
@@ -266,9 +360,13 @@ export async function extractScorm(
       if (!b.text.trim()) continue;
       blocks.push({ text: b.text, kind: b.kind, heading: u.title, locator });
     }
+    blocks.push(...(video.blocks.get(u) ?? []));
   }
   return done({
     tool,
+    videosToRetry,
+    quarantinedBlocks: tally.total + video.leftOut,
+    leftOutReason: leftOutWith(tally, video.leftOut),
     blocks,
     partialReasons,
     summary: `Read ${withText.length} of ${plural(units.length, words)} (${TOOL_LABEL[tool]}).`,
@@ -277,4 +375,110 @@ export async function extractScorm(
     unitsTotal: units.length,
     facts,
   });
+}
+
+/** The quiz sentence plus the video's answer-key screens, when any. */
+function leftOutWith(tally: QuizTally, videoLeftOut: number): string | null {
+  return [tally.reason(), videoLeftOut ? VIDEO_REASONS.leftOut(videoLeftOut) : null].filter(Boolean).join(' ') || null;
+}
+
+interface VideoStep {
+  /** Video windows per unit, at the unit's locator + time. */
+  blocks: Map<ScormUnit, Block[]>;
+  /** Videos read (captions or speech and screen). */
+  read: number;
+  /** One entry per video not read. */
+  unread: UnreadWhy[];
+  /** The most actionable reason, for a package with no other text. */
+  unreadWhy: UnreadWhy | null;
+  partialReasons: string[];
+  notes: string[];
+  /** Screens left out of the videos (answer key …). */
+  leftOut: number;
+  pending: { contentHash: string; reason: string } | null;
+}
+
+const VIDEO_WHY_ORDER: UnreadWhy[] = ['video_off', 'not_set_up', 'budget', 'failed', 'missing', 'format', 'limit'];
+
+/**
+ * Read every unit's videos: a sidecar caption file when there is one (no
+ * model call), else the video reader. Each file is read once (the first unit
+ * that shows it gets its windows). Every caption-free video is started
+ * before waiting on any, so a package's videos are read side by side.
+ */
+async function readVideos(
+  units: ScormUnit[],
+  files: PackageFiles,
+  reader: PackageVideoReader | undefined,
+  locatorFor: (u: ScormUnit) => ScormLocator,
+  videoPackage: boolean,
+): Promise<VideoStep> {
+  const step: VideoStep = { blocks: new Map(), read: 0, unread: [], unreadWhy: null, partialReasons: [], notes: [], leftOut: 0, pending: null };
+  const items: Array<{ unit: ScormUnit; video: UnitVideo }> = [];
+  const seen = new Set<string>();
+  for (const unit of units) {
+    for (const video of unit.videos ?? []) {
+      if (seen.has(video.path)) continue;
+      seen.add(video.path);
+      items.push({ unit, video });
+    }
+  }
+  if (!items.length) return step;
+  const over = items.splice(MAX_PACKAGE_VIDEOS);
+  const lone = items.length === 1 && !over.length;
+  const subject = (u: ScormUnit) => (lone && videoPackage ? "The package's video"
+    : `The video on ${UNIT_WORDS[u.kind][0]} ${u.index}`);
+
+  let fromCaptions = 0;
+  let fromSpeech = 0;
+  const unreadBy = new Map<UnreadWhy, ScormUnit[]>();
+  for (const { unit, video } of items) {
+    let outcome: PackageVideoOutcome | null = null;
+    let byCaptions = false;
+    if (video.captions) {
+      const x = await readCaptionFile(files, video.captions);
+      if (x) {
+        outcome = { ok: true, extraction: x };
+        byCaptions = true;
+      }
+    }
+    outcome ??= reader ? await reader.read(video.path) : { ok: false, why: 'video_off' };
+    if (outcome.ok === 'pending') {
+      step.pending ??= { contentHash: outcome.contentHash, reason: outcome.reason };
+      continue;
+    }
+    if (!outcome.ok) {
+      unreadBy.set(outcome.why, [...(unreadBy.get(outcome.why) ?? []), unit]);
+      step.unread.push(outcome.why);
+      continue;
+    }
+    const x = outcome.extraction;
+    step.leftOut += x.quarantinedBlocks;
+    for (const r of x.partialReasons) step.partialReasons.push(`${subject(unit)}: ${r}`);
+    if (!x.blocks.length) {
+      if (!x.quarantinedBlocks) step.notes.push(`${subject(unit)} has no speech or on-screen text for the tutor to read.`);
+      continue;
+    }
+    step.blocks.set(unit, [...(step.blocks.get(unit) ?? []), ...videoBlocks(x, locatorFor(unit), unit.title)]);
+    unit.videoRead = true;
+    step.read++;
+    if (byCaptions) fromCaptions++;
+    else fromSpeech++;
+  }
+  if (step.pending) return step;
+  if (over.length) {
+    unreadBy.set('limit', over.map((o) => o.unit));
+    step.unread.push(...over.map((): UnreadWhy => 'limit'));
+  }
+
+  const them = (n: number, one: string, many: string) => (n === 1 ? one : many);
+  const name = (n: number) => (lone && videoPackage ? "the package's video" : `${n} ${them(n, 'video', 'videos')}`);
+  if (fromSpeech) step.notes.push(`Read ${name(fromSpeech)} from ${them(fromSpeech, 'its', 'their')} speech and screen (no captions needed).`);
+  if (fromCaptions) step.notes.push(`Read ${name(fromCaptions)} from ${them(fromCaptions, 'its caption file', 'their caption files')} in the package.`);
+  for (const [why, us] of unreadBy) {
+    const who = us.length === 1 ? subject(us[0]) : `${us.length} videos`;
+    step.partialReasons.push(`${who} ${us.length === 1 ? "wasn't" : "weren't"} read: ${videoWords(why)}.`);
+  }
+  step.unreadWhy = VIDEO_WHY_ORDER.find((w) => unreadBy.has(w)) ?? null;
+  return step;
 }

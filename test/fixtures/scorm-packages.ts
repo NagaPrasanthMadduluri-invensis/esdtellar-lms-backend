@@ -644,3 +644,74 @@ export function ispringFixture(): FixturePackage {
     forbidden: [],
   };
 }
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * Videos inside packages (reader s4). Short scenario videos wrapped as SCORM:
+ * one page that plays one file. `video` is the file's bytes (a placeholder
+ * string in unit specs; a real lavfi-made mp4 in the e2e spec).
+ * ──────────────────────────────────────────────────────────────────────── */
+
+/** A sidecar caption file for the scenario video (WebVTT). */
+export const SCENARIO_VTT = `WEBVTT
+
+00:00:01.000 --> 00:00:05.000
+A customer calls to say the delivery arrived damaged.
+
+00:00:05.500 --> 00:00:11.000
+First, apologise and log the complaint in the service desk.
+
+00:00:12.000 --> 00:00:19.000
+Then offer a replacement within two working days.
+`;
+
+/**
+ * A "video package": one page, a few words of its own, a `<video>` playing
+ * `media/scenario.mp4`. With `sidecar`, `media/scenario.vtt` sits beside it
+ * (no `<track>`): the tutor reads the captions instead of transcribing.
+ */
+export function videoPackageFixture(opts: { sidecar?: boolean; video?: string | Buffer } = {}): { files: Record<string, string | Buffer>; forbidden: string[] } {
+  const files: Record<string, string | Buffer> = {
+    'imsmanifest.xml': scorm12Manifest('Handling a complaint', 'index.html', ['index.html', 'media/scenario.mp4', 'scormdriver/driver.js']),
+    'index.html': '<!DOCTYPE html><html><head><title>Handling a complaint</title><script src="scormdriver/driver.js"></script></head>'
+      + '<body><h1>Handling a complaint</h1><video id="v" controls poster="media/poster.png"><source src="media/scenario.mp4" type="video/mp4"></video>'
+      + '<p>Watch the scenario.</p></body></html>',
+    'scormdriver/driver.js': 'function LMSInitialize(){ return "true"; }',
+    'media/scenario.mp4': opts.video ?? 'not really a video',
+  };
+  if (opts.sidecar) files['media/scenario.vtt'] = SCENARIO_VTT;
+  return { files, forbidden: [] };
+}
+
+/**
+ * A two-page course whose second page plays a clip through a JW Player-style
+ * config in an inline script (no `<video>` element), with its English
+ * subtitles named in the same config; and a third page whose player is set up
+ * in a local script file.
+ */
+export function playerConfigFixture(): { files: Record<string, string | Buffer>; forbidden: string[] } {
+  return {
+    files: {
+      'imsmanifest.xml': scorm12Manifest('Forklift safety', 'pages/intro.html', ['pages/intro.html', 'pages/demo.html', 'pages/walkthrough.html']),
+      'pages/intro.html': '<html><head><title>Intro</title></head><body><h1>Forklift safety</h1><p>Always check the forks and the horn before a shift starts. '
+        + 'Keep loads low while driving and look in the direction of travel. '
+        + 'Never carry a passenger on the forks or on the frame of the truck. '
+        + 'Sound the horn at blind corners, doorways and wherever people walk near the racks. '
+        + 'Park with the forks lowered flat to the floor, the controls in neutral and the brake set. '
+        + 'Report a fault to your supervisor at once and tag the truck out of service until it is repaired. '
+        + 'Wear the seat belt at all times, even for short moves across the loading bay. '
+        + 'Check the load rating plate before lifting anything heavy or awkward.</p></body></html>',
+      'pages/demo.html': '<html><head><title>Demo</title></head><body><h1>Pre-shift check</h1><div id="player"></div>'
+        + '<script>jwplayer("player").setup({ "file": "..\\/media\\/check.mp4", "tracks": [{ "file": "../media/check_en.srt", "kind": "captions" }] });</script>'
+        + '<p>Watch the demonstration.</p></body></html>',
+      'pages/walkthrough.html': '<html><head><title>Walkthrough</title><script src="../js/jquery.min.js"></script><script src="../js/player-config.js"></script></head>'
+        + '<body><h1>Loading bay walkthrough</h1><div class="player"></div></body></html>',
+      'js/jquery.min.js': '/* "decoy.mp4" */',
+      'js/player-config.js': 'var playerConfig = { sources: [{ src: "../media/bay.webm", type: "video/webm" }] };',
+      'media/check.mp4': 'clip',
+      'media/check_en.srt': '1\n00:00:01,000 --> 00:00:04,000\nCheck the forks for cracks.\n',
+      'media/bay.webm': 'clip',
+      'media/decoy.mp4': 'never named by a course page',
+    },
+    forbidden: [],
+  };
+}

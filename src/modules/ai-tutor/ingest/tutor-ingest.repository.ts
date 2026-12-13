@@ -374,7 +374,7 @@ export class TutorIngestRepository {
    * Sources whose pictures / narration should be read again: held by the
    * monthly allowance, failed at the model, or (once switched on) switched off.
    */
-  async sourceRefsToRetry(kinds: Array<'off' | 'budget' | 'failed'>): Promise<string[]> {
+  async sourceRefsToRetry(kinds: Array<'off' | 'budget' | 'failed' | 'video_off'>): Promise<string[]> {
     if (!kinds.length) return [];
     const rows = await this.db.all<{ asset_ref: string }>(sql`
       SELECT asset_ref FROM ai_content_sources

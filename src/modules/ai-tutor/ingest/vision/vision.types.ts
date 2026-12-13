@@ -56,7 +56,9 @@ export type UnreadWhy =
   /** ffmpeg / the PDF renderer is not available on this server. */
   | 'not_set_up'
   /** The file is missing from the package or storage. */
-  | 'missing';
+  | 'missing'
+  /** A video inside a package, while reading videos is switched off (TUTOR_VIDEO_ENABLED). */
+  | 'video_off';
 
 export type PictureOutcome = { ok: true; note: PictureNote } | { ok: false; why: UnreadWhy };
 export type NarrationOutcome = { ok: true; text: string; seconds: number; truncated: boolean } | { ok: false; why: UnreadWhy };
@@ -98,21 +100,27 @@ export interface ReadFacts {
   unread: number;
   /** The main reason they are unread, when any are. */
   unreadWhy: UnreadWhy | null;
-  /** The nightly reconcile reads the source again: 'off' only once switched on. */
-  retry: 'off' | 'budget' | 'failed' | null;
+  /**
+   * The nightly reconcile reads the source again: 'off' only once pictures are
+   * switched on, 'video_off' only once videos are.
+   */
+  retry: 'off' | 'budget' | 'failed' | 'video_off' | null;
   /** Some items were not reached in this job's time budget: the next job carries on. */
   pending: boolean;
+  /** Videos inside a package read (speech and screen, or their caption file). */
+  videos?: number;
 }
 
 export const NO_FACTS: ReadFacts = { vision: 0, speech: 0, unread: 0, unreadWhy: null, retry: null, pending: false };
 
 /** Which unread reason wins when several apply (the one an admin can act on first). */
-const WHY_ORDER: UnreadWhy[] = ['off', 'not_set_up', 'budget', 'failed', 'later', 'limit', 'too_large', 'format', 'missing'];
+const WHY_ORDER: UnreadWhy[] = ['off', 'video_off', 'not_set_up', 'budget', 'failed', 'later', 'limit', 'too_large', 'format', 'missing'];
 
 /** Combine unread reasons: the most actionable one, and whether a retry is due. */
 export function factsOf(vision: number, speech: number, unread: UnreadWhy[]): ReadFacts {
   const why = WHY_ORDER.find((w) => unread.includes(w)) ?? null;
-  const retry = unread.includes('budget') ? 'budget' : unread.includes('failed') ? 'failed' : unread.includes('off') ? 'off' : null;
+  const retry = unread.includes('budget') ? 'budget' : unread.includes('failed') ? 'failed' : unread.includes('off') ? 'off'
+    : unread.includes('video_off') ? 'video_off' : null;
   return { vision, speech, unread: unread.length, unreadWhy: why, retry, pending: unread.includes('later') };
 }
 
@@ -127,6 +135,7 @@ export const UNREAD_WORDS: Record<UnreadWhy, string> = {
   later: 'they are still being read',
   not_set_up: "reading them isn't set up on this server yet",
   missing: 'their files are missing',
+  video_off: 'reading videos is switched off on this server',
 };
 
 export const VISION_STATUS = {

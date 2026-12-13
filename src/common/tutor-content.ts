@@ -45,6 +45,12 @@ export interface ScormLocator {
   /** storyline | rise | h5p | html | captivate | ispring | lectora | video. */
   tool: string;
   tool_ref?: string | null;
+  /**
+   * A video inside the unit: the window of it this chunk holds (whole
+   * seconds from the video's start). Absent for the unit's own text.
+   */
+  media_start_seconds?: number;
+  media_end_seconds?: number;
 }
 
 const UNIT_WORD: Record<ScormUnitKind, string> = {
@@ -76,7 +82,8 @@ const clip = (text: string, max: number) =>
 /**
  * The format-aware citation label (doc 04 §2): [04:15], [Page 4], [Slide 3],
  * [Section: Core concepts], [Image: Escalation flow], and inside a SCORM
- * package [Slide 7: Escalation steps], [Lesson 3: Data privacy]. Built by the server from
+ * package [Slide 7: Escalation steps], [Lesson 3: Data privacy], and a video
+ * inside one [Video at 01:24 in Welcome] (the unit's title, else "Page 1"). Built by the server from
  * the stored locator, never typed by the model.
  */
 export function citationLabel(contentType: string, locator: Record<string, unknown>): string {
@@ -98,6 +105,8 @@ export function citationLabel(contentType: string, locator: Record<string, unkno
       const index = num('unit_index');
       if (kind && kind in UNIT_WORD && index !== null) {
         const title = str('unit_title');
+        const at = num('media_start_seconds');
+        if (at !== null) return `Video at ${clockLabel(at)} in ${title ? clip(title, 40) : `${UNIT_WORD[kind]} ${index}`}`;
         return title ? `${UNIT_WORD[kind]} ${index}: ${clip(title, 40)}` : `${UNIT_WORD[kind]} ${index}`;
       }
       const slide = num('slide_number');

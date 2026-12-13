@@ -5,12 +5,14 @@ import type { VisibleBlock } from './html-visible';
 import type { ManifestSco } from './manifest';
 import type { PackageFiles } from './package-files';
 import type { QuizTally } from './scorm-quarantine';
+import type { UnitVideo } from './unit-video';
 
 /**
  * Bumped when a SCORM reader changes what it produces: every package is read again.
  * s3: pictures of picture-only units (vision), narration (speech), Captivate reader.
+ * s4: videos inside packages (speech and screen through the video pipeline, or a sidecar caption file).
  */
-export const SCORM_READER_VERSION = 's3';
+export const SCORM_READER_VERSION = 's4';
 
 /** The authoring tool, detected statically from file names and data markers (doc 08 step 1). */
 export type ScormTool =
@@ -29,6 +31,10 @@ export interface ScormUnit {
   blocks: VisibleBlock[];
   /** Picture and sound files the unit shows or plays (package paths), for the vision / speech step. */
   media?: { images: string[]; audio: string[] };
+  /** Video files the unit shows (package paths) and their caption files, for the video step. */
+  videos?: UnitVideo[];
+  /** Its video gave text: the unit is not "pictures only" (its poster picture is not sent). */
+  videoRead?: boolean;
   /** Its pictures turned out to be a quiz screen: left out (counted as a quiz part). */
   quiz?: boolean;
 }

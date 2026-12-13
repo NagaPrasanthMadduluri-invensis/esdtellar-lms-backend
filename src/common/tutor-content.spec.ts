@@ -28,6 +28,14 @@ describe('tutor content vocabulary', () => {
     expect(at('lesson', 3, 'Data privacy')).toBe('Lesson 3: Data privacy');
     expect(at('au', 2, null)).toBe('Part 2');
     expect(at('slide', 1, 'y'.repeat(80)).length).toBeLessThanOrEqual('Slide 1: '.length + 40);
+    // A video inside the unit: the time and the unit it plays in.
+    const video = (unit_title: string | null, media_start_seconds: number) => citationLabel('scorm', {
+      package_id: 9, sco_id: 'ITEM-1', sco_title: 'Course', unit_kind: 'page', unit_index: 1, unit_title, tool: 'video',
+      media_start_seconds, media_end_seconds: media_start_seconds + 60,
+    });
+    expect(video('Handling a complaint', 84)).toBe('Video at 01:24 in Handling a complaint');
+    expect(video(null, 3725)).toBe('Video at 1:02:05 in Page 1');
+    expect(video('z'.repeat(80), 0).length).toBeLessThanOrEqual('Video at 00:00 in '.length + 40);
     // An unknown kind falls back to the older slide shape.
     expect(at('scene', 1, 'Intro')).toBe('Course module');
   });
