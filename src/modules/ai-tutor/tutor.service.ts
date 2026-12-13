@@ -32,8 +32,20 @@ import {
   TUTOR_PROMPT_VERSION,
   tutorSystemPrompt,
   tutorUserMessage,
+  type PromptOverview,
   type TutorMode,
 } from './tutor.prompt';
+import {
+  classifyBroadQuestion,
+  perChunkTokens,
+  sampleAcrossLessons,
+  sampleEvenly,
+  trimToTokens,
+  widerQueryTerms,
+  type BroadQuestion,
+  type ChunkMeta,
+} from './tutor-overview';
+import { classifySmallTalk, smallTalkFollowups, smallTalkReply, type SmallTalkKind } from './tutor-small-talk';
 import { TutorRepository, type ChunkHit, type TutorPosition } from './tutor.repository';
 
 /** Optional semantic search: the ingest module provides it; keyword search works without it. */
@@ -74,6 +86,9 @@ export interface AskInput {
 
 const MAX_CHUNKS = 8;
 const MAX_CONTEXT_TOKENS = 6000;
+/** Broad questions: more, shorter excerpts in the same token budget (each trimmed to fit). */
+const MAX_LESSON_OVERVIEW_CHUNKS = 10;
+const MAX_COURSE_OVERVIEW_CHUNKS = 16;
 const HISTORY_TURNS = 6;
 
 /** A tutor refusal the v2 panel recognises by `code` (doc 03 §3). */
@@ -189,9 +204,31 @@ export class TutorService {
       conversationId = conv.id;
     }
 
-    // Limits (doc 04 §8): the durable daily cap, then the org's monthly budget.
     const day = localDay();
     const cap = this.cfg.tutor.dailyMessages;
+
+    // "hi", "thanks", "what can you do": a fixed reply, no retrieval, no model,
+    // no allowance used (still stored, so the conversation reads in order).
+    const smallTalk = input.selectedText ? null : classifySmallTalk(input.message);
+    if (smallTalk) {
+      const names = await this.repository.namesToRedact(scope, userId);
+      const question = redactPii(input.message.trim(), names);
+      conversationId ??= await this.repository.createConversation(scope, userId, courseId, lessonId);
+      const reply = await this.smallTalkTurn(scope, courseId, lessonId, String(access.lesson.title ?? ''), smallTalk);
+      const mode: TutorMode = input.pageContext === 'graded_assessment' ? 'hint_only' : 'tutor';
+      await this.repository.addMessage(scope, userId, conversationId, { role: 'learner', body: question, lessonId, mode });
+      const saved = await this.repository.addMessage(scope, userId, conversationId, {
+        role: 'tutor', body: reply.body, lessonId, mode, grounded: true, citations: [], followups: reply.followups,
+        promptVersion: TUTOR_PROMPT_VERSION,
+      });
+      const used = await this.repository.messagesToday(userId, day);
+      return {
+        conversation_id: conversationId, message_id: saved.id, mode, answer_markdown: reply.body, grounded: true,
+        citations: [], suggested_followups: reply.followups, usage: { messages_left_today: Math.max(0, cap - used) },
+      };
+    }
+
+    // Limits (doc 04 §8): the durable daily cap, then the org's monthly budget.
     if (!(await this.repository.takeMessage(scope, userId, day, cap))) {
       throw tutorError(HttpStatus.TOO_MANY_REQUESTS, 'TUTOR_LIMIT_REACHED',
         `You've asked ${cap} questions today. You can ask more tomorrow.`, { resets_at: nextIndiaMidnight() });
@@ -224,6 +261,7 @@ export class TutorService {
 
     const turn = await this.answerTurn({
       scope, userId, courseId, lessonId, lessonIds: access.unlockedLessonIds,
+      completedLessonIds: access.all.filter((l) => l.progress_status === 'completed').map((l) => Number(l.id)),
       courseTitle: String(access.lesson.course_name ?? ''), lessonTitle: String(access.lesson.title ?? ''),
       question, selection, activeLocator: input.activeLocator, mode,
       history: history.map((t) => ({ role: t.role, text: t.body })), feature: 'tutor',
@@ -267,6 +305,13 @@ export class TutorService {
     if (!lesson) throw new NotFoundException('Lesson not found');
 
     const mode: TutorMode = input.pageContext === 'graded_assessment' ? 'hint_only' : 'tutor';
+    const smallTalk = input.selectedText ? null : classifySmallTalk(input.message);
+    if (smallTalk) {
+      const reply = await this.smallTalkTurn(scope, lesson.course_id, lessonId, lesson.title, smallTalk);
+      return {
+        preview: true, mode, answer_markdown: reply.body, grounded: true, citations: [], suggested_followups: reply.followups,
+      };
+    }
     const names = await this.repository.namesToRedact(scope, userId);
     const question = redactPii(input.message.trim(), names);
     const selection = input.selectedText ? redactPii(input.selectedText.trim(), names) : null;
@@ -275,7 +320,7 @@ export class TutorService {
     }));
 
     const turn = await this.answerTurn({
-      scope, userId, courseId: lesson.course_id, lessonId, lessonIds: lesson.lesson_ids,
+      scope, userId, courseId: lesson.course_id, lessonId, lessonIds: lesson.lesson_ids, completedLessonIds: null,
       courseTitle: lesson.course_name, lessonTitle: lesson.title,
       question, selection, activeLocator: input.activeLocator, mode, history, feature: 'tutor_preview',
     });
@@ -300,32 +345,58 @@ export class TutorService {
    */
   private async answerTurn(p: {
     scope: OrgScope; userId: number; courseId: number; lessonId: number; lessonIds: number[];
+    /** The learner's completed lessons; null in the admin preview (no progress of their own). */
+    completedLessonIds: number[] | null;
     courseTitle: string; lessonTitle: string; question: string; selection: string | null;
     activeLocator: AskInput['activeLocator']; mode: TutorMode;
     history: { role: 'learner' | 'tutor'; text: string }[]; feature: 'tutor' | 'tutor_preview';
   }): Promise<{ body: string; grounded: boolean; citations: TutorCitation[]; followups: string[]; model: string | null } | null> {
     const { scope, userId, courseId, lessonId, lessonIds, mode } = p;
     const query = p.selection ? `${p.question}\n${p.selection}` : p.question;
-    const [keyword, vector, atPosition] = await Promise.all([
-      this.repository.keywordSearch(scope, courseId, lessonIds, lessonId, query, 20),
-      this.semantic(scope, userId, courseId, lessonIds, lessonId, query, p.feature),
-      this.repository.chunksAtPosition(scope, courseId, lessonId, positionOf(p.activeLocator)),
-    ]);
-    const fused = fuseHits([keyword, vector], MAX_CHUNKS);
-    const picked: ChunkHit[] = [];
-    let budget = MAX_CONTEXT_TOKENS;
-    for (const hit of [...atPosition, ...fused]) {
-      if (picked.some((x) => x.id === hit.id) || picked.length >= MAX_CHUNKS) continue;
-      const cost = approxTokens(hit.chunk_text);
-      if (cost > budget) continue;
-      budget -= cost;
-      picked.push(hit);
+    // A highlight makes "summarise this" about the highlight, not the lesson.
+    const broad = p.selection ? null : classifyBroadQuestion(p.question);
+    let picked: ChunkHit[] = [];
+    let overview: PromptOverview | null = null;
+    let keywordHits = 0;
+    let wider = false;
+    if (broad) {
+      ({ picked, overview } = await this.overviewChunks(p, broad));
+    } else {
+      const position = positionOf(p.activeLocator);
+      const [keyword, vector, atPosition] = await Promise.all([
+        this.repository.keywordSearch(scope, courseId, lessonIds, lessonId, query, 20),
+        this.semantic(scope, userId, courseId, lessonIds, lessonId, query, p.feature),
+        this.repository.chunksAtPosition(scope, courseId, lessonId, position),
+      ]);
+      keywordHits = keyword.length;
+      let candidates = [...atPosition, ...fuseHits([keyword, vector], MAX_CHUNKS)];
+      if (!keyword.length && !vector.length) {
+        // One wider pass before "not covered": content words OR-ed with
+        // prefixes, then this lesson's chunks nearest the learner's place.
+        wider = true;
+        const terms = widerQueryTerms(query);
+        const [wide, near] = await Promise.all([
+          terms ? this.repository.searchTerms(scope, courseId, lessonIds, lessonId, terms, MAX_CHUNKS) : Promise.resolve([]),
+          this.repository.chunksNearPosition(scope, courseId, lessonId, position, 3),
+        ]);
+        keywordHits = wide.length;
+        candidates = [...atPosition, ...wide, ...near];
+      }
+      let budget = MAX_CONTEXT_TOKENS;
+      for (const hit of candidates) {
+        if (picked.some((x) => x.id === hit.id) || picked.length >= MAX_CHUNKS) continue;
+        const cost = approxTokens(hit.chunk_text);
+        if (cost > budget) continue;
+        budget -= cost;
+        picked.push(hit);
+      }
     }
 
     if (!picked.length) {
       const state = await this.repository.lessonIndexState(courseId, lessonId);
       const anyReadable = state.some((s) => s.chunk_count > 0);
-      return { body: anyReadable || keyword.length ? FALLBACK_NOT_COVERED : FALLBACK_NO_CONTENT, grounded: false, citations: [], followups: [], model: null };
+      this.logger.log(`tutor grounding outcome=no_chunks org=${scope.organizationId} feature=${p.feature} broad=${broad?.scope ?? 'no'} wider=${wider} readable=${anyReadable}`);
+      return { body: anyReadable || keywordHits ? FALLBACK_NOT_COVERED : FALLBACK_NO_CONTENT, grounded: false, citations: [], followups: [], model: null };
     }
 
     const retrieved: RetrievedForCitation[] = picked.map((hit, i) => ({
@@ -341,6 +412,7 @@ export class TutorService {
     const user = tutorUserMessage({
       courseTitle: p.courseTitle,
       lessonTitle: p.lessonTitle,
+      overview,
       chunks: picked.map((hit, i) => ({
         handle: retrieved[i].handle,
         contentType: hit.content_type,
@@ -359,7 +431,7 @@ export class TutorService {
     // off in each vendor's own words, a larger cap for the wordier fallback.
     const call = (model: string, fallback: boolean) =>
       this.ai.completeJson<{ answer_markdown?: unknown; followups?: unknown }>({
-        system: fenceSystemPrompt(tutorSystemPrompt(mode)),
+        system: fenceSystemPrompt(tutorSystemPrompt(mode, { overview: !!overview })),
         user,
         jsonSchema: TUTOR_ANSWER_SCHEMA,
         model,
@@ -378,8 +450,77 @@ export class TutorService {
     if (!reply) return null;
 
     const grounded = groundAnswer(typeof reply.answer_markdown === 'string' ? reply.answer_markdown : '', retrieved);
+    // Counts only: never the question or the answer.
+    const st = grounded.stats;
+    this.logger.log(
+      `tutor grounding outcome=${grounded.reason} org=${scope.organizationId} feature=${p.feature} mode=${mode} ` +
+      `broad=${broad?.scope ?? 'no'} wider=${wider} chunks=${picked.length} blocks=${st.blocks} factual=${st.factual} ` +
+      `cited=${st.cited} dropped=${st.dropped} invented=${st.inventedHandles} citations=${grounded.citations.length}`,
+    );
     if (!grounded.grounded) return { body: FALLBACK_NOT_COVERED, grounded: false, citations: [], followups: [], model };
     return { body: grounded.answer, grounded: true, citations: grounded.citations, followups: cleanFollowups(reply.followups), model };
+  }
+
+  /**
+   * Broad questions: no search. Lesson scope samples the current lesson
+   * evenly; course scope adds the outline and samples every lesson the
+   * learner may open (or only their completed ones for "what did I learn"),
+   * in course order. Each excerpt is trimmed so all fit the usual budget.
+   */
+  private async overviewChunks(
+    p: { scope: OrgScope; courseId: number; lessonId: number; lessonIds: number[]; completedLessonIds: number[] | null },
+    broad: BroadQuestion,
+  ): Promise<{ picked: ChunkHit[]; overview: PromptOverview | null }> {
+    const { scope, courseId, lessonId } = p;
+    if (broad.scope === 'lesson') {
+      const meta = await this.repository.chunkIndex(scope, courseId, [lessonId]);
+      // Nothing readable in this lesson: recap the course instead.
+      if (!meta.length) return this.overviewChunks(p, { ...broad, scope: 'course' });
+      const chosen = sampleEvenly(meta, MAX_LESSON_OVERVIEW_CHUNKS);
+      const picked = await this.readTrimmed(scope, courseId, [lessonId], chosen, MAX_CONTEXT_TOKENS);
+      return { picked, overview: { scope: 'lesson', basis: 'lesson', completedCount: null, partial: false, outline: [] } };
+    }
+
+    const outline = await this.repository.courseOutline(scope, courseId, p.lessonIds);
+    const completed = p.completedLessonIds ? new Set(p.completedLessonIds) : null;
+    const completedInOutline = completed ? outline.filter((l) => completed.has(l.id)) : [];
+    const basis: PromptOverview['basis'] = !completed ? 'all' : broad.personal && completedInOutline.length ? 'completed' : 'available';
+    const inScope = basis === 'completed' ? completedInOutline : outline;
+    // Where every outline lesson's chunks are (no text), so "readable" is true for all of them.
+    const meta = await this.repository.chunkIndex(scope, courseId, outline.map((l) => l.id));
+    const byLesson = new Map<number, ChunkMeta[]>();
+    for (const m of meta) byLesson.set(Number(m.lesson_id), [...(byLesson.get(Number(m.lesson_id)) ?? []), m]);
+
+    const modules: PromptOverview['outline'] = [];
+    for (const l of outline) {
+      let mod = modules[modules.length - 1];
+      if (!mod || mod.module !== l.module_title) modules.push((mod = { module: l.module_title, lessons: [] }));
+      mod.lessons.push({ title: l.title, readable: (byLesson.get(l.id)?.length ?? 0) > 0, completed: completed ? completed.has(l.id) : null });
+    }
+    const overview: PromptOverview = {
+      scope: 'course',
+      basis,
+      completedCount: completed ? completedInOutline.length : null,
+      partial: inScope.some((l) => !byLesson.get(l.id)?.length),
+      outline: modules,
+    };
+    const outlineTokens = approxTokens(modules.map((m) => m.module + m.lessons.map((l) => `${l.title} readable completed`).join(' ')).join(' ')) + 20 * outline.length;
+    const chosen = sampleAcrossLessons(inScope.map((l) => ({ lessonId: l.id, chunks: byLesson.get(l.id) ?? [] })), MAX_COURSE_OVERVIEW_CHUNKS);
+    const picked = await this.readTrimmed(scope, courseId, inScope.map((l) => l.id), chosen, Math.max(1500, MAX_CONTEXT_TOKENS - outlineTokens));
+    return { picked, overview };
+  }
+
+  /** Read the chosen chunks and trim each so together they fit `budget` tokens. */
+  private async readTrimmed(scope: OrgScope, courseId: number, lessonIds: number[], chosen: ChunkMeta[], budget: number): Promise<ChunkHit[]> {
+    const rows = await this.repository.chunksByIds(scope, courseId, lessonIds, chosen.map((c) => c.id));
+    const each = perChunkTokens(rows.length, budget);
+    return rows.map((r) => ({ ...r, chunk_text: trimToTokens(r.chunk_text, each) }));
+  }
+
+  /** The fixed reply to a conversational turn, with follow-ups built from section titles. */
+  private async smallTalkTurn(scope: OrgScope, courseId: number, lessonId: number, lessonTitle: string, kind: SmallTalkKind) {
+    const sections = await this.repository.lessonSections(scope, courseId, lessonId, 6);
+    return { body: smallTalkReply(kind, lessonTitle), followups: smallTalkFollowups(lessonTitle, sections) };
   }
 
   private async semantic(scope: OrgScope, userId: number, courseId: number, lessonIds: number[], lessonId: number, query: string, feature: string) {
