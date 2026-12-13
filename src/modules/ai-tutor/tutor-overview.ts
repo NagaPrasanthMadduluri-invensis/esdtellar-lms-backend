@@ -44,7 +44,7 @@ export function editDistance(a: string, b: string, cap = 2): number {
  */
 const VOCAB: Record<string, string[]> = {
   summary: ['summary', 'summaries', 'summery', 'summarise', 'summarize', 'summarised', 'summarized', 'summarising', 'summarizing', 'tldr', 'rundown', 'gist', 'synopsis'],
-  recap: ['recap', 'recaps', 'recapitulate', 'revise', 'revision', 'review', 'refresher', 'overview', 'outline', 'brief', 'briefly', 'nutshell'],
+  recap: ['recap', 'recaps', 'introduction', 'intro', 'introductory', 'basics', 'recapitulate', 'revise', 'revision', 'review', 'refresher', 'overview', 'outline', 'brief', 'briefly', 'nutshell'],
   learned: ['learned', 'learnt', 'learnd', 'lerned', 'lernt', 'studied', 'covered', 'taught', 'done', 'read', 'watched', 'completed', 'finished'],
   learn: ['learn', 'lern', 'study', 'teach', 'teaches', 'cover', 'covers', 'contain', 'contains', 'include', 'includes', 'discuss', 'discusses'],
   key: ['key', 'main', 'important', 'core', 'major', 'big', 'essential', 'top', 'central'],

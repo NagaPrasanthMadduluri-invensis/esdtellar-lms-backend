@@ -48,6 +48,8 @@ describe('classifyBroadQuestion', () => {
     ['what are the key ponts', 'lesson'],
     ['what have i leanred', 'course'],
     ['what did i lern in this cours', 'course'],
+    ['what is introduction of this course ?', 'course'],
+    ['give me the intro of this lesson', 'lesson'],
   ])('tolerates typos: %s', (q, scope) => {
     expect(classifyBroadQuestion(q)?.scope).toBe(scope);
   });
@@ -56,6 +58,7 @@ describe('classifyBroadQuestion', () => {
     'How does escalation work?',
     'Summarise the escalation steps',
     'What is the risk owner?',
+    'What does the introduction to law say?',
     'What did I learn about escalation?',
     'Explain the second step',
     'explain this',
