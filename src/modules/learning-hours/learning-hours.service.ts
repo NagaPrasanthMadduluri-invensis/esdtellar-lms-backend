@@ -441,6 +441,18 @@ export class LearningHoursService {
   }
 
   /**
+   * Minutes and days learned per person inside a window. The lesson half, like
+   * `minutesByPeriod`, so a period's departments add up to the same months on
+   * the Analytics trend. Someone with nothing in the window is absent.
+   */
+  async minutesAndDaysByUserInWindow(scope: OrgScope, from: string, to: string) {
+    const rows = await this.repository.minutesAndDaysByUserInWindow(scope, from, to);
+    return new Map(
+      rows.map((r) => [Number(r.user_id), { minutes: Number(r.minutes), activeDays: Number(r.active_days) }]),
+    );
+  }
+
+  /**
    * ONE learner's minutes, bucketed by period and split by KIND of learning.
    *
    * Composed exactly the way `minutesByUserAndCourse` composes its two halves,

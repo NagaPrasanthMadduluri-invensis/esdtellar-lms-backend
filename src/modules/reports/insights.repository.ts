@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { sql, type SQL } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
-import { indiaDaySql, indiaTruncSql } from '@/database/india-time';
+import { indiaDayEndSql, indiaDaysWindowSql, indiaDaySql, indiaTruncSql } from '@/database/india-time';
 import { orgScope, type OrgScope } from '@/database/org-scope';
 import {
   courseCompleteSql,
@@ -273,6 +273,73 @@ export class InsightsRepository {
       FROM users u
       WHERE u.role = 'learner' AND u.is_active = 1 AND ${orgScope('u', scope)}
       ORDER BY u.first_name, u.last_name
+    `);
+  }
+
+  /**
+   * What each person did inside a window, apart from learning time (which is
+   * LearningHoursService's): courses assigned, courses completed by the one
+   * definition, assessments failed and not passed by the window's end, the
+   * mean of their best scores, and their last activity up to the window's end.
+   */
+  async learnerActivityInWindow(scope: OrgScope, { from, to }: Window) {
+    return this.db.all<{
+      user_id: number;
+      enrolments: number;
+      completions: number;
+      not_passed: number;
+      avg_score: number | null;
+      last_active_at: string | null;
+    }>(sql`
+      WITH enrolled AS (
+        SELECT user_id, COUNT(*)::int AS n FROM user_course_assignments
+        WHERE ${orgScope('user_course_assignments', scope)} AND ${indiaDaysWindowSql(sql`assigned_at`, from, to)}
+        GROUP BY 1
+      ),
+      done AS (
+        SELECT d.user_id, COUNT(*)::int AS n FROM ${courseCompletionsSql(scope.organizationId)} d
+        WHERE ${indiaDaysWindowSql(sql`d.completed_at`, from, to)}
+        GROUP BY 1
+      ),
+      tried AS (
+        SELECT user_id, assessment_id, MAX(percentage) AS best
+        FROM user_assessment_attempts
+        WHERE ${orgScope('user_assessment_attempts', scope)} AND ${indiaDaysWindowSql(sql`submitted_at`, from, to)}
+        GROUP BY 1, 2
+      ),
+      scored AS (
+        SELECT t.user_id, AVG(t.best) AS avg_score,
+               COUNT(*) FILTER (WHERE NOT EXISTS (
+                 SELECT 1 FROM user_assessment_attempts p
+                 WHERE p.user_id = t.user_id AND p.assessment_id = t.assessment_id
+                   AND p.is_passed = 1 AND p.submitted_at < ${indiaDayEndSql(to)}
+               ))::int AS not_passed
+        FROM tried t GROUP BY 1
+      ),
+      seen AS (
+        SELECT user_id, MAX(at) AS at FROM (
+          SELECT user_id, completed_at AS at FROM user_lesson_completions
+            WHERE ${orgScope('user_lesson_completions', scope)} AND completed_at < ${indiaDayEndSql(to)}
+          UNION ALL
+          SELECT user_id, updated_at FROM lesson_video_progress
+            WHERE ${orgScope('lesson_video_progress', scope)} AND updated_at < ${indiaDayEndSql(to)}
+          UNION ALL
+          SELECT user_id, submitted_at FROM user_assessment_attempts
+            WHERE ${orgScope('user_assessment_attempts', scope)} AND submitted_at < ${indiaDayEndSql(to)}
+        ) a GROUP BY 1
+      )
+      SELECT u.id AS user_id,
+             COALESCE(e.n, 0) AS enrolments,
+             COALESCE(d.n, 0) AS completions,
+             COALESCE(s.not_passed, 0) AS not_passed,
+             s.avg_score::float8 AS avg_score,
+             seen.at AS last_active_at
+      FROM users u
+      LEFT JOIN enrolled e ON e.user_id = u.id
+      LEFT JOIN done d ON d.user_id = u.id
+      LEFT JOIN scored s ON s.user_id = u.id
+      LEFT JOIN seen ON seen.user_id = u.id
+      WHERE u.role = 'learner' AND u.is_active = 1 AND ${orgScope('u', scope)}
     `);
   }
 

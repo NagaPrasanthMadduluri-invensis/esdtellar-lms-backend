@@ -12,6 +12,7 @@ import type { BuiltReport } from './insights.service';
 import { SpreadsheetService } from './spreadsheet.service';
 import {
   ActivityQueryDto,
+  AnalyticsBreakdownQueryDto,
   AnalyticsQueryDto,
   ComparisonReportDto,
   GroupReportDto,
@@ -19,7 +20,7 @@ import {
   NudgeDto,
 } from './dto/insights.dto';
 import type { Granularity } from './periods.util';
-import { resolveReportRange } from './periods.util';
+import { ANALYTICS_RANGE_YEARS, resolveReportRange } from './periods.util';
 import { RangeRuleError } from '@/modules/progress-range/range';
 
 /**
@@ -99,6 +100,20 @@ export class ReportsController {
     return this.insights.analytics(
       scope,
       (query.granularity as Granularity) ?? 'monthly',
+      query.history === 'full',
+    );
+  }
+
+  /** The same page's departments and learners, for one chosen period. */
+  @Get('analytics/breakdown')
+  @Permissions('view_reports')
+  async analyticsBreakdown(
+    @CurrentScope() scope: OrgScope,
+    @Query() query: AnalyticsBreakdownQueryDto,
+  ) {
+    return this.insights.breakdown(
+      scope,
+      checkedRange(() => resolveReportRange(query.from, query.to, localDay(), ANALYTICS_RANGE_YEARS)),
     );
   }
 
@@ -331,8 +346,13 @@ function periodOf(dto: { window?: string; from?: string; to?: string }): {
 } {
   const window = dto.window ?? 'all';
   if (window !== 'custom') return { window, range: null };
+  return { window, range: checkedRange(() => resolveReportRange(dto.from, dto.to, localDay())) };
+}
+
+/** Runs a range rule, turning its refusal into the 422 the UI expects. */
+function checkedRange<T>(rule: () => T): T {
   try {
-    return { window, range: resolveReportRange(dto.from, dto.to, localDay()) };
+    return rule();
   } catch (error) {
     if (error instanceof RangeRuleError) {
       throw new UnprocessableEntityException({ message: error.message, code: error.code, errors: error.errors });

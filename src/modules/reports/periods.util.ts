@@ -72,6 +72,16 @@ const MAX_BUCKETS: Record<Granularity, number> = {
   'multi-year': 4,
 };
 
+/**
+ * Months on the axis when the caller asks for the full history (2026-12-13:
+ * the Analytics year filter needs 2023 in 2026, which the 18-month default
+ * cannot reach). The default axis keeps its own cap.
+ */
+export const FULL_HISTORY_MONTHS = 120;
+
+/** The longest range Analytics will break down by department and learner. */
+export const ANALYTICS_RANGE_YEARS = 10;
+
 /** Years folded into one bucket, per granularity. Only `multi-year` folds. */
 const YEARS_PER_BUCKET = 2;
 
@@ -185,6 +195,7 @@ export function buildPeriods(
   firstActivity: string | null,
   lastActivity: string | null,
   today = new Date(),
+  fullHistory = false,
 ): Period[] {
   // Weeks are their own axis — see `Period.keys` for why they cannot fold.
   if (granularity === 'weekly') {
@@ -206,7 +217,8 @@ export function buildPeriods(
   }
 
   const ordered = [...byKey.values()].sort((a, b) => (a.key < b.key ? -1 : 1));
-  return ordered.slice(-MAX_BUCKETS[granularity]);
+  const cap = fullHistory && granularity === 'monthly' ? FULL_HISTORY_MONTHS : MAX_BUCKETS[granularity];
+  return ordered.slice(-cap);
 }
 
 /**
@@ -336,6 +348,7 @@ export function resolveReportRange(
   from: string | null | undefined,
   to: string | null | undefined,
   today: string,
+  years: number = REPORT_RANGE_YEARS,
 ): { from: string; to: string } {
   if (!from) throw new RangeRuleError('RANGE_INVALID', 'Choose a start date.', { from: 'Choose a start date.' });
   if (!to) throw new RangeRuleError('RANGE_INVALID', 'Choose an end date.', { to: 'Choose an end date.' });
@@ -354,10 +367,10 @@ export function resolveReportRange(
     throw new RangeRuleError('RANGE_FUTURE', "The range can't end after today.", { to: "The end date can't be after today." });
   }
   let earliest = to;
-  for (let i = 0; i < REPORT_RANGE_YEARS; i++) earliest = yearBefore(earliest);
+  for (let i = 0; i < years; i++) earliest = yearBefore(earliest);
   if (from <= earliest) {
-    throw new RangeRuleError('RANGE_TOO_LONG', `Choose a period of ${REPORT_RANGE_YEARS} years or less.`, {
-      from: `Choose a period of ${REPORT_RANGE_YEARS} years or less.`,
+    throw new RangeRuleError('RANGE_TOO_LONG', `Choose a period of ${years} years or less.`, {
+      from: `Choose a period of ${years} years or less.`,
     });
   }
   return { from, to };

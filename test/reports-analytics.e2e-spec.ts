@@ -157,6 +157,56 @@ describe('reports and analytics', () => {
       const a = await adminA.get('/api/admin/analytics').query({ granularity: 'monthly' }).expect(200);
       expect(a.body.learnerEngagement.some((l: { id: number }) => l.id === p.id)).toBe(false);
     });
+
+    it('reaches July-December 2023 with history=full, and breaks it down by department and learner', async () => {
+      const p = await newPerson(adminB, fx.B);
+      const gone = await newPerson(adminB, fx.B);
+      const c = await makeCourse(adminB, [p.id, gone.id]);
+      await dbQuery('UPDATE users SET department = $2 WHERE id = $1', [p.id, 'History 2023']);
+      await dbQuery('UPDATE lessons SET duration_minutes = 60 WHERE id = $1', [c.lessonId]);
+      // 23:00 UTC on 30 June is 1 July in India: the first day counts.
+      await dbQuery("UPDATE user_course_assignments SET assigned_at = '2023-06-30T23:00:00Z' WHERE course_id = $1", [c.id]);
+      for (const [user, at] of [[p.id, '2023-06-30T23:00:00Z'], [gone.id, '2023-12-31T10:00:00Z']] as const) {
+        await dbQuery('INSERT INTO user_lesson_completions (user_id, lesson_id, completed_at, organization_id) VALUES ($1, $2, $3, $4)', [user, c.lessonId, at, fx.B.id]);
+      }
+      await dbQuery('UPDATE users SET is_active = 0 WHERE id = $1', [gone.id]);
+
+      const short = await adminB.get('/api/admin/analytics').query({ granularity: 'monthly' }).expect(200);
+      expect(short.body.periods.length).toBeLessThanOrEqual(18);
+      const full = await adminB.get('/api/admin/analytics').query({ granularity: 'monthly', history: 'full' }).expect(200);
+      expect(full.body.periods.map((x: { key: string }) => x.key)).toEqual(expect.arrayContaining(['2023-07', '2023-12']));
+      expect(full.body.series.hours).toHaveLength(full.body.periods.length);
+      await adminB.get('/api/admin/analytics').query({ history: 'some' }).expect(400);
+
+      const r = await adminB.get('/api/admin/analytics/breakdown').query({ from: '2023-07-01', to: '2023-12-31' }).expect(200);
+      const me = r.body.learners.find((l: { id: number }) => l.id === p.id);
+      expect(me).toEqual(expect.objectContaining({ department: 'History 2023', hours: 1, activeDays: 1, enrolments: 1 }));
+      expect(me.email).toBeUndefined();
+      expect(r.body.departments.find((d: { department: string }) => d.department === 'History 2023'))
+        .toEqual(expect.objectContaining({ learners: 1, activeLearners: 1, hours: 1, enrolments: 1 }));
+      // The deactivated learner is not listed, and their hour is still accounted for.
+      expect(r.body.learners.some((l: { id: number }) => l.id === gone.id)).toBe(false);
+      expect(r.body.others).toEqual({ people: 1, hours: 1 });
+      // Departments plus others = the trend for the same months.
+      const trend = full.body.periods.reduce((n: number, x: { key: string }, i: number) =>
+        (x.key >= '2023-07' && x.key <= '2023-12' ? n + full.body.series.hours[i] : n), 0);
+      const depts = r.body.departments.reduce((n: number, d: { hours: number }) => n + d.hours, 0);
+      expect(depts + r.body.others.hours).toBeCloseTo(trend, 1);
+
+      // The next half holds none of it; another organisation never sees it.
+      const next = await adminB.get('/api/admin/analytics/breakdown').query({ from: '2024-01-01', to: '2024-06-30' }).expect(200);
+      expect(next.body.learners.find((l: { id: number }) => l.id === p.id)).toEqual(expect.objectContaining({ hours: 0, enrolments: 0, activeDays: 0 }));
+      const a = await adminA.get('/api/admin/analytics/breakdown').query({ from: '2023-07-01', to: '2023-12-31' }).expect(200);
+      expect(a.body.learners.some((l: { id: number }) => l.id === p.id)).toBe(false);
+    });
+
+    it('refuses a breakdown range that is missing, reversed, in the future or over ten years', async () => {
+      const ask = (q: Record<string, string>) => adminA.get('/api/admin/analytics/breakdown').query(q).expect(422);
+      expect((await ask({})).body.code).toBe('RANGE_INVALID');
+      expect((await ask({ from: '2024-02-01', to: '2024-01-01' })).body.code).toBe('RANGE_INVALID');
+      expect((await ask({ from: '2024-01-01', to: addDays(localDay(), 1) })).body.code).toBe('RANGE_FUTURE');
+      expect((await ask({ from: '2010-01-01', to: '2024-01-01' })).body.code).toBe('RANGE_TOO_LONG');
+    });
   });
 
   describe('reports builder', () => {
@@ -365,6 +415,7 @@ describe('reports and analytics', () => {
       const dashOnly = await limitedAdmin(app, adminA, fx.A, ['view_dashboard']);
       await dashOnly.agent.get('/api/admin/dashboard').expect(200);
       await dashOnly.agent.get('/api/admin/analytics').expect(403);
+      await dashOnly.agent.get('/api/admin/analytics/breakdown').expect(403);
       await dashOnly.agent.post('/api/admin/reports/individual').send({ user_id: learnerId }).expect(403);
       await dashOnly.agent.get('/api/admin/activity').expect(403);
 

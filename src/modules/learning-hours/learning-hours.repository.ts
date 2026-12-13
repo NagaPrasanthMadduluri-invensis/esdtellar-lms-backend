@@ -542,6 +542,21 @@ export class LearningHoursRepository {
     `);
   }
 
+  /** The same, with the India days that carried any minutes (Analytics breakdown). */
+  async minutesAndDaysByUserInWindow(
+    scope: OrgScope,
+    from: string,
+    to: string,
+  ): Promise<(UserWindowMinutesRow & { active_days: number })[]> {
+    return this.db.all<UserWindowMinutesRow & { active_days: number }>(sql`
+      WITH source AS (${this.lessonSource(scope, { window: { from, to } })})
+      SELECT s.user_id, COALESCE(SUM(s.minutes), 0) AS minutes,
+             (COUNT(DISTINCT ${indiaDaySql(sql`s.at`)}) FILTER (WHERE s.minutes > 0))::int AS active_days
+      FROM source s
+      GROUP BY s.user_id
+    `);
+  }
+
   /**
    * WHAT KIND of learning an hour came from, for ONE learner.
    *

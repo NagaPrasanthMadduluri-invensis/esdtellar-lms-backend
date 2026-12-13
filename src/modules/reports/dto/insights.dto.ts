@@ -48,6 +48,24 @@ export class AnalyticsQueryDto {
     message: `granularity must be one of: ${GRANULARITIES.join(', ')}`,
   })
   granularity?: string;
+
+  /** `full`: every month with data (up to ten years), not the last 18. Monthly only. */
+  @IsOptional()
+  @IsIn(['full'], { message: 'history must be: full' })
+  history?: string;
+}
+
+/** Analytics by department and learner for one period, inclusive India days. */
+export class AnalyticsBreakdownQueryDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(10)
+  from?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(10)
+  to?: string;
 }
 
 /**

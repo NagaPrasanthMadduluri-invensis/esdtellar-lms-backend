@@ -212,9 +212,9 @@ export class InsightsService {
 
   // ═══════════════════════════ ANALYTICS ═══════════════════════════════
 
-  async analytics(scope: OrgScope, granularity: Granularity) {
+  async analytics(scope: OrgScope, granularity: Granularity, fullHistory = false) {
     const extent = await this.repository.activityExtent(scope);
-    const periods = buildPeriods(granularity, extent.first, extent.last);
+    const periods = buildPeriods(granularity, extent.first, extent.last, undefined, fullHistory);
     /* WEEKS ARE QUERIED AT THEIR OWN UNIT. Every coarser granularity folds
        monthly rows — one query shape, and a quarter that cannot disagree
        with the sum of its own months (§10.12). A week straddles two months,
@@ -339,6 +339,76 @@ export class InsightsService {
         deptMinutes,
         modeSeries,
       ),
+    };
+  }
+
+  /**
+   * Departments and learners for one period (v2 brief
+   * `2026-12-10-admin-analytics-breakdown.md`). Every active learner is
+   * listed, with zeros when they did nothing: that is what an admin looks for.
+   *
+   * `others` is the learning time of people who are not listed (deactivated
+   * learners, admins). The trend counts them, so without it the departments
+   * of an old period would fall short of the trend with no explanation.
+   */
+  async breakdown(scope: OrgScope, range: { from: string; to: string }) {
+    const [learners, minutes, activity] = await Promise.all([
+      this.repository.learnerEngagement(scope),
+      this.hours.minutesAndDaysByUserInWindow(scope, range.from, range.to),
+      this.repository.learnerActivityInWindow(scope, range),
+    ]);
+    const byUser = new Map(activity.map((a) => [Number(a.user_id), a]));
+    const rows = learners.map((l) => {
+      const id = Number(l.id);
+      const m = minutes.get(id);
+      const a = byUser.get(id);
+      minutes.delete(id);
+      return {
+        minutes: m?.minutes ?? 0,
+        row: {
+          id,
+          name: `${l.first_name} ${l.last_name}`,
+          department: l.department?.trim() || null,
+          job_level: l.job_level,
+          location: l.location,
+          hours: round1((m?.minutes ?? 0) / 60),
+          activeDays: m?.activeDays ?? 0,
+          enrolments: Number(a?.enrolments ?? 0),
+          completions: Number(a?.completions ?? 0),
+          notPassed: Number(a?.not_passed ?? 0),
+          avgScore: a?.avg_score == null ? null : Math.round(Number(a.avg_score)),
+          lastActiveAt: a?.last_active_at ?? null,
+        },
+      };
+    });
+
+    const groups = new Map<string | null, typeof rows>();
+    for (const r of rows) groups.set(r.row.department, [...(groups.get(r.row.department) ?? []), r]);
+    const sum = (list: typeof rows, pick: (r: (typeof rows)[number]) => number) =>
+      list.reduce((n, r) => n + pick(r), 0);
+    const left = [...minutes.values()].filter((m) => m.minutes > 0);
+
+    return {
+      ...range,
+      departments: [...groups.entries()]
+        .map(([department, list]) => {
+          const scores = list.map((r) => r.row.avgScore).filter((s): s is number => s !== null);
+          return {
+            department,
+            learners: list.length,
+            activeLearners: list.filter((r) => r.row.activeDays > 0).length,
+            hours: round1(sum(list, (r) => r.minutes) / 60),
+            activeDays: sum(list, (r) => r.row.activeDays),
+            enrolments: sum(list, (r) => r.row.enrolments),
+            completions: sum(list, (r) => r.row.completions),
+            notPassed: sum(list, (r) => r.row.notPassed),
+            avgScore: scores.length ? Math.round(scores.reduce((x, y) => x + y, 0) / scores.length) : null,
+          };
+        })
+        .sort((x, y) => y.hours - x.hours || String(x.department).localeCompare(String(y.department))),
+      learners: rows.map((r) => r.row),
+      others: { people: left.length, hours: round1(left.reduce((n, m) => n + m.minutes, 0) / 60) },
+      notAvailable: {},
     };
   }
 
