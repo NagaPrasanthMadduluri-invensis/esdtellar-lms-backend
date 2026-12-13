@@ -1,4 +1,4 @@
-import { learnedToday, learningDay, milestonesReached, milestoneText, streakFromDays } from './achievements';
+import { learnedToday, learningDay, milestonesReached, milestoneText, STREAK_LOOKBACK_DAYS, STREAK_MILESTONES, streakFromDays } from './achievements';
 
 describe('achievement milestones (2026-12-03)', () => {
   it('points: every rung reached, none below the first', () => {
@@ -6,6 +6,17 @@ describe('achievement milestones (2026-12-03)', () => {
     expect(milestonesReached('points', 100)).toEqual([100]);
     expect(milestonesReached('points', 830)).toEqual([100, 250, 500]);
     expect(milestonesReached('points', null)).toEqual([]);
+  });
+
+  it('looks back far enough that every streak milestone can be reached (100 days was unreachable at 60)', () => {
+    expect(STREAK_LOOKBACK_DAYS).toBeGreaterThan(STREAK_MILESTONES.at(-1)!);
+    const today = new Date(2026, 11, 13, 12);
+    const days = Array.from({ length: 101 }, (_, i) => {
+      const d = new Date(2026, 11, 13 - i);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    });
+    expect(streakFromDays(days, today)).toBe(101);
+    expect(milestonesReached('streak', 101)).toContain(100);
   });
 
   it('streak: 3, 7, 14, 30, 60, 100 days', () => {

@@ -11,6 +11,7 @@ import {
 import {
   milestonesReached,
   milestoneText,
+  STREAK_LOOKBACK_DAYS,
   streakFromDays,
   type MilestoneKind,
 } from '@/common/achievements';
@@ -204,7 +205,7 @@ export class BadgesService {
         if (!paused) {
           await this.announceMilestones(scope, userId, 'points', milestonesReached('points', stats.points));
         }
-        const days = await this.repository.activityDays(scope, userId, 120);
+        const days = await this.repository.activityDays(scope, userId, STREAK_LOOKBACK_DAYS);
         await this.announceMilestones(scope, userId, 'streak', milestonesReached('streak', streakFromDays(days)));
       } catch (error) {
         this.logger.warn(`Milestones skipped for user=${userId}: ${error instanceof Error ? error.message : String(error)}`);

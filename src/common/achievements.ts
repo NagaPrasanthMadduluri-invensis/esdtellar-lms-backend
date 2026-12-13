@@ -21,6 +21,15 @@ export const CELEBRATION_TYPES = [
 
 export const POINT_MILESTONES = [100, 250, 500, 1000, 2500, 5000, 10000] as const;
 export const STREAK_MILESTONES = [3, 7, 14, 30, 60, 100] as const;
+
+/**
+ * How far back every daily streak looks, in days. One constant for Home, My
+ * progress, the milestones and the admin board, so they agree, and well past
+ * the last milestone: a 60-day window once capped every streak at 60 and made
+ * the 100-day milestone unreachable (fixed 2026-12-13). A streak longer than
+ * this shows as this many days.
+ */
+export const STREAK_LOOKBACK_DAYS = 400;
 /** Leaderboard tiers, a personal best each: top 10, top 3, then #1. */
 export const RANK_TIERS = [10, 3, 1] as const;
 

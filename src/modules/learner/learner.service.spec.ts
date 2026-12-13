@@ -1,3 +1,4 @@
+import { STREAK_LOOKBACK_DAYS } from '@/common/achievements';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { assertLessonUnlocked, completedOn, LearnerService, unlockedLessonIds } from './learner.service';
 import { resolveRules } from '@/modules/leaderboard/points';
@@ -234,10 +235,10 @@ describe('LearnerService.streakNow (progress range, 0100)', () => {
     return { svc: new LearnerService(repo, noop, noop, noop, noop, noop, noop, noop, noop, noop), repo };
   };
 
-  it('counts the run ending today, from the dashboard\'s 60-day window', async () => {
+  it('counts the run ending today, from the dashboard\'s window (STREAK_LOOKBACK_DAYS)', async () => {
     const { svc, repo } = make([day(0), day(-1), day(-2), day(-4)]);
     await expect(svc.streakNow(scope, 9)).resolves.toEqual({ current: 3, learnedToday: true });
-    expect(repo.activityDates).toHaveBeenCalledWith(scope, 9, 60);
+    expect(repo.activityDates).toHaveBeenCalledWith(scope, 9, STREAK_LOOKBACK_DAYS);
   });
 
   it('keeps a run that ended yesterday, with today not yet learned', async () => {

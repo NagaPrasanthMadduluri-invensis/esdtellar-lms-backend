@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 
-import { streakFromDays } from '@/common/achievements';
+import { STREAK_LOOKBACK_DAYS, streakFromDays } from '@/common/achievements';
 import { BADGES, isBadge, isJourneyBadgeKey } from '@/common/badges';
 import {
   leaderboardName,
@@ -50,7 +50,6 @@ export interface AdminLearnerDetails {
 }
 
 /** Days of activity read for a streak (the badge milestone check reads the same). */
-const STREAK_WINDOW_DAYS = 120;
 
 export interface LeaderboardEntry {
   id: number;
@@ -201,7 +200,7 @@ export class LeaderboardService {
   async adminDetails(scope: OrgScope, month: string = thisMonth()): Promise<Map<number, AdminLearnerDetails>> {
     const [extras, days, badges] = await Promise.all([
       this.repository.adminExtras(scope, month, quarterStartOf(month)),
-      this.repository.activityDays(scope, STREAK_WINDOW_DAYS),
+      this.repository.activityDays(scope, STREAK_LOOKBACK_DAYS),
       this.repository.earnedBadges(scope),
     ]);
     const out = new Map<number, AdminLearnerDetails>();

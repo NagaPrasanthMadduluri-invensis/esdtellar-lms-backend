@@ -105,6 +105,25 @@ describe('celebrations', () => {
     expect(await dbQuery("SELECT 1 FROM notifications WHERE user_id = $1 AND type = 'streak_milestone'", [p.id])).toHaveLength(1);
   });
 
+  it('a 101-day streak shows on Home and reaches the 100-day milestone (the window once stopped at 60)', async () => {
+    const course = await makeCourse(adminA, { lessons: 101 });
+    const p = await person();
+    await assignCourse(adminA, course.id, [p.id]);
+    const me = await signIn(app, p);
+    await me.get('/api/learner/dashboard').expect(200); // silent baseline
+    await dbQuery(
+      `INSERT INTO user_lesson_completions (organization_id, user_id, lesson_id, completed_at)
+       SELECT $1, $2, l, now() - ((i - 1) || ' days')::interval
+       FROM unnest($3::int[]) WITH ORDINALITY AS t(l, i)`,
+      [fx.A.id, p.id, course.lessonIds],
+    );
+    const dash = (await me.get('/api/learner/dashboard').expect(200)).body;
+    expect(dash.streak).toBe(101);
+    await settle();
+    const titles = (await dbQuery("SELECT title FROM notifications WHERE user_id = $1 AND type = 'streak_milestone'", [p.id])).map((r: { title: string }) => r.title);
+    expect(titles).toContain('100-day learning streak');
+  });
+
   it('a learner who already holds a milestone is not told about it when this starts', async () => {
     const course = await makeCourse(adminA, { lessons: 3 });
     const p = await person();

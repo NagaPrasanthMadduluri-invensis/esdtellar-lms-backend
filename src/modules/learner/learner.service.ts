@@ -1,5 +1,5 @@
 import { indiaDayOf, localDay } from '@/tz';
-import { learnedToday, streakFromDays } from '@/common/achievements';
+import { learnedToday, STREAK_LOOKBACK_DAYS, streakFromDays } from '@/common/achievements';
 import { courseStage } from '@/common/course-stages';
 import { completionBlocker, effectiveCompletionMethod } from '@/common/lesson-completion';
 import { headingAnchors } from '@/common/lesson-html';
@@ -603,11 +603,11 @@ export class LearnerService {
 
   /**
    * Today's learning streak and whether today already counts, by the same
-   * rule and the same 60-day window as the dashboard, so My progress by date
+   * rule and the same window (STREAK_LOOKBACK_DAYS) as the dashboard, so My progress by date
    * range (0100) shows the figure Home shows.
    */
   async streakNow(scope: OrgScope, userId: number): Promise<{ current: number; learnedToday: boolean }> {
-    const rows = await this.repository.activityDates(scope, userId, 60);
+    const rows = await this.repository.activityDates(scope, userId, STREAK_LOOKBACK_DAYS);
     const days = rows.map((d) => String(d.day).slice(0, 10));
     return { current: streakFromDays(days), learnedToday: learnedToday(days) };
   }
@@ -870,7 +870,7 @@ export class LearnerService {
         this.hours.scormMinutes(scope, currentMonthKey(), previousMonthKey(), monthWeeks()),
         this.repository.recentAttempts(scope, userId, 5),
         this.repository.coEnrolledPeers(scope, userId, 6),
-        this.repository.activityDates(scope, userId, 60),
+        this.repository.activityDates(scope, userId, STREAK_LOOKBACK_DAYS),
         this.certificates.listForLearner(scope, userId),
         this.rewardContext(scope, userId),
         this.orgGoal(scope),
