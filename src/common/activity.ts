@@ -42,6 +42,9 @@ export const ACTIVITY_TYPES = {
   'progress_share.created': { label: 'Progress shared with manager', group: 'users' },
   'progress_share.viewed': { label: 'Shared progress viewed', group: 'users' },
   'progress_share.stopped': { label: 'Progress sharing stopped', group: 'users' },
+  // Admin AI assistant (0126, v2 docs/ai-tutor/06 A6): an admin opened one
+  // learner's report through the assistant. Who looked at whom; never the question.
+  'ai_assistant.person_viewed': { label: 'Learner report viewed in AI assistant', group: 'users' },
 
   course_created: { label: 'Course created', group: 'content' },
   course_updated: { label: 'Course updated', group: 'content' },

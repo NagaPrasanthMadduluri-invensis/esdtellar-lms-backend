@@ -86,6 +86,15 @@ const REDACT = [
   'user_message', 'selected_text', 'history',
 ];
 
+/**
+ * Keys redacted only on one route, where a common name carries free text:
+ * the admin AI assistant's question is `message` (v2 docs/ai-tutor/06 §6),
+ * a key too generic to redact everywhere.
+ */
+const ROUTE_REDACT: Array<{ path: RegExp; keys: string[] }> = [
+  { path: /\/admin\/ai\/assistant\/messages\/?$/, keys: ['message'] },
+];
+
 const MAX_SUMMARY_BYTES = 4000;
 const MAX_ARRAY_ITEMS = 5;
 
@@ -139,7 +148,8 @@ export class AuditMiddleware implements NestMiddleware {
      * finish handler can record something the caller never sent — which is
      * the one thing an audit log must not do.
      */
-    const summary = this.summarise(request.body);
+    const routeKeys = ROUTE_REDACT.filter((r) => r.path.test(path)).flatMap((r) => r.keys);
+    const summary = this.summarise(request.body, routeKeys);
 
     response.on('finish', () => {
       void this.audit.record(
@@ -265,7 +275,7 @@ export class AuditMiddleware implements NestMiddleware {
    * in this table on every upload — while "500 rows" is precisely the fact
    * somebody auditing that import wants.
    */
-  private summarise(body: unknown): unknown {
+  private summarise(body: unknown, routeKeys: string[] = []): unknown {
     if (body === null || body === undefined) return null;
     if (typeof body !== 'object') return null;
     if (Array.isArray(body) && body.length === 0) return null;
@@ -283,7 +293,7 @@ export class AuditMiddleware implements NestMiddleware {
         const out: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
           const key = k.toLowerCase();
-          out[k] = REDACT.some((r) => key.includes(r)) ? '[redacted]' : walk(v, depth + 1);
+          out[k] = REDACT.some((r) => key.includes(r)) || routeKeys.includes(key) ? '[redacted]' : walk(v, depth + 1);
         }
         return out;
       }

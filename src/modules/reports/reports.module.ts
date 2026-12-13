@@ -32,6 +32,9 @@ import { SpreadsheetService } from './spreadsheet.service';
   // AnalyticsService is exported so the AI Insights admin vertical can reuse the
   // ONE org aggregate (completion rate, dept roll-up, overdue) rather than
   // writing a second one (§10.54). Nothing else outside this module injects it.
-  exports: [SpreadsheetService, AnalyticsService],
+  // InsightsService (group / individual / comparison reports) and its
+  // repository are exported for the admin AI assistant (v2 docs/ai-tutor/06),
+  // which runs the same report builders the Reports page runs.
+  exports: [SpreadsheetService, AnalyticsService, InsightsService, InsightsRepository],
 })
 export class ReportsModule {}

@@ -151,6 +151,14 @@ export class UpdateOrgSettingsDto {
   @IsOptional() @IsBoolean() ai_tutor_enabled?: boolean;
 
   /**
+   * Admin AI assistant switch (0126). Off by default and separate from the
+   * tutor: turning it on lets admins ask questions about their organisation's
+   * learning; the assistant sends aggregates and pseudonyms, never names, to
+   * the AI provider (v2 docs/ai-tutor/06).
+   */
+  @IsOptional() @IsBoolean() ai_assistant_enabled?: boolean;
+
+  /**
    * Leaderboard privacy (0064). The switch hides the learner leaderboard, the
    * Home podium and the kudos board; points and badges still accrue. The name
    * display decides how colleagues are named to each other there.

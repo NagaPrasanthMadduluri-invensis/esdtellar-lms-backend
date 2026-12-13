@@ -265,6 +265,24 @@ export interface AppConfig {
     tutorModel: string;
     tutorFallbackModel: string;
     visionModel: string;
+    /**
+     * The admin AI learning assistant (v2 docs/ai-tutor/06, A-D5): the tutor's
+     * chat model for both the plan and the write call, the same fallback.
+     */
+    assistantModel: string;
+    assistantFallbackModel: string;
+    assistant: {
+      /** Questions per admin per India day (A12), durable in ai_assistant_usage. */
+      dailyMessages: number;
+      /** max_tokens for the plan call and the write call (fallback model gets its own). */
+      planMaxOutputTokens: number;
+      writeMaxOutputTokens: number;
+      fallbackMaxOutputTokens: number;
+      /** Per model call (A12: 45 s). */
+      timeoutMs: number;
+      /** Tool results sent to the write call are trimmed to about this many tokens (A12: 8k). */
+      maxInputTokens: number;
+    };
     tutor: {
       dailyMessages: number;
       orgMonthlyTokens: number;
@@ -444,6 +462,7 @@ export default (): AppConfig => ({
       removed_community_replies: Number(process.env.RETENTION_REMOVED_COMMUNITY_DAYS ?? 30),
       stale_referrals: Number(process.env.RETENTION_REFERRAL_DAYS ?? 365),
       ai_tutor_conversations: Number(process.env.TUTOR_RETENTION_DAYS ?? 30),
+      ai_assistant_conversations: Number(process.env.ASSISTANT_RETENTION_DAYS ?? 30),
       certificate_files: Number(process.env.RETENTION_CERTIFICATE_FILE_DAYS ?? 365),
     },
   },
@@ -586,6 +605,20 @@ export default (): AppConfig => ({
       maxNarrationSeconds: positiveIntOr(process.env.TUTOR_NARRATION_MAX_SECONDS, 900),
       maxNarrationBytes: positiveIntOr(process.env.TUTOR_NARRATION_MAX_BYTES, 25 * 1024 * 1024),
       jobSeconds: 8 * 60,
+    },
+    // Admin assistant (v2 docs/ai-tutor/06 A-D5, 07): the tutor's benchmarked
+    // models for both calls unless set on their own.
+    assistantModel: process.env.AI_ASSISTANT_MODEL ?? process.env.AI_TUTOR_MODEL ?? 'openai/gpt-6-luna',
+    assistantFallbackModel:
+      process.env.AI_ASSISTANT_FALLBACK_MODEL ?? process.env.AI_TUTOR_FALLBACK_MODEL ?? 'anthropic/claude-haiku-5.5',
+    assistant: {
+      dailyMessages: positiveIntOr(process.env.ASSISTANT_DAILY_MESSAGES, 30),
+      planMaxOutputTokens: positiveIntOr(process.env.ASSISTANT_PLAN_MAX_OUTPUT_TOKENS, 800),
+      writeMaxOutputTokens: positiveIntOr(process.env.ASSISTANT_WRITE_MAX_OUTPUT_TOKENS, 1600),
+      // Haiku is wordier (doc 07): a larger cap so its JSON is not cut off.
+      fallbackMaxOutputTokens: positiveIntOr(process.env.ASSISTANT_FALLBACK_MAX_OUTPUT_TOKENS, 2400),
+      timeoutMs: positiveIntOr(process.env.ASSISTANT_TIMEOUT_MS, 45000),
+      maxInputTokens: positiveIntOr(process.env.ASSISTANT_MAX_INPUT_TOKENS, 8000),
     },
     tutor: {
       dailyMessages: Number(process.env.TUTOR_DAILY_MESSAGES ?? 40),

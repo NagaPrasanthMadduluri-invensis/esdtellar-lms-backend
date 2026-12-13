@@ -135,6 +135,14 @@ export class OrganizationsRepository {
     return rows[0]?.v ?? 0;
   }
 
+  async getAiAssistantEnabled(id: number): Promise<number> {
+    const rows = await this.db
+      .select({ v: organizations.aiAssistantEnabled })
+      .from(organizations)
+      .where(eq(organizations.id, id));
+    return rows[0]?.v ?? 0;
+  }
+
   async findPlatformOrganizationId(): Promise<number | null> {
     const rows = await this.db
       .select({ id: organizations.id })
@@ -350,6 +358,7 @@ export class OrganizationsRepository {
       certificateSignatoryTitle?: string | null;
       communityEnabled?: number;
       aiTutorEnabled?: number;
+      aiAssistantEnabled?: number;
       leaderboardEnabled?: number;
       leaderboardNameDisplay?: string;
       defaultLocale?: string;
@@ -383,6 +392,8 @@ export class OrganizationsRepository {
       values.communityEnabled = input.communityEnabled;
     if (input.aiTutorEnabled !== undefined)
       values.aiTutorEnabled = input.aiTutorEnabled;
+    if (input.aiAssistantEnabled !== undefined)
+      values.aiAssistantEnabled = input.aiAssistantEnabled;
     if (input.leaderboardEnabled !== undefined)
       values.leaderboardEnabled = input.leaderboardEnabled;
     if (input.leaderboardNameDisplay !== undefined)

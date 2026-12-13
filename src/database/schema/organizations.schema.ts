@@ -99,6 +99,9 @@ export const organizations = pgTable(
     // Per-tenant AI tutor switch (0124). Default 0 = off: the tutor sends
     // learner questions to a model, so a tenant opts in deliberately.
     aiTutorEnabled: integer('ai_tutor_enabled').notNull().default(0),
+    // Per-tenant admin AI assistant switch (0126). Default 0 = off, separate
+    // from the learner tutor (v2 docs/ai-tutor/06 A13).
+    aiAssistantEnabled: integer('ai_assistant_enabled').notNull().default(0),
     /** Leaderboard switch + how colleagues are named on it (0064). */
     leaderboardEnabled: integer('leaderboard_enabled').notNull().default(1),
     leaderboardNameDisplay: text('leaderboard_name_display').notNull().default('initial'),

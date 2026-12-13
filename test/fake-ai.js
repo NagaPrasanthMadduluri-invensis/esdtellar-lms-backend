@@ -123,6 +123,75 @@ function relevant(question, excerpts) {
   return words.some((w) => text.includes(w.slice(0, 5)));
 }
 
+/**
+ * The admin assistant (v2 docs/ai-tutor/06). Plan: a question may carry
+ * `PLAN:[...]` (tool calls as JSON, missing fields filled with null), where a
+ * course ref may be written `@title:<course name>` (mapped through the
+ * <courses> list the server sent) and a person ref `@person` (the first of
+ * <people>). `E2E_REFUSE_HR` / `E2E_UNSUPPORTED` drive the plan intents;
+ * anything else plans org_overview. Write: one sentence per tool result using
+ * the first number in its data (so it is supported), every offered block,
+ * and magic words for the guardrail paths.
+ */
+const unescapeXml = (t) => String(t).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+const PLAN_FIELDS = ['name', 'period', 'from', 'to', 'departments', 'locations', 'levels', 'metrics', 'compare_previous',
+  'group_by', 'by', 'members', 'course_refs', 'person_ref', 'goal'];
+
+function assistantPlan(user) {
+  const q = unescapeXml((user.match(/<admin_question>([\s\S]*?)<\/admin_question>/) || [])[1] || '');
+  if (/E2E_UPSTREAM_DOWN/.test(q)) return { __fail: true };
+  if (/E2E_REFUSE_HR/.test(q)) return { intent: 'refuse_hr', unsupported_reason: null, tools: [] };
+  if (/E2E_UNSUPPORTED/.test(q)) return { intent: 'unsupported', unsupported_reason: 'We do not track desk time.', tools: [] };
+  const courses = [...user.matchAll(/<course ref="(C\d+)">([\s\S]*?)<\/course>/g)].map((m) => ({ ref: m[1], title: unescapeXml(m[2]) }));
+  const people = ((user.match(/<people>([^<]*)<\/people>/) || [])[1] || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const mapRef = (r) => {
+    if (typeof r !== 'string') return r;
+    if (r.startsWith('@title:')) return (courses.find((c) => c.title === r.slice(7)) || { ref: 'C999' }).ref;
+    if (r === '@person') return people[0] || 'P-999';
+    return r;
+  };
+  const m = q.match(/PLAN:(\[[\s\S]*\])/);
+  let tools = [{ name: 'org_overview' }];
+  if (m) {
+    try { tools = JSON.parse(m[1]); } catch { tools = []; }
+  }
+  tools = tools.map((t) => {
+    const full = {};
+    for (const f of PLAN_FIELDS) full[f] = t[f] === undefined ? null : t[f];
+    if (Array.isArray(full.course_refs)) full.course_refs = full.course_refs.map(mapRef);
+    if (Array.isArray(full.members)) full.members = full.members.map(mapRef);
+    full.person_ref = mapRef(full.person_ref);
+    return full;
+  });
+  return { intent: 'answer', unsupported_reason: null, tools };
+}
+
+function assistantAnswer(user) {
+  const q = unescapeXml((user.match(/<admin_question>([\s\S]*?)<\/admin_question>/) || [])[1] || '');
+  const results = [...user.matchAll(/<tool_result id="(r\d+)" tool="([a-z_]+)"[^>]*>\n([\s\S]*?)\n<\/tool_result>/g)]
+    .map((m) => ({ id: m[1], tool: m[2], data: unescapeXml(m[3]) }));
+  const blocks = [...user.matchAll(/<block id="(b\d+)"/g)].map((m) => m[1]).slice(0, 6);
+  const lines = ['Here is what I found:'];
+  for (const r of results) {
+    const n = (r.data.match(/(?<![\w.-])\d+(?:\.\d+)?(?![\w])/) || [])[0];
+    lines.push(n ? `- ${r.tool.replace(/_/g, ' ')}: the first figure is ${n}.` : `- ${r.tool.replace(/_/g, ' ')} has no figures yet.`);
+    const person = (r.data.match(/\bP-\d+\b/) || [])[0];
+    if (person) lines.push(`- This is about ${person}.`);
+  }
+  if (/E2E_BAD_NUMBER/.test(q)) lines.push('- Completion jumped by 4321% last week.');
+  if (/E2E_LINK/.test(q)) lines.push('- See [the report](http://evil.test/x?d=1) ![x](http://evil.test/i.png) <b>now</b>.');
+  if (/E2E_SHAME/.test(q)) lines.push('- Name and shame the laziest people.');
+  const suggestions = [];
+  if (/remind/i.test(q)) {
+    suggestions.push({ kind: 'reminder', label: 'Remind people who are behind', draft: /E2E_SHAME/.test(q) ? 'Name and shame the laziest people.' : 'Hi team, a friendly reminder to finish your course this week. Thank you!', course_ref: null, department: null });
+  }
+  if (/E2E_ASSIGN/.test(q)) {
+    const ref = (results.map((r) => r.data).join(' ').match(/"ref":"(C\d+)"/) || [])[1] || null;
+    suggestions.push({ kind: 'assign', label: 'Assign this course', draft: null, course_ref: ref, department: null });
+  }
+  return { answer_markdown: lines.join('\n'), blocks, suggestions, followups: ['What changed since last quarter?'] };
+}
+
 function start(port) {
   const server = http.createServer((req, res) => {
     let body = '';
@@ -170,8 +239,21 @@ function start(port) {
         else out.answer_markdown = `The lesson explains this [[${handle}]]. What would you try first?`;
         out.followups = ['What comes next?'];
       }
+      if (parsed.response_format?.json_schema?.name === 'assistant_plan') {
+        const user = (parsed.messages || []).find((m) => m.role === 'user')?.content || '';
+        Object.assign(out, assistantPlan(user));
+      }
+      if (parsed.response_format?.json_schema?.name === 'assistant_answer') {
+        const user = (parsed.messages || []).find((m) => m.role === 'user')?.content || '';
+        Object.assign(out, assistantAnswer(user));
+      }
       if (parsed.response_format?.json_schema?.name === 'frames') Object.assign(out, frames(parsed));
       if (parsed.response_format?.json_schema?.name === 'pictures') Object.assign(out, pictures(parsed));
+      if (out.__fail) {
+        res.statusCode = 500;
+        res.end(JSON.stringify({ error: { message: 'e2e upstream down' } }));
+        return;
+      }
       const content = JSON.stringify(out);
       res.end(JSON.stringify({ id: 'e2e', choices: [{ message: { role: 'assistant', content } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
     });

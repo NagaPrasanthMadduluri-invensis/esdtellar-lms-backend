@@ -75,6 +75,9 @@ export * from './ai-usage.schema';
 /** AI tutor content index and conversations (0125). */
 export * from './ai-tutor.schema';
 
+/** Admin AI learning assistant: conversations and the daily counter (0126). */
+export * from './ai-assistant.schema';
+
 /** Daily engagement (active time) accumulator, compared to learning hours (0072). */
 export * from './engagement.schema';
 

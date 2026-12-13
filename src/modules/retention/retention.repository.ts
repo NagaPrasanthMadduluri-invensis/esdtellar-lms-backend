@@ -213,6 +213,14 @@ export class RetentionRepository {
       /* AI tutor: the person's questions and the answers to them (0125) */
       await q(sql`DELETE FROM ai_tutor_conversations WHERE user_id = ${userId}`);
 
+      /* Admin AI assistant (0126): the person's own questions and answers, and
+         their name in any admin's stored report blocks (they were shown names) */
+      await q(sql`DELETE FROM ai_assistant_conversations WHERE user_id = ${userId}`);
+      await q(sql`UPDATE ai_assistant_messages
+                     SET body = ${scrub(sql`body`)}, blocks = ${scrub(sql`blocks::text`)}::jsonb
+                   WHERE organization_id = ${org}
+                     AND (${contains(sql`body`)} OR ${contains(sql`blocks::text`)})`);
+
       /* email queue */
       await q(sql`DELETE FROM email_outbox WHERE user_id = ${userId}`);
       await q(sql`UPDATE email_outbox
@@ -348,6 +356,8 @@ export class RetentionRepository {
         return { table: 'community_posts', where: sql`deleted_at IS NOT NULL AND deleted_at < ${before}` };
       case 'ai_tutor_conversations':
         return { table: 'ai_tutor_conversations', where: sql`updated_at < ${before}` };
+      case 'ai_assistant_conversations':
+        return { table: 'ai_assistant_conversations', where: sql`updated_at < ${before}` };
       case 'stale_referrals':
         return {
           table: 'referrals',

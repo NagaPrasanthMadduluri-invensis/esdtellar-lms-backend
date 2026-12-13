@@ -8,5 +8,7 @@ import { TutorReadinessService } from './tutor-readiness.service';
 @Module({
   controllers: [AdminTutorReadinessController],
   providers: [TutorReadinessService, TutorReadinessRepository],
+  // The admin AI assistant's course content check reads the same readiness.
+  exports: [TutorReadinessService],
 })
 export class TutorReadinessModule {}

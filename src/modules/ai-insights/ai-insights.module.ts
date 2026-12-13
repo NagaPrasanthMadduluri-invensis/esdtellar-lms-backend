@@ -43,6 +43,7 @@ import { LearnerInsightsService } from './learner-insights.service';
     AdminInsightsRepository,
     AdminIntelligenceRepository,
   ],
-  exports: [LearnerInsightsService, AdminInsightsService],
+  // The two admin aggregates are reused by the admin AI assistant.
+  exports: [LearnerInsightsService, AdminInsightsService, AdminIntelligenceRepository, AdminInsightsRepository],
 })
 export class AiInsightsModule {}

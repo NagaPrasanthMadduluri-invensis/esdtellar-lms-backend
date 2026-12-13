@@ -215,9 +215,10 @@ export class OrganizationsService implements OnModuleInit {
 
     const contract = contractState(row.contract_end);
     const seats = await this.seats.usage(scope);
-    const [communityEnabled, aiTutorEnabled, leaderboard, defaultLocale, linkedinPageId, storedGoal, profile] = await Promise.all([
+    const [communityEnabled, aiTutorEnabled, aiAssistantEnabled, leaderboard, defaultLocale, linkedinPageId, storedGoal, profile] = await Promise.all([
       this.repository.getCommunityEnabled(scope.organizationId),
       this.repository.getAiTutorEnabled(scope.organizationId),
+      this.repository.getAiAssistantEnabled(scope.organizationId),
       this.repository.getLeaderboardSettings(scope.organizationId),
       this.repository.getDefaultLocale(scope.organizationId),
       this.repository.getLinkedInPageId(scope.organizationId),
@@ -233,6 +234,8 @@ export class OrganizationsService implements OnModuleInit {
         community_enabled: communityEnabled === 1,
         // AI tutor switch (0124). Off by default; writable by this tenant.
         ai_tutor_enabled: aiTutorEnabled === 1,
+        // Admin AI assistant switch (0126). Off by default; writable by this tenant.
+        ai_assistant_enabled: aiAssistantEnabled === 1,
         // Leaderboard privacy (0064). Both writable by this tenant.
         leaderboard_enabled: Number(leaderboard.enabled) === 1,
         leaderboard_name_display: toNameDisplay(leaderboard.nameDisplay),
@@ -340,6 +343,12 @@ export class OrganizationsService implements OnModuleInit {
         dto.ai_tutor_enabled === undefined
           ? undefined
           : dto.ai_tutor_enabled
+            ? 1
+            : 0,
+      aiAssistantEnabled:
+        dto.ai_assistant_enabled === undefined
+          ? undefined
+          : dto.ai_assistant_enabled
             ? 1
             : 0,
       leaderboardEnabled:

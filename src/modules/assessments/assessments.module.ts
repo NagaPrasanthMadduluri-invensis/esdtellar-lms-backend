@@ -31,5 +31,7 @@ import { OverdueLockModule } from '@/modules/due-date-extensions/overdue-lock.mo
     LearnerAssessmentsController,
   ],
   providers: [AssessmentsService, AssessmentsRepository],
+  // The admin AI assistant's course check reads questions through the service.
+  exports: [AssessmentsService],
 })
 export class AssessmentsModule {}

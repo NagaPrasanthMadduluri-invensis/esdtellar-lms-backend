@@ -25,6 +25,8 @@ export const PURGE_CATEGORIES = [
   'stale_referrals',
   // AI tutor conversations (0125): 30 days after the last message.
   'ai_tutor_conversations',
+  // Admin AI assistant conversations (0126): 30 days after the last message.
+  'ai_assistant_conversations',
 ] as const;
 
 export interface RetentionResult {
