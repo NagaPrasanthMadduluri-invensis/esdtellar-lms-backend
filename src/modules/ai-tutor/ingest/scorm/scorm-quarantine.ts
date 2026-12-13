@@ -72,12 +72,89 @@ export function isQuizMarker(value: string | null | undefined): boolean {
   return !!value && /quiz|question|assessment|answer|feedback/i.test(value);
 }
 
+/* ── Script-data courses (custom / AI-generated players, `window.COURSE = {…}`) ── */
+
+/** Screen / activity types whose data is a graded test: dropped whole. */
+const GRADED_TYPES = new Set(['assessment', 'quiz', 'exam', 'test', 'finalquiz', 'finalassessment', 'finalexam', 'finaltest', 'posttest', 'graded', 'certification']);
+/**
+ * Practice types whose answers live in the screen's own fields (options,
+ * buckets, pairs, order): only the question or scenario setup is kept.
+ */
+const PRACTICE_TYPES = new Set([
+  'mcq', 'multi', 'multiple', 'multiplechoice', 'multiselect', 'mcqmulti', 'single', 'singlechoice', 'sjt', 'sort', 'sorting', 'match',
+  'matching', 'sequence', 'sequencing', 'order', 'ordering', 'truefalse', 'tf', 'dragdrop', 'draganddrop', 'fillblank',
+  'fillintheblank', 'blanks', 'hotspot', 'knowledgecheck', 'check', 'poll', 'categorize', 'categorise', 'spot', 'spottheissue',
+]);
+/** Branching practice: setup and outcomes kept, choices and their flags / feedback dropped. */
+const SCENARIO_TYPES = new Set(['scenario', 'branching', 'branch', 'dialogue', 'dialog', 'roleplay', 'conversation', 'simulation']);
+
+/** What a typed screen / activity is, for the quarantine. */
+export function screenQuizRole(type: unknown): 'graded' | 'practice' | 'scenario' | null {
+  if (typeof type !== 'string') return null;
+  const t = norm(type);
+  if (GRADED_TYPES.has(t)) return 'graded';
+  if (PRACTICE_TYPES.has(t)) return 'practice';
+  if (SCENARIO_TYPES.has(t)) return 'scenario';
+  return null;
+}
+
+/**
+ * A data variable that holds a graded test (`ASSESSMENT`, `finalQuiz`,
+ * `EXAM_QUESTIONS`, `postTest`): dropped whole. Words are split at camelCase
+ * and `_` so `CONTEST` or `latest` are not tests.
+ */
+export function isGradedDataName(name: string): boolean {
+  const words = name.split('.').pop()!.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/).filter(Boolean);
+  return words.some((w) => /^(?:assessments?|quiz(?:zes)?|exams?|tests?|posttests?|pretests?|certification)$/.test(w));
+}
+
+/**
+ * Fields that carry a practice answer: flags, keys, scores, feedback (compared
+ * like ANSWER_KEYS). `s` / `score` / `points` / `weight` only count when they
+ * hold a number or a flag (a scenario's `s` score).
+ */
+const PRACTICE_ANSWER_FIELDS = new Set([
+  ...ANSWER_KEYS, 'correctindex', 'correctindexes', 'correctorder', 'correctoption', 'correctoptions', 'correctchoice',
+  'correctmatch', 'correctbucket', 'answer', 'answerindex', 'answers', 'fb', 'feedback', 'feedbacks', 'solution', 'solutions',
+  'right', 'wrong', 'isright', 'iswrong', 'best', 'isbest', 'ideal', 'rightanswer', 'expected', 'bucket', 'match', 'pair',
+]);
+const NUMERIC_SCORE_FIELDS = new Set(['s', 'score', 'scores', 'points', 'weight']);
+/** Arrays of options a learner picks from (their flags / pairing are the answer). */
+export const CHOICE_FIELDS = new Set([
+  'options', 'choices', 'answers', 'alternatives', 'distractors', 'buckets', 'responses', 'pairs', 'correctorder', 'targets', 'zones',
+]);
+/** What a practice question may keep: its question and scenario setup. */
+export const SETUP_FIELDS = new Set([
+  'title', 'heading', 'headline', 'sub', 'subtitle', 'lead', 'intro', 'introduction', 'instructions', 'instruction', 'prompt', 'q',
+  'question', 'stem', 'scenario', 'situation', 'context', 'setup', 'body', 'description', 'desc', 'brief', 'case',
+]);
+
+/** True for a field that holds a practice answer (see PRACTICE_ANSWER_FIELDS). */
+export function isPracticeAnswerField(key: string, value: unknown): boolean {
+  const k = norm(key);
+  if (NUMERIC_SCORE_FIELDS.has(k)) return typeof value === 'number' || typeof value === 'boolean';
+  return PRACTICE_ANSWER_FIELDS.has(k);
+}
+
+/** An object that carries a practice answer itself (a flagged choice, a question with its key or feedback). */
+export function isPracticeAnswerObject(obj: unknown): boolean {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  if (isAnswerKeyObject(obj)) return true;
+  return Object.entries(obj as Record<string, unknown>).some(([k, v]) => isPracticeAnswerField(k, v));
+}
+
 /** What was left out, for the count and the plain reason. */
 export class QuizTally {
   /** Questions the reader recognised as questions (Storyline question slide, Rise knowledge check, H5P MultiChoice, ...). */
   questions = 0;
   /** Other quiz parts dropped whole: quiz SCOs, quiz pages, forms, results slides. */
   parts = 0;
+  /** Questions of a graded test kept as script data (`ASSESSMENT`, screens of type assessment). */
+  gradedQuestions = 0;
+  /** Graded tests found in script data (their questions may be uncountable). */
+  gradedTests = 0;
+  /** Practice items whose answers were dropped (options, flags, feedback, scores). */
+  practice = 0;
   private readonly files = new Set<string>();
 
   /**
@@ -92,16 +169,22 @@ export class QuizTally {
   }
 
   get total(): number {
-    return this.questions + this.parts;
+    return this.questions + this.parts + Math.max(this.gradedQuestions, this.gradedTests) + this.practice;
   }
 
   /** "Left out 10 quiz questions." / "... and 2 other quiz parts (...)". Null when nothing. */
   reason(): string | null {
     const q = this.questions;
     const p = this.parts;
-    if (!q && !p) return null;
+    const g = this.gradedQuestions;
+    if (!q && !p && !g && !this.gradedTests && !this.practice) return null;
     const qs = q ? `${q} quiz ${q === 1 ? 'question' : 'questions'}` : '';
     const ps = p ? `${p} ${q ? 'other ' : ''}quiz ${p === 1 ? 'part' : 'parts'} (quiz pages, forms or results slides)` : '';
-    return `Left out ${[qs, ps].filter(Boolean).join(' and ')}.`;
+    const gs = g || this.gradedTests
+      ? `the final ${this.gradedTests > 1 ? 'assessments' : 'assessment'}${g ? ` (${g} ${g === 1 ? 'question' : 'questions'})` : ''}`
+      : '';
+    const items = [gs, qs, ps, this.practice ? 'practice answers' : ''].filter(Boolean);
+    const list = items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0];
+    return `Left out ${list}.`;
   }
 }

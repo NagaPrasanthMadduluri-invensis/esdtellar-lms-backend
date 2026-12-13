@@ -47,6 +47,7 @@ import { readH5p } from './readers/h5p.reader';
 import { readHtml } from './readers/html.reader';
 import { readIspring } from './readers/ispring.reader';
 import { readRise } from './readers/rise.reader';
+import { readScriptData, type ScriptDataOutput } from './readers/script-data.reader';
 import { readStoryline } from './readers/storyline.reader';
 import { isQuizTitle, QuizTally } from './scorm-quarantine';
 import type { ReaderOutput, ScormTool, ScormUnit } from './scorm.types';
@@ -105,14 +106,15 @@ export interface ScormMediaOptions {
 
 const TOOL_LABEL: Record<ScormTool, string> = {
   storyline: 'Storyline', rise: 'Rise', h5p: 'H5P', captivate: 'Captivate', ispring: 'iSpring',
-  lectora: 'Lectora', video: 'video package', hosted: 'hosted course', html: 'HTML pages',
+  lectora: 'Lectora', video: 'video package', hosted: 'hosted course', html: 'HTML pages', 'script-data': 'course data',
 };
 /** Tools detected but without a reader yet: page text only, always partial. */
 const NO_READER: ScormTool[] = [];
 
 const UNIT_WORDS: Record<ScormUnitKind, [string, string]> = {
   slide: ['slide', 'slides'], page: ['page', 'pages'], lesson: ['lesson', 'lessons'],
-  block: ['block', 'blocks'], au: ['part', 'parts'],
+  block: ['block', 'blocks'], au: ['part', 'parts'], module: ['module', 'modules'], screen: ['screen', 'screens'],
+  video: ['video', 'videos'], guide: ['guide', 'guides'],
 };
 
 export const SCORM_REASONS = {
@@ -123,6 +125,7 @@ export const SCORM_REASONS = {
   noText: "The tutor found no text it can read in this package. It may be pictures, video or narration only.",
   video: 'This package is a video with no speech or on-screen text the tutor can read.',
   limit: 'The package is larger than the tutor reads (2,000 files or 200 MB), so only part of it was read.',
+  loader: "The package's page only shows a loading message, and the tutor found no course text in its scripts. Its course may be drawn from data the tutor can't read yet.",
 } as const;
 
 const toolNoReader = (tool: ScormTool) =>
@@ -244,7 +247,7 @@ export async function extractScorm(
     return done({ unsupportedReason: remote.length ? SCORM_REASONS.remote : SCORM_REASONS.noLaunch });
   }
 
-  const tool = await detectTool(files, content);
+  let tool = await detectTool(files, content);
   if (tool === 'hosted') return done({ tool, unsupportedReason: SCORM_REASONS.hosted });
 
   const partialReasons: string[] = [];
@@ -275,6 +278,37 @@ export async function extractScorm(
     units.push(...out.units);
     partialReasons.push(...out.partialReasons);
   }
+
+  // Script-data courses: the pages' own scripts hold the course as data (reader s5).
+  let script: ScriptDataOutput | null = null;
+  if (!reader && (tool === 'html' || tool === 'video')) {
+    const pages = units.filter((u) => u.source).map((u) => ({ path: u.source!, sco: content.find((s) => s.scoId === u.scoId) ?? content[0] }));
+    const seenPage = new Set<string>();
+    script = await readScriptData(files, pages.filter((p) => !seenPage.has(p.path) && seenPage.add(p.path)), tally);
+    if (script.found) {
+      const placed = new Set<string>();
+      for (const u of units) {
+        const extra = u.source && !placed.has(u.source) ? script.pageBlocks.get(u.source) : undefined;
+        if (!extra) continue;
+        placed.add(u.source!);
+        u.blocks = [...(u.loader === 'placeholder' ? [] : u.blocks), ...extra];
+        u.loader = null;
+      }
+      units.push(...script.units);
+      partialReasons.push(...script.partialReasons);
+      tool = 'script-data';
+    } else script = null;
+  }
+  // Loader pages (reader s5): a placeholder's text is never read; a page of a few words that its
+  // scripts fill is dropped beside course data, and never makes a package readable on its own.
+  for (const u of units) if (u.loader === 'placeholder') u.blocks = [];
+  const hasText = (u: ScormUnit) => u.blocks.some((b) => b.text.trim());
+  const onlyLoaders = units.some((u) => u.loader) && !units.some((u) => !u.loader && (hasText(u) || u.videos?.length));
+  for (let i = units.length - 1; i >= 0; i--) {
+    const u = units[i];
+    if (u.loader && !u.videos?.length && (script || onlyLoaders || u.loader === 'placeholder')) units.splice(i, 1);
+  }
+  if (onlyLoaders && !units.length) return done({ tool, unsupportedReason: SCORM_REASONS.loader, unitsTotal: 0 });
 
   if (remote.length) {
     partialReasons.push(`${plural(remote.length, ['part', 'parts'])} of this package ${remote.length === 1 ? 'is' : 'are'} on another website and ${remote.length === 1 ? 'was' : 'were'} not read.`);
@@ -330,7 +364,8 @@ export async function extractScorm(
   }
   if (facts && video.read) facts.videos = video.read;
 
-  const withText = units.filter((u) => u.blocks.some((b) => b.text.trim()) || video.blocks.get(u)?.length);
+  const withText = units.filter((u) => u.blocks.some((b) => b.text.trim()) || video.blocks.get(u)?.length
+    || u.parts?.some((p) => p.blocks.some((b) => b.text.trim())));
   const kinds = [...new Set(units.map((u) => u.kind))];
   const words: [string, string] = kinds.length === 1 ? UNIT_WORDS[kinds[0]] : ['part', 'parts'];
   const empty = units.length - withText.length;
@@ -360,6 +395,12 @@ export async function extractScorm(
       if (!b.text.trim()) continue;
       blocks.push({ text: b.text, kind: b.kind, heading: u.title, locator });
     }
+    for (const part of u.parts ?? []) {
+      for (const b of part.blocks) {
+        if (!b.text.trim()) continue;
+        blocks.push({ text: b.text, kind: b.kind, heading: u.title, locator: { ...locator, ...part.at } });
+      }
+    }
     blocks.push(...(video.blocks.get(u) ?? []));
   }
   return done({
@@ -369,12 +410,25 @@ export async function extractScorm(
     leftOutReason: leftOutWith(tally, video.leftOut),
     blocks,
     partialReasons,
-    summary: `Read ${withText.length} of ${plural(units.length, words)} (${TOOL_LABEL[tool]}).`,
+    summary: script ? scriptSummary(withText, script) : `Read ${withText.length} of ${plural(units.length, words)} (${TOOL_LABEL[tool]}).`,
     notes,
     unitsRead: withText.length,
     unitsTotal: units.length,
     facts,
   });
+}
+
+/** "Read 6 modules, 41 screens and 8 video scripts (course data)." */
+function scriptSummary(read: ScormUnit[], script: ScriptDataOutput): string {
+  const n = (k: ScormUnit['kind']) => read.filter((u) => u.kind === k).length;
+  const items = [
+    [n('page'), ['page', 'pages']], [n('module'), ['module', 'modules']], [n('screen'), ['screen', 'screens']],
+    [script.counts.videoScripts, ['video script', 'video scripts']], [script.counts.captionFiles, ['caption file', 'caption files']],
+    [n('guide'), ['guide (PDF)', 'guides (PDF)']],
+  ] as Array<[number, [string, string]]>;
+  const parts = items.filter(([c]) => c > 0).map(([c, w]) => plural(c, w));
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0] ?? 'the course data';
+  return `Read ${list} (course data).`;
 }
 
 /** The quiz sentence plus the video's answer-key screens, when any. */

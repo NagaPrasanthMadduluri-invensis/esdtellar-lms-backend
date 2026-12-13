@@ -52,6 +52,40 @@ const LECTORA_QUESTION_ID = /\bObjInline\s*\(\s*['"](qu\d+)['"]/g;
 
 export const isWrapperPage = (path: string) => WRAPPER_PAGE.test(path);
 
+/** A loading placeholder, not course text: the whole visible text is one of these. */
+const LOADER_WORDS = /^(?:(?:loading|please\s+wait|one\s+moment|just\s+a\s+moment|initiali[sz]ing|starting|preparing|launching)(?:\s+(?:the\s+|your\s+)?(?:course|content|module|lesson|page|player|data|training))?(?:[\s,]*(?:please\s+wait|one\s+moment))?\s*(?:\.{1,3}|…|!)?|(?:please\s+)?enable\s+javascript\b.*|javascript\s+(?:is\s+)?(?:required|disabled|must\s+be\s+enabled)\b.*|this\s+(?:course|page|content)\s+(?:requires|needs)\s+javascript\b.*|you\s+need\s+to\s+enable\s+javascript\b.*)$/i;
+/** Fewer word characters than this, while the page runs its own scripts, is a shell the scripts fill. */
+export const LOADER_MAX_WORD_CHARS = 60;
+/** Vendor and LMS-wrapper scripts: loading them does not make a page a script-drawn course. */
+const WRAPPER_SCRIPT = /(?:^|\/)(?:jquery|scormdriver|scorm_?api|apiwrapper|pipwerks|lms|scorm(?:12|2004)?)[^/]*\.js$|(?:^|\/)(?:scormdriver|lms|scorm|scorm_?api|wrapper)\//i;
+
+/** True when the page runs its own scripts: a local, non-wrapper `<script src>` or an inline script of some size. */
+export function runsOwnScripts(html: string): boolean {
+  for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    const attrs = m[1];
+    const type = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs)?.[1]?.toLowerCase() ?? '';
+    if (type && !/javascript|module|ecmascript/.test(type)) continue; // templates, JSON-LD
+    const src = /\bsrc\s*=\s*["']([^"']+)["']/i.exec(attrs)?.[1];
+    if (src) {
+      if (!/^[a-z][a-z0-9+.-]*:|^\/\//i.test(src.trim()) && !WRAPPER_SCRIPT.test(src.replace(/[?#].*$/, ''))) return true;
+    } else if (m[2].trim().length >= 200) return true;
+  }
+  return false;
+}
+
+/**
+ * A page that only shows a loading placeholder ("Loading course…", "Please
+ * wait", "Enable JavaScript") or under ~60 characters of words while it runs
+ * its own scripts: the course is drawn by those scripts, so its own text is
+ * not the course and must never make the package "ready" on its own.
+ */
+export function isLoaderPage(html: string, blocks: VisibleBlock[]): 'placeholder' | 'short' | null {
+  const text = blocks.map((b) => b.text).join(' ').replace(/\s+/g, ' ').trim();
+  const words = (text.match(/\p{L}{2,}/gu) ?? []).join(' ');
+  if (text && text.length <= 200 && LOADER_WORDS.test(text.replace(/^[^\p{L}]+/u, '').replace(/[^\p{L}.!…]+$/u, ''))) return 'placeholder';
+  return words.length < LOADER_MAX_WORD_CHARS && runsOwnScripts(html) ? 'short' : null;
+}
+
 /** The SCO's pages in order: launch file, then listed HTML files. */
 export function scoPages(sco: ReaderContext['sco']): string[] {
   const pages = [sco.href, ...sco.files].filter((p): p is string => !!p && !sco.remote && PAGE.test(p));
@@ -128,7 +162,7 @@ export async function readHtml(ctx: ReaderContext): Promise<ReaderOutput> {
         }
         const v = visibleText(t.html);
         tally.parts += v.quizParts;
-        units.push({ scoId: sco.scoId, scoTitle: sco.title, kind: 'page', index: n, title: t.title, blocks: v.blocks });
+        units.push({ scoId: sco.scoId, scoTitle: sco.title, kind: 'page', index: n, title: t.title, blocks: v.blocks, source: page });
       }
       continue;
     }
@@ -138,8 +172,10 @@ export async function readHtml(ctx: ReaderContext): Promise<ReaderOutput> {
     const media = lectora ? unitMedia(files, lectoraMedia(html), [dirOf(page), '']) : pageMedia(files, page, v.media);
     const vids = await pageVideos(files, page, html, v.videos);
     missingVideos += vids.missing;
+    const loader = lectora ? null : isLoaderPage(html, v.blocks);
     units.push({
-      scoId: sco.scoId, scoTitle: sco.title, kind: 'page', index: n, title: v.title, blocks: lectora ?? v.blocks, media,
+      scoId: sco.scoId, scoTitle: sco.title, kind: 'page', index: n, title: v.title, blocks: lectora ?? v.blocks, media, source: page,
+      ...(loader ? { loader } : {}),
       ...(vids.videos.length ? { videos: vids.videos } : {}),
     });
   }

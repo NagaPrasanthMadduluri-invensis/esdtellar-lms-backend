@@ -8,6 +8,23 @@ import type { ManifestSco } from './manifest';
 import type { PackageFiles } from './package-files';
 import type { ScormTool } from './scorm.types';
 
+/**
+ * A page whose own inline scripts carry the course as data (one-file custom
+ * courses: `const BRANCHES = { A:{ text:"…" } }`): string literals of prose
+ * add up to this many characters. Such a page is not a launcher, even when it
+ * also opens a website.
+ */
+const INLINE_DATA_PROSE = 400;
+function inlineDataProse(html: string): number {
+  let n = 0;
+  for (const m of html.matchAll(/<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script\s*>/gi)) {
+    for (const lit of m[1].matchAll(/(["'`])((?:\\.|(?!\1)[^\\\n]){30,})\1/g)) {
+      if ((lit[2].match(/\p{L}{2,}/gu)?.length ?? 0) >= 6) n += lit[2].length;
+    }
+  }
+  return n;
+}
+
 const base = (p: string) => (p.split('/').pop() ?? p).toLowerCase();
 const endsWith = (files: string[], tail: string) => files.find((f) => f.toLowerCase() === tail || f.toLowerCase().endsWith(`/${tail}`)) ?? null;
 
@@ -88,7 +105,10 @@ export async function detectTool(files: PackageFiles, scos: ManifestSco[]): Prom
     if (ownText <= LAUNCHER_MAX_TEXT) {
       for (const f of content.filter((x) => PAGE.test(x) || /\.js$/i.test(x))) {
         const text = await files.text(f);
-        if (text && REMOTE_LAUNCH.some((re) => re.test(text))) return 'hosted';
+        if (text && REMOTE_LAUNCH.some((re) => re.test(text))) {
+          const prose = (await Promise.all(pages.map((p) => files.text(p)))).reduce((m, t) => m + (t ? inlineDataProse(t) : 0), 0);
+          if (prose < INLINE_DATA_PROSE) return 'hosted';
+        }
       }
     }
   }

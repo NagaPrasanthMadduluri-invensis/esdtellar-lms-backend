@@ -12,11 +12,17 @@
  *    exceed what an embedding model accepts.
  *  - Paragraphs over the hard max are cut at sentence ends.
  *  - Tiny pieces (< 80 tokens) are merged with their neighbour in the unit.
+ *  - Guard for every content type: `data:` URIs, base64 blobs and long runs
+ *    without words are dropped, literal markup in prose becomes its visible
+ *    words (text-hygiene.ts), and a "word" longer than the cap is cut by
+ *    characters, so no chunk is ever over the hard max (prose) or
+ *    ABSOLUTE_MAX_TOKENS (an atomic block). Seen: one 254,000-character chunk
+ *    from a page whose text held `<img src="data:image/jpeg;base64,…">`.
  */
 import { approxTokens } from '@/common/tutor-content';
 
 import type { Block, Chunk } from './ingest.types';
-import { isSuspicious } from './text-hygiene';
+import { dropBlobs, isSuspicious, markupToText } from './text-hygiene';
 
 export interface ChunkOptions {
   minTokens: number;
@@ -73,7 +79,13 @@ function splitLong(text: string, max: number): string[] {
           out.push(w.trim());
           w = '';
         }
-        w += word;
+        // A single "word" over the cap (no spaces at all): cut by characters.
+        let rest = word;
+        while (approxTokens(rest) > max) {
+          out.push(rest.slice(0, max * 4));
+          rest = rest.slice(max * 4);
+        }
+        w += rest;
       }
       cur = w;
       continue;
@@ -112,7 +124,7 @@ export function tail(text: string, tokens: number): string {
 function piecesOf(blocks: Block[], o: ChunkOptions): Piece[] {
   const out: Piece[] = [];
   for (const b of blocks) {
-    const text = b.text.trim();
+    const text = cleanText(b.text, b.kind);
     if (!text) continue;
     const atomic = ATOMIC.has(b.kind);
     const t = approxTokens(text);
@@ -125,6 +137,12 @@ function piecesOf(blocks: Block[], o: ChunkOptions): Piece[] {
     } else out.push({ text, atomic: false });
   }
   return out;
+}
+
+/** A block's text without blobs, and without literal markup unless it is code. */
+export function cleanText(text: string, kind: Block['kind']): string {
+  const plain = dropBlobs(text);
+  return (kind === 'code' ? plain : markupToText(plain)).trim();
 }
 
 const join = (a: string, b: string) => (a ? `${a}\n\n${b}` : b);
@@ -176,7 +194,9 @@ export function chunkBlocks(blocks: Block[], options: Partial<ChunkOptions> = {}
     const heading = unit.find((b) => b.heading)?.heading ?? null;
     // Room for the overlap, so body + overlap stays within the hard max.
     const room = { ...o, hardMaxTokens: o.hardMaxTokens - o.overlapTokens };
-    const bodies = pack(piecesOf(unit, room), room);
+    const bodies = pack(piecesOf(unit, room), room)
+      // Last guard: nothing leaves over the absolute cap, whatever its kind.
+      .flatMap((b) => (approxTokens(b) > ABSOLUTE_MAX_TOKENS - o.overlapTokens ? splitLines(b, o.hardMaxTokens - o.overlapTokens) : [b]));
     bodies.forEach((body, n) => {
       const overlap = n > 0 && o.overlapTokens > 0 ? tail(bodies[n - 1], o.overlapTokens) : '';
       const text = overlap ? `${overlap}\n\n${body}` : body;

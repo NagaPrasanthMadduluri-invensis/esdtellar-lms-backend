@@ -715,3 +715,214 @@ export function playerConfigFixture(): { files: Record<string, string | Buffer>;
     forbidden: [],
   };
 }
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * Script-data courses (reader s5). Custom / AI-generated players keep the
+ * course as data in their own scripts and draw it in the browser; the page
+ * says "Loading course…". Invented text in the shapes seen in production
+ * (window.COURSE / window.VIDEOS / window.ASSESSMENT in content/*.js; inline
+ * `const BRANCHES = {…}` in a one-file package).
+ * ──────────────────────────────────────────────────────────────────────── */
+
+/** A minimal valid PDF (Helvetica lines, one content stream per page), written by hand. */
+export function tinyPdf(pages: string[][]): Buffer {
+  const objs: string[] = ['', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  const kids: number[] = [];
+  for (const lines of pages) {
+    const esc = (t: string) => t.replace(/([\\()])/g, '\\$1');
+    const content = lines.map((l, i) => `BT /F1 ${i === 0 ? 20 : 11} Tf 1 0 0 1 72 ${740 - i * 24} Tm (${esc(l)}) Tj ET`).join('\n');
+    objs.push(`<< /Length ${Buffer.byteLength(content, 'latin1')} >>\nstream\n${content}\nendstream`);
+    const contentId = objs.length;
+    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentId} 0 R >>`);
+    kids.push(objs.length);
+  }
+  objs[0] = '<< /Type /Catalog /Pages 2 0 R >>';
+  objs[1] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(' ')}] /Count ${kids.length} >>`;
+  let out = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  objs.forEach((o, i) => {
+    offsets.push(Buffer.byteLength(out, 'latin1'));
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = Buffer.byteLength(out, 'latin1');
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`;
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
+const SD_COURSE = {
+  title: 'Meeting Manners',
+  resources: [
+    { title: 'Agenda planner', file: 'resources/agenda-planner.pdf', desc: 'A one-page planner for writing a focused meeting agenda.' },
+  ],
+  modules: [
+    {
+      id: 'm1', title: 'Before the meeting',
+      screens: [
+        { id: 's1', type: 'video', phase: 'intro', title: 'Welcome to Meeting Manners', video: 'welcome', visual: 'hero-teal', lead: 'Good meetings start long before anyone joins the call.' },
+        { id: 's2', type: 'reveal', phase: 'learn', title: 'Three things every invite needs', instructions: 'Tap each card to reveal it.',
+          items: [
+            { label: 'Purpose', title: 'Say why you are meeting', body: 'Write one sentence that names the decision or outcome the meeting exists for.', example: 'Agree the launch date for the spring catalogue.', icon: 'target' },
+            { label: 'People', title: 'Invite only who is needed', body: 'Each person should either decide, advise or do the follow-up work.', example: 'Leave the wider team off and send them the notes instead.', icon: 'people' },
+            { label: 'Prep', title: 'Share the reading early', body: 'Attach documents at least a day before so everyone arrives ready to talk.', icon: 'doc' },
+          ] },
+        { id: 's3', type: 'sort', phase: 'practice', title: 'Needed or not?', instructions: 'Sort each attendee into the right bucket.',
+          buckets: ['Must attend', 'Send notes'],
+          items: [{ label: 'The budget owner', bucket: 0 }, { label: 'A curious colleague from another floor', bucket: 1 }] },
+      ],
+    },
+    {
+      id: 'm2', title: 'Running the meeting', intro: 'Keep time, keep notes and keep everyone included.',
+      objectives: ['Open with the purpose and the finish time', 'Give quieter people a turn to speak'],
+      screens: [
+        { id: 's4', type: 'mcq', phase: 'practice', title: 'Late starters', q: 'Two people are five minutes late. What do you do?',
+          options: [{ t: 'Wait for everyone, however long it takes', correct: false, fb: 'Waiting punishes the people who came on time.' },
+            { t: 'Start on time and recap briefly when they join', correct: true, fb: 'Spot on: starting on time respects punctual colleagues.' }] },
+        { id: 's5', type: 'scenario', phase: 'practice', title: 'The talker', scenario: 'One colleague has spoken for ten minutes and others look restless.',
+          choices: [{ t: 'Let them finish no matter what', s: 0, fb: 'Silence lets one voice crowd out the rest.' }, { t: 'Thank them and invite another view', s: 2, fb: 'Exactly the balanced chair move.' }] },
+        { id: 's6', type: 'takeaways', phase: 'wrap', title: 'Key takeaways', video: 'recap',
+          items: [{ t: 'Every meeting needs one written purpose.' }, { t: 'Start and finish on time, every time.' }, { t: 'Send short notes with owners and dates within a day.' }] },
+        { id: 's7', type: 'assessment', title: 'Final assessment', lead: 'Answer 3 questions to finish the course.' },
+        { id: 's8', type: 'completion', title: 'Well done', lead: 'You have finished Meeting Manners. Use the agenda planner for your next meeting.' },
+      ],
+    },
+  ],
+};
+
+const SD_VIDEOS = {
+  welcome: {
+    title: 'Why meetings go wrong',
+    scenes: [
+      { layout: 'title', title: 'Why meetings go wrong', sub: 'And how to fix them', visual: 'clock-spin', anim: 'fade-up',
+        say: ['Most of us spend hours each week in meetings that could have been an email.', 'This course shows how to make every meeting earn its place.'] },
+      { layout: 'list', title: 'Three common traps', items: [{ t: 'No clear purpose' }, { t: 'Too many people' }, { t: 'No written follow-up' }],
+        say: ['There are three traps to watch for: no clear purpose, too many people, and no written follow-up.', 'Fix those and most meetings get shorter overnight.'] },
+    ],
+  },
+  recap: {
+    title: 'Meeting habits recap',
+    scenes: [{ layout: 'list', title: 'Habits to keep', say: ['Write the purpose, invite only who is needed, and send the notes the same day.'] }],
+  },
+};
+
+const SD_ASSESSMENT = {
+  passMark: 80,
+  levels: [{
+    title: 'Level 1',
+    questions: [
+      { type: 'mcq', q: 'What should every meeting invite state?', options: ['The catering order', 'The purpose of the meeting'], correct: 1, fb: 'The purpose tells people why they are there.' },
+      { type: 'mcq', q: 'When should meeting notes go out?', options: ['Within one day', 'At the next meeting'], correct: 0, fb: 'Notes lose value quickly.' },
+      { type: 'tf', q: 'A quiet participant should be left alone.', options: ['True', 'False'], correct: 1, fb: 'Invite them in kindly.' },
+    ],
+  }],
+};
+
+const WELCOME_VTT = `WEBVTT
+
+00:00:00.000 --> 00:00:06.000
+Most of us spend hours each week in meetings that could have been an email.
+
+00:00:06.000 --> 00:00:12.000
+This course shows how to make every meeting earn its place.
+
+00:00:50.000 --> 00:00:58.000
+There are three traps to watch for: no clear purpose, too many people, and no written follow-up.
+
+00:00:58.000 --> 00:01:04.000
+Fix those and most meetings get shorter overnight.
+`;
+
+const EXTRA_VTT = `WEBVTT
+
+00:00:00.000 --> 00:00:05.000
+A short bonus clip about choosing a meeting room with good sound.
+`;
+
+/**
+ * A SCORM 1.2 package shaped like the production "script data" course: a 1 KB
+ * loader page, content/course.js (window.COURSE), content/videos.js
+ * (window.VIDEOS, narration in say[]), content/assessment.js
+ * (window.ASSESSMENT), captions, a PDF guide, a design document and engine
+ * code that must never be read. The answers of the quiz and of practice
+ * screens, the design document and the engine strings are forbidden.
+ */
+export function scriptDataFixture(): { files: Record<string, string | Buffer>; forbidden: string[] } {
+  return {
+    files: {
+      'imsmanifest.xml': scorm12Manifest('Meeting Manners', 'index.html', ['index.html']),
+      'index.html': '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Meeting Manners</title>'
+        + '<link rel="stylesheet" href="engine/player.css"></head><body><div id="app"><p class="loading">Loading course…</p></div>'
+        + '<script src="content/course.js"></script><script src="content/videos.js"></script><script src="content/assessment.js"></script>'
+        + '<script src="engine/scorm.js"></script><script src="engine/player.js"></script></body></html>',
+      'content/course.js': `/* Course data */\nwindow.COURSE = ${JSON.stringify(SD_COURSE, null, 2).replace(/"(\w+)":/g, '$1:')};\n`,
+      'content/videos.js': `window.VIDEOS = ${JSON.stringify(SD_VIDEOS)}`,
+      'content/assessment.js': `window.ASSESSMENT = ${JSON.stringify(SD_ASSESSMENT)};`,
+      'engine/player.js': 'window.ENGINE_STRINGS = { retry: "Engine retry banner text that is never course content at all here" };\nfunction render(c){ return "<div>" + c.title + "</div>"; }',
+      'engine/scorm.js': 'var API = null; function LMSInitialize(){ return "true"; }',
+      'engine/player.css': 'body{margin:0}',
+      'captions/welcome.vtt': WELCOME_VTT,
+      'captions/bonus-room-tips.vtt': EXTRA_VTT,
+      'resources/agenda-planner.pdf': tinyPdf([['Agenda planner', 'List the decision you need before you list the topics.', 'Give every topic an owner and a number of minutes.'],
+        ['Timing', 'Leave five minutes at the end to agree actions and owners.']]),
+      'docs/Course-Design-Document.md': '# Design notes\nInternal designer rationale: the learner persona is a stressed project lead.',
+    },
+    forbidden: [
+      'Start on time and recap briefly', 'Wait for everyone, however long', 'Spot on', 'Waiting punishes',
+      'Let them finish no matter what', 'Thank them and invite another view', 'balanced chair move', 'Silence lets one voice',
+      'A curious colleague from another floor', 'The budget owner', 'Must attend',
+      'What should every meeting invite state', 'The catering order', 'Notes lose value quickly', 'Invite them in kindly',
+      'A quiet participant should be left alone', 'designer rationale', 'Engine retry banner', 'hero-teal', 'clock-spin', 'fade-up',
+      'Loading course',
+    ],
+  };
+}
+
+/**
+ * A one-file package: imsmanifest.xml + index.html. The page shows a heading
+ * and two words; the teaching lives in inline-script literals (branching
+ * outcomes, a stepper) beside an ungraded "What would you do?" check whose
+ * right/wrong flags and feedback must not be read. It also opens a website
+ * from a button (not a launcher: the course is inside).
+ */
+export function inlineScriptFixture(): { files: Record<string, string | Buffer>; forbidden: string[] } {
+  const script = `
+    const BRANCHES = {
+      A: { tag: "If Ravi says nothing", text: "Staying silent felt easier, but the expense claim was paid twice and the audit found it three months later." },
+      B: { tag: "If Ravi raises it", text: "Raising it the same day meant finance fixed the claim in an hour and thanked him for the catch." },
+    };
+    const STEPS = [
+      { title: "Channels", body: "Report a concern to your manager, to the ethics inbox or through the anonymous hotline." },
+      { title: "Filing window", body: "Concerns should be logged within five working days so evidence is still fresh." },
+    ];
+    const CHECK = { q: "Ravi spots a duplicate claim. What would you do?",
+      choices: [ { label: "Ignore it because finance will notice", right: false, feedback: "Hoping someone else notices rarely works." },
+                 { label: "Tell finance the same day", right: true, feedback: "Correct, early reporting keeps the fix small." } ] };
+    function show(k){ document.getElementById('out').innerHTML = '<p>' + BRANCHES[k].text + '</p>'; }
+    document.getElementById('more').onclick = function(){ window.open("https://example.com/ethics"); };
+  `;
+  return {
+    files: {
+      'imsmanifest.xml': scorm12Manifest('Speaking up', 'index.html', ['index.html']),
+      'index.html': `<!DOCTYPE html><html><head><title>Speaking up</title></head><body><h1>Speaking up</h1><p>Choose a path.</p>`
+        + `<div id="out"></div><button id="more">More</button><script>${script}</script></body></html>`,
+    },
+    forbidden: ['Ignore it because finance', 'Tell finance the same day', 'Hoping someone else notices', 'early reporting keeps the fix small'],
+  };
+}
+
+/**
+ * A page whose inline data keeps its cards as HTML strings with inline base64
+ * pictures (the "260 KB index.html" seen in production).
+ */
+export function blobPageFixture(): { files: Record<string, string | Buffer>; forbidden: string[] } {
+  const blob = 'iVBORw0KGgo'.padEnd(120_000, 'AbCdEf0123+/');
+  const cards = Array.from({ length: 3 }, (_, i) =>
+    `{ title: "Card ${i + 1}", html: '<div class="card"><img src="data:image/jpeg;base64,${blob}" alt="Desk ${i + 1}"><p>Keep shared desks clear at the end of each day, card ${i + 1}.</p></div>' }`);
+  return {
+    files: {
+      'imsmanifest.xml': scorm12Manifest('Shared desks', 'index.html', ['index.html']),
+      'index.html': `<html><head><title>Shared desks</title></head><body><h1>Shared desks</h1><script>const CARDS = [${cards.join(',')}];</script></body></html>`,
+    },
+    forbidden: ['data:image', 'iVBORw0KGgo', 'AbCdEf0123'],
+  };
+}

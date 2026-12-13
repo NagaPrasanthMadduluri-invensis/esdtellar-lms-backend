@@ -90,14 +90,20 @@ export class TutorReadinessRepository {
              COALESCE(lr.title, cr.title) AS resource_title, COALESCE(lr.source, cr.source) AS resource_source
       FROM ai_content_sources s
       LEFT JOIN LATERAL (
-        SELECT count(DISTINCT c.locator->>'page_number') FILTER (WHERE c.locator->>'page_number' IS NOT NULL) AS pages,
+        SELECT count(DISTINCT c.locator->>'page_number') FILTER (WHERE c.locator->>'page_number' IS NOT NULL AND c.content_type <> 'scorm') AS pages,
                count(DISTINCT COALESCE(c.locator->>'heading_anchor_id', 'p' || (c.locator->>'paragraph_index')))
                  FILTER (WHERE c.content_type = 'article') AS sections,
                max((c.locator->>'end_seconds')::int) AS seconds,
-               count(DISTINCT (c.locator->>'sco_id') || ':' || (c.locator->>'unit_index'))
-                 FILTER (WHERE c.content_type = 'scorm') AS units,
+               -- A script-data course mixes modules, screens, videos and guides: its screens are counted.
+               CASE WHEN count(DISTINCT c.locator->>'unit_kind') FILTER (WHERE c.content_type = 'scorm') > 1
+                         AND bool_or(c.locator->>'unit_kind' = 'screen')
+                    THEN count(DISTINCT (c.locator->>'sco_id') || ':' || (c.locator->>'unit_index'))
+                           FILTER (WHERE c.content_type = 'scorm' AND c.locator->>'unit_kind' = 'screen')
+                    ELSE count(DISTINCT (c.locator->>'sco_id') || ':' || COALESCE(c.locator->>'unit_kind', '') || ':' || (c.locator->>'unit_index'))
+                           FILTER (WHERE c.content_type = 'scorm') END AS units,
                CASE WHEN count(DISTINCT c.locator->>'unit_kind') FILTER (WHERE c.content_type = 'scorm') = 1
-                    THEN max(c.locator->>'unit_kind') FILTER (WHERE c.content_type = 'scorm') END AS unit_kind,
+                    THEN max(c.locator->>'unit_kind') FILTER (WHERE c.content_type = 'scorm')
+                    WHEN bool_or(c.locator->>'unit_kind' = 'screen') THEN 'screen' END AS unit_kind,
                count(DISTINCT c.locator->>'asset_id') FILTER (WHERE c.locator->>'asset_id' IS NOT NULL) AS pictures
         FROM ai_content_chunks c WHERE c.source_id = s.id
       ) u ON true

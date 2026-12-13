@@ -11,12 +11,14 @@ import type { UnitVideo } from './unit-video';
  * Bumped when a SCORM reader changes what it produces: every package is read again.
  * s3: pictures of picture-only units (vision), narration (speech), Captivate reader.
  * s4: videos inside packages (speech and screen through the video pipeline, or a sidecar caption file).
+ * s5: script-data courses (`window.COURSE = {…}` and inline-script data), loader pages, video scripts,
+ *     guides and caption files inside the package; blobs and markup never reach a chunk.
  */
-export const SCORM_READER_VERSION = 's4';
+export const SCORM_READER_VERSION = 's5';
 
 /** The authoring tool, detected statically from file names and data markers (doc 08 step 1). */
 export type ScormTool =
-  | 'storyline' | 'rise' | 'h5p' | 'captivate' | 'ispring' | 'lectora' | 'video' | 'hosted' | 'html';
+  | 'storyline' | 'rise' | 'h5p' | 'captivate' | 'ispring' | 'lectora' | 'video' | 'hosted' | 'html' | 'script-data';
 
 /** One place a learner can be sent to: a slide, page, lesson or AU. */
 export interface ScormUnit {
@@ -37,6 +39,21 @@ export interface ScormUnit {
   videoRead?: boolean;
   /** Its pictures turned out to be a quiz screen: left out (counted as a quiz part). */
   quiz?: boolean;
+  /** The package file the unit was read from (HTML reader: the page). Not part of the locator. */
+  source?: string;
+  /**
+   * The page only shows a loading placeholder ("Loading course…", "Enable
+   * JavaScript": `placeholder`, its text is never read) or a few words while
+   * its own scripts draw the course (`short`). Either way it never makes a
+   * package readable on its own.
+   */
+  loader?: 'placeholder' | 'short' | null;
+  /**
+   * Text that sits at a place inside the unit: a video script's window
+   * (`media_start_seconds` / `media_end_seconds`) or a guide's page
+   * (`page_number`). Added to the unit's locator; heading = the unit's title.
+   */
+  parts?: Array<{ blocks: VisibleBlock[]; at: Record<string, number> }>;
 }
 
 /** What a tool reader returns. */

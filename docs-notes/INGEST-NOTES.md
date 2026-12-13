@@ -394,6 +394,94 @@ Not verified: real authoring-tool video packages (the four production packages w
 synthetic), player configs other than the shapes above, packages whose video is streamed (HLS `.m3u8`, not
 read), multipart-uploaded package files (the cache then keys on the object key), and any real model call.
 
+#### Script-data courses and loader pages (reader s5)
+
+Seen on production (2026-12): a custom, likely AI-generated SCORM 1.2 course was `ready` with "Read 1 of 1 page
+(HTML pages)" and one chunk, "Loading course…"; its whole course sits in `content/course.js` (`window.COURSE`),
+`content/videos.js` (`window.VIDEOS`, narration in `scenes[].say`) and `content/assessment.js` (`window.ASSESSMENT`).
+Other packages of the same customer are one `index.html` whose teaching is in inline-script literals (`const
+BRANCHES = {…}`), and one 260 KB page produced 3 chunks of 254,089 characters (`<img src="data:image/jpeg;base64,…">`
+in the text). Code: `scorm/js-literal.ts` (`parseJsLiteral`, `dataAssignments`), `scorm/script-data.ts` (the walk,
+pure), `scorm/readers/script-data.reader.ts` (files), loader detection in `readers/html.reader.ts`, the guard in
+`chunker.ts` / `text-hygiene.ts`. **Package code is still never run.**
+
+- **Loader pages** (`isLoaderPage`): a page whose whole visible text is a placeholder ("Loading…", "Loading course",
+  "Please wait", "Enable JavaScript", "This course requires JavaScript") is `placeholder`: its text is never read.
+  A page with < 60 characters of words that runs its own scripts (a local non-wrapper `<script src>`, or an inline
+  script ≥ 200 characters; `scormdriver/` / `lms/` / jQuery do not count) is `short`. Beside course data both are
+  dropped; with no course data a `short` page keeps its text only when another unit has text; when only loaders
+  are left the package is `unsupported`: "The package's page only shows a loading message, and the tutor found no
+  course text in its scripts…". A loader never makes a package `ready` on its own.
+- **Literals**: `dataAssignments` finds `var/let/const X =`, `window.X =` / `window['X'] =`, `export default`,
+  `module.exports =`, `A.b =` and `JSON.parse('…')`; `parseJsLiteral` reads objects (quoted / bare / numeric keys),
+  arrays, strings (and `"a" + "b"`), templates without `${…}`, numbers, booleans, null. Functions, variables,
+  calls, spreads, computed keys and template expressions are skipped as balanced text and dropped (never
+  evaluated); a cut-off literal is refused.
+- **Which scripts**: inline scripts of every page the HTML reader read, the local scripts they load, and local
+  `.js` names quoted in inline code (dynamic loaders); at most 40 per package. Never: library / player / wrapper
+  scripts by name (jQuery, GSAP, Lottie, video.js, pipwerks …, `*.min.js`), `engine/`, `lib/`, `vendor/`,
+  `docs/`, `design/`, `dist/`, READMEs, `.md` / `.map` / `.txt`, "Course design document" files.
+- **Shapes** (generic, not this course): a list of modules (`modules` / `lessons` / `chapters` / `sections` /
+  `units` / `topics`) holding lists of screens (`screens` / `pages` / `slides` / `frames` / `activities`), or a bare
+  screen list → one unit per module (its own text + "Screens in this module") and per screen, numbered over the
+  whole course (graded screens keep their numbers; screens with no text are not units). Video scripts: objects
+  with `scenes[]` (`{id:{title,scenes}}`, `[{id,scenes}]` or one `{title,scenes}`). Anything else with ≥ 40
+  characters of text is loose text added to the page that loads it.
+- **Fields** (`TEXT_FIELDS` / `SKIP_FIELDS` in `script-data.ts`): title, sub, lead, intro, instructions, body,
+  text, t, label, desc, example, objectives, takeaways, say / narration, transcript, summary, content, tip, outcome,
+  explanation … are kept at any length (one-word engine values such as `fade-up`, `#fff`, `heroTeal`, file names
+  are not); visual, anim, icon, id, layout, phase, file, colour/color, css, style, type, src … are never read; an
+  unknown field is kept only when it is prose (≥ 40 characters, ≥ 6 words). Lists become "- " lines; an item
+  object becomes one line ("Purpose: Say why you are meeting. Write one sentence… Example: …"); a flat record
+  (`{tag, text}`) one paragraph ("If Ravi says nothing: Staying silent…"); narration becomes running text.
+  Strings with markup become their visible words (`snippetText`); data: URIs and blobs are dropped.
+- **Quarantine** (`scorm-quarantine.ts`, on the data before any text is made): a variable named like a test
+  (`ASSESSMENT`, `finalQuiz`, `EXAM_QUESTIONS`, `postTest`; words split at camelCase / `_`), a nested `quiz:` /
+  `assessment:` field, and screens of type assessment / quiz / exam / test / final… are dropped whole, their
+  questions counted (`gradedQuestions`). Practice screens (mcq, multi, sjt, sort, match, sequence, truefalse,
+  dragdrop, fillblank, hotspot, knowledgecheck …) keep only `SETUP_FIELDS` (title, lead, intro, instructions,
+  prompt, q, question, stem, scenario, situation, context, setup, body, description). Everywhere else (scenario
+  screens, inline checks, branches): option lists (`options`, `choices`, `answers`, `buckets`, `pairs` …) are
+  dropped, an object with an answer field (correct*, isCorrect, right / wrong, answer, fb, feedback, solution,
+  match / bucket, or a numeric `s` / `score` / `points` / `weight`) keeps only its setup fields, and branch
+  outcomes without a flag stay (teaching). Each practice item counts once (`practice`).
+- **Video scripts**: a screen whose `video` / `videoId` names a script gets the script ("Video: <title>" + scene
+  titles, on-screen items and narration), so the citation is the screen. A caption file named like the video id
+  (`captions/welcome.vtt`, language suffix allowed) times it: each scene starts at the first cue holding its first
+  words; scenes are grouped into windows of ≥ 45 s with `media_start_seconds` / `media_end_seconds` ("Video at
+  00:50 in Welcome to …"). Half the scenes must line up, else the script is untimed text. A script no screen
+  names is a unit of its own (`video`, "Video 1: Meeting habits recap"). Caption files no script used are videos
+  of their own, read by the captions reader (windows of 45–90 s).
+- **Guides**: PDFs in a `resources/` / `downloads/` / `handouts/` / `guides/` / `materials/` folder or named by
+  the course's `resources[]` (its `title` and `desc` are used) → one `guide` unit each, read by the PDF extractor
+  (no vision), `page_number` in the SCORM locator ("Guide 1: Agenda planner, page 2"); at most 10 guides, 30 MB,
+  100 pages each; an unreadable one → partial "1 guide (PDF) in the package couldn't be read.". Answer-key pages
+  count as quiz parts.
+- **Locator**: the SCORM locator with `unit_kind` module | screen | video | guide (and page for loose text),
+  `tool: "script-data"`, `tool_ref` = the data's own id (screen id, video id, file path). `src/common/tutor-content.ts`
+  labels "Module 2: …", "Screen 12: …", "Video 1: …", "Guide 2: …, page 3". Readiness counts a mixed package's
+  screens ("7 screens"); guide `page_number`s are not counted as PDF pages.
+- **Status**: `ready` when the course data was read: "Read 2 modules, 7 screens, 2 video scripts, 1 caption file
+  and 1 guide (PDF) (course data). Left out the final assessment (3 questions) and practice answers."
+- **Launcher guard** (`detect.ts`): a small package whose page opens a website is no longer `hosted` when its
+  inline scripts hold ≥ 400 characters of prose literals (the course is inside).
+- **Chunk guard (every content type)**: `data:` URIs, base64 / hex blobs and runs of ≥ 120 characters without a
+  space (URLs up to 300 kept) are dropped; prose (not code) holding literal markup (two or more tags, or a tag
+  with attributes) becomes its visible words; a word longer than the cap is cut by characters; and a final pass
+  splits anything over `ABSOLUTE_MAX_TOKENS`. Prose chunks stay ≤ 900 tokens; an atomic table / code / list block
+  may still be one chunk up to 4,000 tokens (the existing rule).
+- `SCORM_READER_VERSION` `s5`: the nightly reconcile re-reads every package.
+
+Tests: `scorm/script-data.spec.ts` (literals, loader pages, quarantine, the course / one-file / blob fixtures),
+`chunker.spec.ts` (guard), `tutor-content.spec.ts` (labels); e2e `test/ai-tutor-scorm-scriptdata.e2e-spec.ts`
+(upload → ingest → chunks → readiness → a tutor answer citing a screen; the one-file package). Fixtures
+`scriptDataFixture` / `inlineScriptFixture` / `blobPageFixture` in `test/fixtures/scorm-packages.ts` are invented
+text in the production shapes.
+
+Not verified: the customer's real packages (not opened here; the shapes come from the brief), other players'
+data names (`lessons[].pages`, `chapters[].slides` are covered by the tables but unseen), scene/caption alignment
+on real narration, real PDFs in packages, and the v2 UI's wording for the new kinds ("Go to screen 12").
+
 #### Pictures, scans and narration (vision + transcription)
 
 Code: `src/modules/ai-tutor/ingest/vision/**` (`TutorVisionService`, `vision-client.ts` shared with the video

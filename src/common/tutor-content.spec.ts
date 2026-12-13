@@ -36,6 +36,14 @@ describe('tutor content vocabulary', () => {
     expect(video('Handling a complaint', 84)).toBe('Video at 01:24 in Handling a complaint');
     expect(video(null, 3725)).toBe('Video at 1:02:05 in Page 1');
     expect(video('z'.repeat(80), 0).length).toBeLessThanOrEqual('Video at 00:00 in '.length + 40);
+    // A script-data course: modules, screens, video scripts and guides (a guide's page).
+    expect(at('module', 2, 'Meetings that work')).toBe('Module 2: Meetings that work');
+    expect(at('screen', 12, 'Replying to all')).toBe('Screen 12: Replying to all');
+    expect(at('video', 1, 'Welcome')).toBe('Video 1: Welcome');
+    expect(citationLabel('scorm', { package_id: 9, sco_id: 'I', sco_title: null, unit_kind: 'guide', unit_index: 2, unit_title: 'Email checklist', tool: 'script-data', page_number: 3 }))
+      .toBe('Guide 2: Email checklist, page 3');
+    expect(citationLabel('scorm', { package_id: 9, sco_id: 'I', sco_title: null, unit_kind: 'guide', unit_index: 2, unit_title: 'Email checklist', tool: 'script-data' }))
+      .toBe('Guide 2: Email checklist');
     // An unknown kind falls back to the older slide shape.
     expect(at('scene', 1, 'Intro')).toBe('Course module');
   });

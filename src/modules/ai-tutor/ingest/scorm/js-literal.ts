@@ -190,3 +190,234 @@ export function decodeDataString(s: string): unknown {
     return null;
   }
 }
+
+/* ── Object / array literals (script-data courses) ─────────────────────────
+ * Custom and AI-generated courses keep their content as plain data in their
+ * own scripts: `window.COURSE = {…}`, `const BRANCHES = {…}`, `export default
+ * [...]`. `parseJsLiteral` reads such a literal by the JS grammar for literals
+ * only — objects (quoted, bare or numeric keys), arrays, strings (and
+ * `"a" + "b"` concatenations of strings), templates without `${…}`, numbers,
+ * true / false / null / undefined. Anything else (a function, a variable, a
+ * call, a computed key, a spread) is SKIPPED as balanced source text and
+ * becomes `undefined` (dropped): never evaluated. Pure.
+ */
+
+/** A value that was not a literal and was skipped. */
+const SKIPPED = Symbol('skipped');
+const MAX_LITERAL_DEPTH = 120;
+const IDENT = /^[A-Za-z_$][\w$]*/;
+const NUMBER = /^-?(?:0[xX][0-9a-fA-F]+|(?:\d[\d_]*\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/;
+
+/** Skip a template literal (with `${…}` parts) from its opening backtick; index after it, or -1. */
+function skipTemplate(src: string, i: number): number {
+  i++;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '\\') i += 2;
+    else if (ch === '`') return i + 1;
+    else if (ch === '$' && src[i + 1] === '{') {
+      i = skipBalanced(src, i + 2, '}');
+      if (i < 0) return -1;
+      i++;
+    } else i++;
+  }
+  return -1;
+}
+
+/**
+ * Skip source text until `stop` (or, with no `stop`, until a `,` `}` `]` `)`
+ * at depth 0), stepping over strings, templates, comments and brackets.
+ * Returns the index OF the stop character, or -1.
+ */
+function skipBalanced(src: string, i: number, stop?: string): number {
+  let depth = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '"' || ch === "'") {
+      const lit = scanStringLiteral(src, i);
+      if (!lit) return -1;
+      i = lit.end;
+      continue;
+    }
+    if (ch === '`') {
+      i = skipTemplate(src, i);
+      if (i < 0) return -1;
+      continue;
+    }
+    if (src.startsWith('//', i) || src.startsWith('/*', i)) {
+      i = skipSpace(src, i);
+      continue;
+    }
+    if (depth === 0 && (stop ? ch === stop : ch === ',' || ch === '}' || ch === ']' || ch === ')')) return i;
+    if (ch === '{' || ch === '[' || ch === '(') depth++;
+    else if (ch === '}' || ch === ']' || ch === ')') {
+      depth--;
+      if (depth < 0) return -1;
+    }
+    i++;
+  }
+  return -1;
+}
+
+interface Parsed {
+  value: unknown;
+  end: number;
+}
+
+function parseValue(src: string, i: number, depth: number): Parsed | null {
+  if (depth > MAX_LITERAL_DEPTH) return null;
+  i = skipSpace(src, i);
+  const ch = src[i];
+  let out: Parsed | null = null;
+  if (ch === '{') out = parseObject(src, i, depth);
+  else if (ch === '[') out = parseArray(src, i, depth);
+  else if (ch === '"' || ch === "'" || ch === '`') {
+    const lit = scanStringLiteral(src, i);
+    if (lit) {
+      // "a" + "b" + 'c': only strings may be joined.
+      let value = lit.value;
+      let end = lit.end;
+      for (;;) {
+        const j = skipSpace(src, end);
+        if (src[j] !== '+') break;
+        const k = skipSpace(src, j + 1);
+        const next = scanStringLiteral(src, k);
+        if (!next) {
+          end = -1;
+          break;
+        }
+        value += next.value;
+        end = next.end;
+      }
+      if (end >= 0) out = { value, end };
+    }
+  } else {
+    const rest = src.slice(i, i + 40);
+    const num = NUMBER.exec(rest);
+    const word = IDENT.exec(rest);
+    if (num && !(word && word[0].length > num[0].length)) out = { value: Number(num[0].replace(/_/g, '')), end: i + num[0].length };
+    else if (word && ['true', 'false', 'null', 'undefined'].includes(word[0])) {
+      out = { value: word[0] === 'true' ? true : word[0] === 'false' ? false : null, end: i + word[0].length };
+    }
+  }
+  if (out) {
+    // A literal followed by an operator (`"a" + x`, `1 * y`, `x ? …`) is an expression.
+    const j = skipSpace(src, out.end);
+    const next = src[j];
+    if (j >= src.length || next === ',' || next === '}' || next === ']' || next === ')' || next === ';') return out;
+  }
+  const end = skipBalanced(src, i);
+  return end < 0 ? null : { value: SKIPPED, end };
+}
+
+function parseObject(src: string, i: number, depth: number): Parsed | null {
+  const obj: Record<string, unknown> = {};
+  i = skipSpace(src, i + 1);
+  while (i < src.length && src[i] !== '}') {
+    let key: string | null = null;
+    const ch = src[i];
+    if (ch === '"' || ch === "'") {
+      const lit = scanStringLiteral(src, i);
+      if (!lit) return null;
+      key = lit.value;
+      i = lit.end;
+    } else {
+      const m = IDENT.exec(src.slice(i, i + 200)) ?? /^\d+(?:\.\d+)?/.exec(src.slice(i, i + 40));
+      if (m) {
+        key = m[0];
+        i += m[0].length;
+      }
+    }
+    i = skipSpace(src, i);
+    if (key !== null && src[i] === ':') {
+      const v = parseValue(src, i + 1, depth + 1);
+      if (!v) return null;
+      if (v.value !== SKIPPED && key !== '__proto__') obj[key] = v.value;
+      i = skipSpace(src, v.end);
+    } else {
+      // Shorthand, method, getter, spread or computed key: skipped, never run.
+      const end = skipBalanced(src, i);
+      if (end < 0) return null;
+      i = end;
+    }
+    if (src[i] === ',') i = skipSpace(src, i + 1);
+    else if (src[i] !== '}') return null;
+  }
+  return i < src.length ? { value: obj, end: i + 1 } : null;
+}
+
+function parseArray(src: string, i: number, depth: number): Parsed | null {
+  const arr: unknown[] = [];
+  i = skipSpace(src, i + 1);
+  while (i < src.length && src[i] !== ']') {
+    if (src[i] === ',') {
+      i = skipSpace(src, i + 1); // a hole
+      continue;
+    }
+    const v = parseValue(src, i, depth + 1);
+    if (!v) return null;
+    if (v.value !== SKIPPED) arr.push(v.value);
+    i = skipSpace(src, v.end);
+    if (src[i] === ',') i = skipSpace(src, i + 1);
+    else if (src[i] !== ']') return null;
+  }
+  return i < src.length ? { value: arr, end: i + 1 } : null;
+}
+
+/**
+ * The object or array literal starting at `src[start]` (`{` or `[`), with
+ * non-literal parts dropped, or null when it is not one (unbalanced, cut off).
+ */
+export function parseJsLiteral(src: string, start = 0): { value: unknown; end: number } | null {
+  const i = skipSpace(src, start);
+  if (src[i] !== '{' && src[i] !== '[') return null;
+  // The statement may end without `;` (ASI): nothing after the literal is looked at.
+  return src[i] === '{' ? parseObject(src, i, 1) : parseArray(src, i, 1);
+}
+
+/** One `NAME = {…}` / `[…]` in a script. */
+export interface DataAssignment {
+  /** `COURSE` for `window.COURSE = …`, `default` for `export default …`, `App.data` for a property. */
+  name: string;
+  value: unknown;
+}
+
+const ASSIGNMENT = new RegExp([
+  String.raw`\b(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=(?!=)`,
+  String.raw`\b(?:window|self|globalThis)\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*["']([\w$]+)["']\s*\])\s*=(?!=)`,
+  String.raw`\bexport\s+(default)\b`,
+  String.raw`\bmodule\s*\.\s*(exports)\s*=(?!=)`,
+  String.raw`(?<![\w$.])([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\s*=(?![=>])`,
+].join('|'), 'g');
+const JSON_PARSE = /^JSON\s*\.\s*parse\s*\(/;
+
+/**
+ * Every top-level-looking assignment of an object / array literal (or of
+ * `JSON.parse('…')` of a string literal) in a script, in source order. Nested
+ * matches inside an already-read literal are not repeated. Never runs code.
+ */
+export function dataAssignments(src: string, max = 200): DataAssignment[] {
+  const out: DataAssignment[] = [];
+  let after = 0;
+  for (const m of src.matchAll(ASSIGNMENT)) {
+    if (out.length >= max) break;
+    if (m.index < after) continue;
+    const name = m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? m[6];
+    const i = skipSpace(src, m.index + m[0].length);
+    if (src[i] === '{' || src[i] === '[') {
+      const lit = parseJsLiteral(src, i);
+      if (!lit) continue;
+      out.push({ name, value: lit.value });
+      after = lit.end;
+    } else if (JSON_PARSE.test(src.slice(i, i + 30))) {
+      const open = src.indexOf('(', i);
+      const lit = scanStringLiteral(src, skipSpace(src, open + 1));
+      const value = lit ? parseJson(lit.value) : null;
+      if (value && typeof value === 'object') {
+        out.push({ name, value });
+        after = lit!.end;
+      }
+    }
+  }
+  return out;
+}

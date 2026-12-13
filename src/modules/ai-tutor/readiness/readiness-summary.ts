@@ -38,7 +38,8 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 /** The word for a SCORM unit kind ('au' reads as "part"). */
 export function unitWord(kind: string | null | undefined): string {
-  return kind === 'slide' || kind === 'page' || kind === 'lesson' || kind === 'block' ? kind : 'part';
+  return kind === 'slide' || kind === 'page' || kind === 'lesson' || kind === 'block' || kind === 'module' || kind === 'screen'
+    || kind === 'guide' ? kind : 'part';
 }
 
 function kindWord(contentType: string): string {
