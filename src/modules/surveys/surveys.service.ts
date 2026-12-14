@@ -594,9 +594,10 @@ export class SurveysService {
    * side rather than this method pretending to own both.
    */
   async listForLearner(scope: OrgScope, userId: number) {
-    const [candidates, templates] = await Promise.all([
+    const [candidates, templates, pointsByCourse] = await Promise.all([
       this.repository.feedbackCoursesForLearner(scope, userId),
       this.repository.listTemplates(scope),
+      this.repository.feedbackPointsByCourse(scope, userId),
     ]);
 
     const shaped = candidates
@@ -615,6 +616,10 @@ export class SurveysService {
         template_id: template?.id ?? null,
         template_name: template?.name ?? null,
         question_count: template?.question_count ?? 0,
+        // What sending this form paid, from the points ledger: a number on
+        // every answered row (0 when points were paused or the rule off),
+        // null on an owed one. Sum these for an exact "points earned".
+        points_awarded: row.answered_at !== null ? (pointsByCourse.get(Number(row.id)) ?? 0) : null,
       }));
 
     return {

@@ -53,6 +53,8 @@ export interface CatalogueCourseRow {
   has_pending_request: number;
   /** This learner's latest DECIDED request: 'rejected' | 'approved' | null. */
   last_request_status: string | null;
+  /** When this learner saved it for later (0129), or null. */
+  saved_at: string | null;
 }
 
 export interface CatalogueSessionRow {
@@ -139,6 +141,10 @@ export class CatalogueRepository {
              (SELECT COUNT(*)::int FROM user_course_assignments mine
                WHERE mine.course_id = c.id AND mine.user_id = ${userId}
              ) AS is_enrolled,
+             -- Saved for later (0129): this learner's own row, own org.
+             (SELECT sc.saved_at FROM saved_courses sc
+               WHERE sc.course_id = c.id AND sc.user_id = ${userId} AND ${orgScope('sc', scope)}
+             ) AS saved_at,
              -- Its skill tags, so Home can say why a course is worth taking
              -- ("Builds Data analysis", audit D4). The course is already
              -- scoped; course_skills is indexed on (course_id, skill_id).
@@ -251,5 +257,27 @@ export class CatalogueRepository {
          AND ${orgScope('s', scope)}
        ORDER BY s.date, s.start_time
     `);
+  }
+
+  /* ── Saved for later (0129) ── */
+
+  /** Save (idempotent); returns when it was saved. */
+  async save(scope: OrgScope, userId: number, courseId: number): Promise<string> {
+    const rows = await this.db.all<{ saved_at: string }>(sql`
+      INSERT INTO saved_courses (organization_id, user_id, course_id)
+      VALUES (${scope.organizationId}, ${userId}, ${courseId})
+      ON CONFLICT (user_id, course_id) DO UPDATE SET saved_at = saved_courses.saved_at
+      RETURNING saved_at
+    `);
+    return rows[0].saved_at;
+  }
+
+  async unsave(scope: OrgScope, userId: number, courseId: number): Promise<boolean> {
+    const rows = await this.db.all<{ course_id: number }>(sql`
+      DELETE FROM saved_courses sc
+       WHERE sc.user_id = ${userId} AND sc.course_id = ${courseId} AND ${orgScope('sc', scope)}
+      RETURNING course_id
+    `);
+    return rows.length > 0;
   }
 }

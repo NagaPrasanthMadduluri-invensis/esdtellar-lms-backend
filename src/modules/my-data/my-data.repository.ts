@@ -199,6 +199,52 @@ export class MyDataRepository {
     `);
   }
 
+  /** Private lesson notes (0128): the person's own words, with the lesson and course. */
+  async lessonNotes(userId: number) {
+    return this.db.all<Record<string, unknown>>(sql`
+      SELECT co.name AS course_name, l.title AS lesson_title, n.body, n.video_seconds,
+             n.created_at, n.updated_at
+        FROM lesson_notes n
+        LEFT JOIN lessons l ON l.id = n.lesson_id
+        LEFT JOIN course_modules cm ON cm.id = l.module_id
+        LEFT JOIN courses co ON co.id = cm.course_id
+       WHERE n.user_id = ${userId}
+       ORDER BY n.created_at DESC, n.id DESC
+    `);
+  }
+
+  /** Courses saved for later (0129). */
+  async savedCourses(userId: number) {
+    return this.db.all<Record<string, unknown>>(sql`
+      SELECT co.name AS course_name, sc.saved_at
+        FROM saved_courses sc
+        LEFT JOIN courses co ON co.id = sc.course_id
+       WHERE sc.user_id = ${userId}
+       ORDER BY sc.saved_at DESC
+    `);
+  }
+
+  /** Learning done elsewhere, self-reported (0130). */
+  async externalLearning(userId: number) {
+    return this.db.all<Record<string, unknown>>(sql`
+      SELECT title, kind, provider, url, minutes, completed_on::text AS completed_on, note, created_at
+        FROM external_learning
+       WHERE user_id = ${userId}
+       ORDER BY completed_on DESC, id DESC
+    `);
+  }
+
+  /** Community reports the person made (0131). Who wrote the reported content is not included. */
+  async communityReports(userId: number) {
+    return this.db.all<Record<string, unknown>>(sql`
+      SELECT reason, details, status, action, created_at, resolved_at,
+             (reply_id IS NOT NULL) AS about_reply
+        FROM community_reports
+       WHERE reporter_id = ${userId}
+       ORDER BY created_at DESC
+    `);
+  }
+
   /** External certifications. The uploaded file PATH is internal and omitted. */
   async externalCertifications(userId: number) {
     return this.db.all<Record<string, unknown>>(sql`
@@ -389,9 +435,15 @@ export class MyDataRepository {
         (SELECT COUNT(*) FROM course_completions WHERE user_id = ${userId})::int AS course_completions,
         (SELECT COUNT(*) FROM certificates WHERE user_id = ${userId})::int AS certificates,
         (SELECT COUNT(*) FROM journey_enrollments WHERE user_id = ${userId})::int AS journey_enrollments,
+        -- Every badge held: catalogue, path milestones and each learning path's own badge.
         (SELECT COUNT(*) FROM user_badges WHERE user_id = ${userId})::int AS badges,
+        (SELECT COUNT(*) FROM user_badges WHERE user_id = ${userId} AND badge_key LIKE 'journey:%')::int AS learning_path_badges,
         (SELECT COUNT(*) FROM external_certifications WHERE user_id = ${userId})::int AS external_certifications,
         (SELECT COUNT(*) FROM progress_shares WHERE learner_id = ${userId})::int AS progress_shares,
+        (SELECT COUNT(*) FROM lesson_notes WHERE user_id = ${userId})::int AS lesson_notes,
+        (SELECT COUNT(*) FROM saved_courses WHERE user_id = ${userId})::int AS saved_courses,
+        (SELECT COUNT(*) FROM external_learning WHERE user_id = ${userId})::int AS external_learning,
+        (SELECT COUNT(*) FROM community_reports WHERE reporter_id = ${userId})::int AS community_reports,
         (SELECT COUNT(*) FROM session_roster WHERE user_id = ${userId})::int AS session_roster,
         (SELECT COUNT(*) FROM session_attendance WHERE user_id = ${userId})::int AS session_attendance,
         (SELECT COUNT(*) FROM session_feedback WHERE user_id = ${userId})::int AS session_feedback,

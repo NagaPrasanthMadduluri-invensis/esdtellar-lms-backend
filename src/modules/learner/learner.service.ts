@@ -19,7 +19,7 @@ import { isMandatory } from '@/common/course-taxonomy';
 import { BADGE_CATALOGUE, BADGES, type BadgeDescriptor } from '@/common/badges';
 import { hashPassword, verifyPassword } from '@/common/crypto/password.util';
 import type { OrgScope } from '@/database/org-scope';
-import { badgeHint } from '@/modules/badges/badge-hint.util';
+import { badgeHint, badgeProgress, pickNextBadge } from '@/modules/badges/badge-hint.util';
 import { BadgesService } from '@/modules/badges/badges.service';
 import { CertificatesService } from '@/modules/certificates/certificates.service';
 import { CompetenciesService } from '@/modules/competencies/competencies.service';
@@ -34,6 +34,7 @@ import {
   type CourseReward,
 } from '@/modules/leaderboard/points';
 import {
+  EXTERNAL_SOURCE_LABEL,
   LearningHoursService,
   type LabelledPeriod,
 } from '@/modules/learning-hours/learning-hours.service';
@@ -222,24 +223,28 @@ function elapsedFraction(
  * one picks the arithmetic the reader can actually see.
  */
 function periodHours(rows: LabelledPeriod[]) {
+  const KINDS = ['course', 'path', 'session', 'external'] as const;
   return rows.map((row) => {
     const total = round1(row.total / 60);
     const exact = {
       course: row.course / 60,
       path: row.path / 60,
       session: row.session / 60,
+      // Learning done elsewhere, self-reported (0130).
+      external: (row.external ?? 0) / 60,
     };
 
     const floors = {
       course: Math.floor(exact.course * 10) / 10,
       path: Math.floor(exact.path * 10) / 10,
       session: Math.floor(exact.session * 10) / 10,
+      external: Math.floor(exact.external * 10) / 10,
     };
     const parts = { ...floors };
 
     // Tenths still to hand out, and who has the strongest claim to one.
-    let leftover = Math.round((total - (floors.course + floors.path + floors.session)) * 10);
-    const byRemainder = (['course', 'path', 'session'] as const)
+    let leftover = Math.round((total - (floors.course + floors.path + floors.session + floors.external)) * 10);
+    const byRemainder = KINDS
       .map((key) => ({ key, rem: exact[key] - floors[key] }))
       .sort((a, b) => b.rem - a.rem);
 
@@ -255,6 +260,7 @@ function periodHours(rows: LabelledPeriod[]) {
       course: round1(parts.course),
       path: round1(parts.path),
       session: round1(parts.session),
+      external: round1(parts.external),
       total,
     };
   });
@@ -769,7 +775,15 @@ export class LearnerService {
         remainingMinutes: remainingMinutes(row),
         // Last day that still pays the "finished early" bonus: the stored
         // (L&D) due date, the rule the points ledger pays on (owner 2026-12-08).
-        earlyBy: earlyBonusBy(row.due_date),
+        // Null once the offer is gone: due date passed, completed, locked, a
+        // session training or nothing to pay (learner audit 2026-12-14). The
+        // same rule as `points.bonusBy`.
+        earlyBy: cardPoints(reward, {
+          complete: status === 'completed',
+          locked: Boolean(row.overdue_locked),
+          bonusBy: earlyBonusBy(row.due_date),
+          today: todayKey,
+        }).bonusBy,
         // What finishing this course is worth, so the card can say so before
         // the learner starts rather than only crediting them afterwards.
         reward,
@@ -1358,7 +1372,21 @@ export class LearnerService {
         // shows, from the same row, so the card and this page cannot differ.
         due_date: thisRow ? this.dueDateFor(thisRow) : null,
         remaining_minutes: thisRow ? remainingMinutes(thisRow) : null,
-        early_by: earlyBonusBy(dueLock.storedDueDate),
+        // The course's length: the sum of its active lessons' minutes, the
+        // same figure the My learning row's totalMinutes carries.
+        total_minutes: thisRow ? Number(thisRow.total_minutes ?? 0) : null,
+        // Only while the early-finish bonus can still be won: not after the
+        // due date, not once complete, not while locked, never for a session
+        // training (learner audit 2026-12-14).
+        early_by: (() => {
+          const by = earlyBonusBy(dueLock.storedDueDate);
+          const isSession = thisRow ? thisRow.session_id !== null : false;
+          const isExternal = thisRow ? thisRow.external_certification_id !== null : false;
+          const pays = thisRow ? this.rewardMapper(assignedRows, rewardCtx)(thisRow).earlyPoints > 0 : false;
+          return pays && !courseIsComplete && !dueLock.locked && !isSession && !isExternal && by && by >= today()
+            ? by
+            : null;
+        })(),
         certificate_public_id: thisRow?.certificate_public_id ?? null,
       },
       modules: shapedModules,
@@ -2204,7 +2232,14 @@ export class LearnerService {
         earned: earned.has(def.id),
       }),
     );
-    const next = badges.find((b) => !b.earned) ?? null;
+    // The badge the learner is closest to by its own rule (learner audit
+    // 2026-12-14), not simply the first unearned one in catalogue order.
+    const nextDef = pickNextBadge(
+      BADGE_CATALOGUE.filter((def) => def.metric !== 'journeysCompleted' && !earned.has(def.id)),
+      stats as unknown as Record<string, number>,
+      { pointsPaused },
+    );
+    const next = nextDef ? (badges.find((b) => b.id === nextDef.id) ?? null) : null;
     const hidePointsHint = pointsPaused && next !== null && BADGES[next.id].metric === 'points';
 
     // The ledger the board is summed from (`LeaderboardService.history`), so
@@ -2226,6 +2261,13 @@ export class LearnerService {
         // Out of the people actually ranked, so "#4 of 20" counts only
         // participants (0064).
         rankOf: standings.ranked.length,
+        // Which board `rank` is on: the all-time organisation board. The
+        // Leaderboard page opens on this month, so the month's place is sent
+        // too, and the page can name the period it shows (learner audit
+        // 2026-12-14: "#3 of 7" here beside "#2 of 5 this month" there).
+        rankBasis: 'all_time' as const,
+        monthRank: rank === null ? null : (myStanding?.monthRank ?? null),
+        monthRankOf: standings.byMonth.length,
         // Why `rank` may be null, so the page can say which.
         leaderboardEnabled: standings.settings.enabled,
         leaderboardHidden: myStanding?.hidden ?? false,
@@ -2247,6 +2289,10 @@ export class LearnerService {
                   threshold: BADGES[next.id].threshold,
                   remaining: Math.max(BADGES[next.id].threshold - stats[BADGES[next.id].metric], 0),
                 },
+            // Progress toward THIS badge's rule, or null: null for a one-event
+            // badge (a score, finishing early) and when nothing counts yet.
+            // The page shows a bar only when this is set.
+            progress: hidePointsHint ? null : badgeProgress(BADGES[next.id], stats[BADGES[next.id].metric]),
           }
         : null,
       pointsHistory,
@@ -2258,8 +2304,8 @@ export class LearnerService {
   ───────────────────────────────────────────── */
 
   async leaderboard(scope: OrgScope, userId: number) {
-    const { entries, ranked, byMonth, recognition, settings, scoring, hiddenCount } =
-      await this.leaderboard_.standings(scope);
+    const [{ entries, ranked, byMonth, recognition, settings, scoring, hiddenCount }, pathBonus] =
+      await Promise.all([this.leaderboard_.standings(scope), this.repository.pathBonusRange(scope)]);
 
     // The organization's switch (0064), refused the way the community refuses
     // when it is off, so the page can render a plain "turned off" state.
@@ -2319,16 +2365,36 @@ export class LearnerService {
       /* The rules, from the same constants the board pays out with
          (`modules/leaderboard/points.ts`). Sent rather than mirrored in the
          browser so the explanation cannot drift from the arithmetic. */
-      pointRules: POINT_RULES.filter((r) => scoring.values.enabled[r.key] !== false).map(
-        (r) => ({
-          key: r.key,
-          activity: r.activity,
-          earnedBy: r.earnedBy,
-          points: r.pointsEditable ? (scoring.values.points[r.key] ?? r.defaultPoints) : null,
-          ...(r.pointsLabel ? { pointsLabel: r.pointsLabel } : {}),
-          ...(r.note ? { note: r.note } : {}),
+      /* Every ACTIVE rule, top score (90%+) and the learning path bonus
+         included (learner audit 2026-12-14). A path's bonus is set per path:
+         `points` is that value when every live path pays the same, else null
+         with `pointsMin` / `pointsMax` and a "50 to 150, set per path" label.
+         The path rule is left out when no live path pays a bonus. */
+      pointRules: POINT_RULES.filter((r) => scoring.values.enabled[r.key] !== false)
+        .filter((r) => r.key !== 'journey_completed' || pathBonus.paths > 0)
+        .map((r) => {
+          if (r.key === 'journey_completed') {
+            const same = pathBonus.min !== null && pathBonus.min === pathBonus.max;
+            return {
+              key: r.key,
+              activity: r.activity,
+              earnedBy: r.earnedBy,
+              points: same ? pathBonus.min : null,
+              pointsMin: pathBonus.min,
+              pointsMax: pathBonus.max,
+              pointsLabel: same ? (r.pointsLabel ?? 'set per path') : `${pathBonus.min} to ${pathBonus.max}, set per path`,
+              ...(r.note ? { note: r.note } : {}),
+            };
+          }
+          return {
+            key: r.key,
+            activity: r.activity,
+            earnedBy: r.earnedBy,
+            points: r.pointsEditable ? (scoring.values.points[r.key] ?? r.defaultPoints) : null,
+            ...(r.pointsLabel ? { pointsLabel: r.pointsLabel } : {}),
+            ...(r.note ? { note: r.note } : {}),
+          };
         }),
-      ),
       pointNotes: POINTS_NOTES,
       scoring: { paused, locked: scoring.locked, lockedAt: scoring.lockedAt },
       me: allLearners.find((l) => l.isYou) ?? null,
@@ -2371,7 +2437,7 @@ export class LearnerService {
   ───────────────────────────────────────────── */
 
   async learningHours(scope: OrgScope, userId: number) {
-    const [me, profiles, minutes, scormBuckets, courseHours, contentRows, orgGoal] =
+    const [me, profiles, minutes, scormBuckets, courseHours, contentRows, orgGoal, externalHours] =
       await Promise.all([
       this.repository.findUser(scope, userId),
       this.repository.allLearnerProfiles(scope),
@@ -2380,6 +2446,7 @@ export class LearnerService {
       this.repository.monthlyHoursByCourse(scope, userId, currentMonthKey()),
       this.repository.courseContentTypes(scope, userId),
       this.orgGoal(scope),
+      this.repository.monthlyExternalHours(scope, userId, currentMonthKey()),
     ]);
     const monthlyGoal = orgGoal.monthly;
 
@@ -2504,6 +2571,10 @@ export class LearnerService {
       modeMap['eLearning / SCORM'] =
         (modeMap['eLearning / SCORM'] ?? 0) + scormHours;
     }
+    // Learning done elsewhere (0130), self-reported: its own labelled mode.
+    if (externalHours > 0) {
+      modeMap[EXTERNAL_SOURCE_LABEL] = (modeMap[EXTERNAL_SOURCE_LABEL] ?? 0) + round1(externalHours);
+    }
     const totalModeHours =
       Object.values(modeMap).reduce((s, v) => s + v, 0) || 1;
 
@@ -2523,6 +2594,9 @@ export class LearnerService {
           myRank === 1 ? 0 : Math.max(0, round1((peers[0]?.thisMonth ?? 0) - thisMonth)),
       },
       hoursByPeriod,
+      // What each kind in hoursByPeriod is called. `external` is learning
+      // done elsewhere, self-reported (0130).
+      kindLabels: { course: 'Courses', path: 'Learning paths', session: 'Live sessions', external: EXTERNAL_SOURCE_LABEL },
       weeklyTrend,
       depts,
       // Order by hours, not a fixed list — the modes are derived now, so a

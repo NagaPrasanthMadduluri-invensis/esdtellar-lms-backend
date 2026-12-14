@@ -676,6 +676,16 @@ export const NOTIFICATION_TYPES = {
     email: 'none',
     cta: 'Open the community',
   },
+  /* A learner reported a community post or reply (0131). Bell only, to the
+     organisation's moderators (moderate_community). */
+  community_post_reported: {
+    label: 'A community post was reported',
+    group: 'people',
+    icon: 'ShieldAlert',
+    audience: ['admin'],
+    email: 'none',
+    cta: 'Review the report',
+  },
   /* ── Scoring rules and manual points (0095) ── */
   // Bell only: a rule change or an award is read where points are shown.
   scoring_rules_updated: {

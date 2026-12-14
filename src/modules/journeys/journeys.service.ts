@@ -55,6 +55,24 @@ function stepProgressStatus(step: {
   return step.lessonsDone > 0 ? 'in_progress' : 'not_started';
 }
 
+/**
+ * What is left on a step (learner audit 2026-12-14): null when complete;
+ * 'assessment' when every lesson is done and only the assessment remains
+ * (minutes_left is then 0, the assessment carries no declared minutes);
+ * 'lessons' otherwise. Lets a card say "Assessment left" instead of a
+ * minutes figure that disagrees with "All 4 lessons done".
+ */
+export function stepRemaining(step: {
+  isComplete: boolean;
+  lessonsTotal: number;
+  lessonsDone: number;
+  assessmentCount: number;
+}): 'assessment' | 'lessons' | null {
+  if (step.isComplete) return null;
+  if (step.lessonsDone >= step.lessonsTotal && step.assessmentCount > 0) return 'assessment';
+  return 'lessons';
+}
+
 /** Split a comma-joined free-text column into clean, non-empty parts. */
 function csv(value: string | null): string[] {
   return (value ?? '')
@@ -103,7 +121,20 @@ function shapeStep(row: {
   has_passed: number | null;
   content_types: string | null;
   course_tags: string | null;
+  lessons_total?: number;
+  duration_minutes?: number;
+  minutes_left?: number;
+  assessment_count?: number;
 }) {
+  const isComplete = Boolean(row.is_complete);
+  const lessonsTotal = Number(row.lessons_total ?? 0);
+  const lessonsDone = Math.min(Number(row.lessons_done ?? 0), lessonsTotal);
+  const remaining = stepRemaining({
+    isComplete,
+    lessonsTotal,
+    lessonsDone,
+    assessmentCount: Number(row.assessment_count ?? 0),
+  });
   return {
     course_id: Number(row.course_id),
     course_name: row.course_name,
@@ -123,6 +154,12 @@ function shapeStep(row: {
        what kind of content a course is. */
     content_type: contentTypeOf(csv(row.content_types)),
     tags: csv(row.course_tags),
+    lessons_total: lessonsTotal,
+    lessons_done: lessonsDone,
+    duration_minutes: Number(row.duration_minutes ?? 0),
+    // 0 once complete or when only the assessment remains.
+    minutes_left: remaining === 'lessons' ? Math.ceil(Number(row.minutes_left ?? 0) - 1e-9) : 0,
+    remaining,
   };
 }
 
@@ -675,7 +712,21 @@ export class JourneysService {
           assigned_at: row.assigned_at,
           due_date: row.due_date,
           completed_at: row.completed_at,
+          /* THE path percent (learner audit 2026-12-14): required courses
+             completed over required courses, rounded. Optional steps never
+             move it. `required_count` / `required_completed_count` are its
+             two terms, so the card can say "1 of 3 required courses", the
+             same figure the detail page shows. */
           percent,
+          percent_rule: 'required_courses' as const,
+          required_count: Number(row.total_required),
+          required_completed_count: Number(row.completed_required),
+          /* Minutes still to do: every unfinished step, and the required
+             ones only (what finishing the path needs). */
+          minutes_left: (stepsByJourney.get(Number(row.journey_id)) ?? []).reduce((a, c) => a + c.minutes_left, 0),
+          required_minutes_left: (stepsByJourney.get(Number(row.journey_id)) ?? [])
+            .filter((c) => c.is_required)
+            .reduce((a, c) => a + c.minutes_left, 0),
           status,
           current_step: row.next_course_name,
           /* The card's three counts and its total length. Every course in
@@ -701,6 +752,11 @@ export class JourneysService {
         };
       }),
     };
+  }
+
+  /** Minutes still to do on a step: 0 once complete or with only the assessment left. */
+  private stepMinutesLeft(step: JourneyStep): number {
+    return stepRemaining(step) === 'lessons' ? step.minutesLeft : 0;
   }
 
   private stepStatus(
@@ -742,7 +798,15 @@ export class JourneysService {
     return {
       journey: {
         ...this.shape(journey),
+        // The same rule as the list card: required courses done / required.
         percent,
+        percent_rule: 'required_courses' as const,
+        required_count: totalRequired,
+        required_completed_count: completedRequired,
+        minutes_left: steps.reduce((a, st) => a + this.stepMinutesLeft(st), 0),
+        required_minutes_left: steps
+          .filter((st) => st.isRequired)
+          .reduce((a, st) => a + this.stepMinutesLeft(st), 0),
         status,
         /* From the ENROLMENT, not the journey: when THIS learner was put on
            it and when THEY have to finish. The list card already showed
@@ -800,6 +864,9 @@ export class JourneysService {
           score: step.bestScore,
           has_passed: step.hasPassed,
           due_date: step.dueDate,
+          // 'assessment' when only the assessment remains, then minutes_left is 0.
+          remaining: stepRemaining(step),
+          minutes_left: this.stepMinutesLeft(step),
         })),
       },
     };

@@ -58,6 +58,10 @@ export interface JourneyStep {
   dueDate: string | null;
   /** Comma-joined `lessons.content_type` for this course, or null. */
   contentTypes: string | null;
+  /** Minutes of unfinished lessons (part-watched video counted). */
+  minutesLeft: number;
+  /** Active assessments on the course. */
+  assessmentCount: number;
   /** Comma-joined `courses.tags` for this course, or null. */
   courseTags: string | null;
 }
@@ -446,6 +450,29 @@ export class JourneysRepository {
   }
 
   /**
+   * Minutes of a course still to do for one learner: the declared minutes of
+   * its active lessons not completed, less what a part-watched video already
+   * covers (capped at the lesson's minutes). The same rule as the learner's
+   * course rows (`remainingMinutes`), so a path step and its course agree.
+   */
+  private minutesLeftExpr(courseId: SQL, userId: SQL): SQL {
+    return sql`(SELECT COALESCE(SUM(GREATEST(0,
+                 COALESCE(l.duration_minutes, 0)
+                 - LEAST(COALESCE(vp.watched_seconds, 0) / 60.0, COALESCE(l.duration_minutes, 0)))), 0)
+               FROM lessons l
+               JOIN course_modules cm ON cm.id = l.module_id
+               LEFT JOIN lesson_video_progress vp ON vp.lesson_id = l.id AND vp.user_id = ${userId}
+              WHERE cm.course_id = ${courseId} AND l.is_active = 1 AND cm.is_active = 1
+                AND NOT EXISTS (SELECT 1 FROM user_lesson_completions ulc
+                                 WHERE ulc.lesson_id = l.id AND ulc.user_id = ${userId}))`;
+  }
+
+  /** Active assessments on a course. */
+  private assessmentCountExpr(courseId: SQL): SQL {
+    return sql`(SELECT COUNT(*) FROM assessments a WHERE a.course_id = ${courseId} AND a.is_active = 1)`;
+  }
+
+  /**
    * Every enrolled journey's progress, in ONE query with correlated
    * subqueries — the template is `CertificatesRepository.getCompletionSnapshot`
    * (spec §7.2): a query per journey here would be the same 24-round-trip
@@ -565,6 +592,8 @@ export class JourneysRepository {
       due_date: string | null;
       content_types: string | null;
       course_tags: string | null;
+      minutes_left: number;
+      assessment_count: number;
     }>(sql`
       SELECT jc.id AS journey_course_id, jc.course_id, c.name AS course_name,
              c.thumbnail_url, jc.sort_order, jc.is_required,
@@ -606,6 +635,8 @@ export class JourneysRepository {
                WHERE cm.course_id = jc.course_id AND l.is_active = 1
                  AND cm.is_active = 1) AS content_types,
              c.tags AS course_tags,
+             ${this.minutesLeftExpr(sql`jc.course_id`, sql`${userId}::int`)} AS minutes_left,
+             ${this.assessmentCountExpr(sql`jc.course_id`)} AS assessment_count,
              uca.due_date
       FROM journey_courses jc
       JOIN journeys j ON j.id = jc.journey_id
@@ -635,6 +666,8 @@ export class JourneysRepository {
       dueDate: row.due_date ?? null,
       contentTypes: row.content_types ?? null,
       courseTags: row.course_tags ?? null,
+      minutesLeft: Math.ceil(Number(row.minutes_left ?? 0) - 1e-9),
+      assessmentCount: Number(row.assessment_count ?? 0),
     }));
   }
 
@@ -667,6 +700,10 @@ export class JourneysRepository {
       has_passed: number | null;
       content_types: string | null;
       course_tags: string | null;
+      lessons_total: number;
+      duration_minutes: number;
+      minutes_left: number;
+      assessment_count: number;
     }>(sql`
       SELECT jc.journey_id, jc.course_id, c.name AS course_name,
              jc.sort_order, jc.is_required,
@@ -689,7 +726,17 @@ export class JourneysRepository {
                 JOIN course_modules cm ON cm.id = l.module_id
                 WHERE cm.course_id = jc.course_id AND l.is_active = 1
                   AND cm.is_active = 1) AS content_types,
-              c.tags AS course_tags
+              c.tags AS course_tags,
+              (SELECT COUNT(*) FROM lessons l
+                JOIN course_modules cm ON cm.id = l.module_id
+                WHERE cm.course_id = jc.course_id AND l.is_active = 1
+                  AND cm.is_active = 1) AS lessons_total,
+              (SELECT COALESCE(SUM(l.duration_minutes), 0) FROM lessons l
+                JOIN course_modules cm ON cm.id = l.module_id
+                WHERE cm.course_id = jc.course_id AND l.is_active = 1
+                  AND cm.is_active = 1) AS duration_minutes,
+              ${this.minutesLeftExpr(sql`jc.course_id`, sql`${userId}::int`)} AS minutes_left,
+              ${this.assessmentCountExpr(sql`jc.course_id`)} AS assessment_count
       FROM journey_courses jc
       JOIN journeys j ON j.id = jc.journey_id
       JOIN courses c ON c.id = jc.course_id

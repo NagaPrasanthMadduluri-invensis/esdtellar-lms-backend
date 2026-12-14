@@ -62,6 +62,8 @@ import { ScormModule } from './modules/scorm/scorm.module';
 import { SessionsModule } from './modules/sessions/sessions.module';
 import { UsersModule } from './modules/users/users.module';
 import { AuditModule } from '@/modules/audit/audit.module';
+import { LessonNotesModule } from '@/modules/lesson-notes/lesson-notes.module';
+import { ExternalLearningModule } from '@/modules/external-learning/external-learning.module';
 import { TutorIngestWorkerModule } from '@/modules/ai-tutor/ingest/tutor-ingest-worker.module';
 import { TutorReadinessModule } from '@/modules/ai-tutor/readiness/tutor-readiness.module';
 import { AuditMiddleware } from '@/modules/audit/audit.middleware';
@@ -95,6 +97,8 @@ import { AuditMiddleware } from '@/modules/audit/audit.middleware';
     AiAssistantModule,
     EngagementModule,
     LearnerModule,
+    LessonNotesModule,
+    ExternalLearningModule,
     ScormModule,
     ReportsModule,
     MediaModule,

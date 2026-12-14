@@ -4,6 +4,8 @@ import { NotificationsModule } from '@/modules/notifications/notifications.modul
 import { FilesModule } from '@/modules/files/files.module';
 
 import { AdminCommunityController } from './admin-community.controller';
+import { CommunityReportsRepository } from './community-reports.repository';
+import { CommunityReportsService } from './community-reports.service';
 import { CommunityRepository } from './community.repository';
 import { CommunityService } from './community.service';
 import { LearnerCommunityController } from './learner-community.controller';
@@ -17,6 +19,6 @@ import { LearnerCommunityController } from './learner-community.controller';
 @Module({
   imports: [NotificationsModule, FilesModule],
   controllers: [LearnerCommunityController, AdminCommunityController],
-  providers: [CommunityService, CommunityRepository],
+  providers: [CommunityService, CommunityRepository, CommunityReportsService, CommunityReportsRepository],
 })
 export class CommunityModule {}

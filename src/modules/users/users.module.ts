@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ExternalLearningModule } from '@/modules/external-learning/external-learning.module';
 import { AuthModule } from '@/modules/auth/auth.module';
 
 import { OrgOptionsModule } from '@/modules/org-options/org-options.module';
@@ -23,6 +24,7 @@ import { UsersService } from './users.service';
  */
 @Module({
   imports: [
+    ExternalLearningModule,
     ActivityModule,
     ReportsModule,
     RolesModule,

@@ -31,3 +31,71 @@ export function badgeHint(def: BadgeDefinition, currentValue: number): string {
       return '';
   }
 }
+
+/** Metrics a learner climbs one step at a time; the others are one event. */
+const COUNT_METRICS: ReadonlySet<BadgeDefinition['metric']> = new Set([
+  'completedCourses',
+  'feedbackCount',
+  'points',
+  'journeysCompleted',
+]);
+
+/**
+ * How far along the badge's OWN rule the learner is, or null.
+ *
+ * Learner audit 2026-12-14: the page showed "40% there" toward Perfectionist
+ * for a learner with nothing counting toward it. Progress is only given for
+ * a badge reached by counting (courses, feedback, points, paths) and only
+ * once at least one thing counts. A one-event badge (a score of 90%, a course
+ * finished early) has no partial progress: a 40% score is not 40% of a 100%
+ * score badge.
+ */
+export function badgeProgress(
+  def: BadgeDefinition,
+  currentValue: number,
+): { current: number; target: number; pct: number; unit: string } | null {
+  if (!COUNT_METRICS.has(def.metric)) return null;
+  const current = Math.max(0, Math.floor(Number(currentValue) || 0));
+  if (current <= 0) return null;
+  const target = def.threshold;
+  const units: Record<string, [string, string]> = {
+    completedCourses: ['course', 'courses'],
+    feedbackCount: ['course', 'courses'],
+    points: ['point', 'points'],
+    journeysCompleted: ['learning path', 'learning paths'],
+  };
+  const [one, many] = units[def.metric] ?? ['', ''];
+  return {
+    current: Math.min(current, target),
+    target,
+    pct: Math.min(99, Math.floor((Math.min(current, target) / target) * 100)),
+    unit: target === 1 ? one : many,
+  };
+}
+
+/**
+ * Which unearned badge to call "next": the one the learner is CLOSEST to by
+ * its own rule (highest share of a counting badge already done), ties to
+ * catalogue order; with nothing under way, the first unearned badge in
+ * catalogue order. Points badges are skipped while points are paused (their
+ * progress would reveal the hidden total).
+ */
+export function pickNextBadge<T extends { id: string } & BadgeDefinition>(
+  unearned: readonly T[],
+  stats: Record<string, number>,
+  options: { pointsPaused?: boolean } = {},
+): T | null {
+  const candidates = unearned.filter((d) => !(options.pointsPaused && d.metric === 'points'));
+  const pool = candidates.length ? candidates : [...unearned];
+  let best: T | null = null;
+  let bestShare = 0;
+  for (const def of pool) {
+    const p = badgeProgress(def, stats[def.metric] ?? 0);
+    const share = p ? p.current / p.target : 0;
+    if (share > bestShare) {
+      best = def;
+      bestShare = share;
+    }
+  }
+  return best ?? pool[0] ?? null;
+}

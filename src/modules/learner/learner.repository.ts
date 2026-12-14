@@ -406,6 +406,7 @@ export class LearnerRepository {
       scorm_partial: number;
       /** The same partial progress in minutes (progress_measure x lesson minutes). */
       scorm_partial_minutes: number;
+      video_partial_minutes: number;
       completed_minutes: number;
       total_minutes: number;
       last_activity: string | null;
@@ -471,10 +472,13 @@ export class LearnerRepository {
          JOIN course_modules cm ON cm.id = l.module_id
          WHERE cm.course_id = c.id AND l.is_active = 1
            AND cm.is_active = 1) AS total_lessons,
+        -- The same lesson set as total_lessons (active lessons in active
+        -- modules), so done can never count a lesson the total does not.
         (SELECT COUNT(*) FROM user_lesson_completions ulc
          JOIN lessons l ON l.id = ulc.lesson_id
          JOIN course_modules cm ON cm.id = l.module_id
-         WHERE cm.course_id = c.id AND ulc.user_id = ${userId}) AS completed_lessons,
+         WHERE cm.course_id = c.id AND ulc.user_id = ${userId}
+           AND l.is_active = 1 AND cm.is_active = 1) AS completed_lessons,
         -- Partial credit for SCORM lessons the learner has STARTED but not
         -- finished: each contributes its 0..1 progress_measure (§0048). Only
         -- lessons not yet completed, so this never double-counts a done lesson
@@ -507,10 +511,28 @@ export class LearnerRepository {
               SELECT 1 FROM user_lesson_completions ulc
                WHERE ulc.lesson_id = l.id AND ulc.user_id = ${userId}
             )) AS scorm_partial_minutes,
+        -- Minutes of the lessons done, over the SAME lesson set as
+        -- total_minutes (learner audit 2026-12-14: a done lesson later made
+        -- inactive used to be subtracted from a total that no longer held
+        -- it, so "min left" disagreed with the lesson list).
         (SELECT COALESCE(SUM(l.duration_minutes), 0) FROM user_lesson_completions ulc
          JOIN lessons l ON l.id = ulc.lesson_id
          JOIN course_modules cm ON cm.id = l.module_id
-         WHERE cm.course_id = c.id AND ulc.user_id = ${userId}) AS completed_minutes,
+         WHERE cm.course_id = c.id AND ulc.user_id = ${userId}
+           AND l.is_active = 1 AND cm.is_active = 1) AS completed_minutes,
+        -- A video watched part-way counts its watched minutes (capped at the
+        -- lesson's declared minutes) toward "min left", like SCORM above.
+        (SELECT COALESCE(SUM(LEAST(COALESCE(vp.watched_seconds, 0) / 60.0, COALESCE(l.duration_minutes, 0))), 0)
+           FROM lesson_video_progress vp
+           JOIN lessons l ON l.id = vp.lesson_id
+           JOIN course_modules cm ON cm.id = l.module_id
+          WHERE cm.course_id = c.id AND vp.user_id = ${userId}
+            AND ${orgScope('vp', scope)}
+            AND l.is_active = 1 AND cm.is_active = 1
+            AND NOT EXISTS (
+              SELECT 1 FROM user_lesson_completions ulc
+               WHERE ulc.lesson_id = l.id AND ulc.user_id = ${userId}
+            )) AS video_partial_minutes,
         (SELECT COALESCE(SUM(l.duration_minutes), 0) FROM lessons l
          JOIN course_modules cm ON cm.id = l.module_id
          WHERE cm.course_id = c.id AND l.is_active = 1
@@ -1117,6 +1139,38 @@ export class LearnerRepository {
         AND ${indiaMonthSql(sql`ulc.completed_at`)} = ${month}
       GROUP BY cm.course_id
     `);
+  }
+
+  /**
+   * The bonus the organisation's live learning paths pay on completion, as a
+   * range, for "How you earn points" (learner audit 2026-12-14). Paths of the
+   * org and the platform, active, paying something.
+   */
+  async pathBonusRange(scope: OrgScope): Promise<{ min: number | null; max: number | null; paths: number }> {
+    const rows = await this.db.all<{ min: number | null; max: number | null; paths: number }>(sql`
+      SELECT MIN(j.points_bonus)::int AS min, MAX(j.points_bonus)::int AS max, COUNT(*)::int AS paths
+        FROM journeys j
+       WHERE j.organization_id IN (${scope.organizationId}, ${scope.platformOrganizationId})
+         AND j.is_active = 1 AND j.points_bonus > 0
+    `);
+    const r = rows[0];
+    return { min: r?.min ?? null, max: r?.max ?? null, paths: Number(r?.paths ?? 0) };
+  }
+
+  /** Hours of learning done elsewhere (0130) in one India month, for the mode breakdown. */
+  async monthlyExternalHours(scope: OrgScope, userId: number, month: string): Promise<number> {
+    // completed_on is already an India calendar day: compare it with the
+    // month's first day and the next month's first day, no zone involved.
+    const [y, m] = month.split('-').map(Number);
+    const first = `${month}-01`;
+    const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
+    const rows = await this.db.all<{ hrs: number }>(sql`
+      SELECT COALESCE(SUM(e.minutes) / 60.0, 0) AS hrs
+        FROM external_learning e
+       WHERE e.user_id = ${userId} AND ${orgScope('e', scope)}
+         AND e.completed_on >= ${first}::date AND e.completed_on < ${next}::date
+    `);
+    return Number(rows[0]?.hrs ?? 0);
   }
 
   /* ─────────────────────────────────────────────

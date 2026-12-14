@@ -1,13 +1,13 @@
 import { catalogueAction, seatsLeft } from '@/common/course-availability';
 import { seatsAcrossDates } from '@/common/session-schedule';
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 
 import type { AuthenticatedUser } from '@/common/types/authenticated-request';
 import type { OrgScope } from '@/database/org-scope';
 import { CoursesService } from '@/modules/courses/courses.service';
 import { SessionsService } from '@/modules/sessions/sessions.service';
 
-import { CatalogueRepository } from './catalogue.repository';
+import { CatalogueRepository, type CatalogueCourseRow } from './catalogue.repository';
 
 /**
  * "What may I join?" — one read over two capabilities.
@@ -28,6 +28,93 @@ export class CatalogueService {
     private readonly sessions: SessionsService,
   ) {}
 
+  /** One catalogue course row, the shape the list and Saved for later both send. */
+  shapeCourse(row: CatalogueCourseRow) {
+    const isEnrolled = row.is_enrolled > 0;
+    const hasPending = row.has_pending_request > 0;
+    const requiresApproval = Number(row.enrolment_requires_approval ?? 0) === 1;
+    // Seats are this org's assignments, completed ones included (0112).
+    const left = seatsLeft(row.seat_limit, row.enrolled_count);
+    return {
+      id: row.id,
+      // Public uuid so an "already yours" card links to /my-courses/<uuid> (0046).
+      public_id: row.public_id ?? null,
+      name: row.name,
+      description: row.description,
+      thumbnail_url: row.thumbnail_url,
+      category: row.category,
+      is_mandatory: row.is_mandatory === 1,
+      tags: row.tags,
+      lessons_count: row.lessons_count,
+      duration_minutes: row.duration_minutes,
+      enrolled_count: row.enrolled_count,
+      is_enrolled: isEnrolled,
+      // Saved for later (0129). Enrolling does not unsave it.
+      is_saved: row.saved_at !== null && row.saved_at !== undefined,
+      skills: row.skills ? row.skills.split('|') : [],
+      // Stars only once three people have rated it: one or two ratings
+      // are an anecdote, not a verdict (the trainer's own rule, §10.20).
+      rating:
+        Number(row.rating_count) >= 3 && row.rating_avg !== null
+          ? { average: Number(row.rating_avg), count: Number(row.rating_count) }
+          : null,
+      /*
+       * Availability (0112). `enrol_action` is the one thing the card's
+       * button needs: enrolled | requested | full | request | enrol —
+       * derived here, beside the write that enforces it.
+       */
+      available_from: row.available_from ?? null,
+      available_until: row.available_until ?? null,
+      enrolment_requires_approval: requiresApproval,
+      seat_limit: row.seat_limit ?? null,
+      seats_left: left,
+      is_full: left !== null && left <= 0,
+      request_status: hasPending ? 'pending' : (row.last_request_status ?? null),
+      enrol_action: catalogueAction({
+        isEnrolled,
+        hasPendingRequest: hasPending,
+        requiresApproval,
+        seatsLeft: left,
+      }),
+    };
+  }
+
+  /* ── Saved for later (0129) ── */
+
+  /**
+   * The learner's saved courses that are still open to them in the catalogue,
+   * newest saved first, each in the catalogue card's shape. A saved course
+   * that has left the catalogue (archived, out of its window) is not listed.
+   */
+  async savedList(scope: OrgScope, userId: number) {
+    const rows = await this.repository.openCourses(scope, userId);
+    const items = rows
+      .filter((r) => r.saved_at !== null && r.saved_at !== undefined)
+      .sort((a, b) => String(b.saved_at).localeCompare(String(a.saved_at)))
+      .map((r) => ({
+        course_id: Number(r.id),
+        public_id: r.public_id ?? null,
+        saved_at: r.saved_at as string,
+        course: this.shapeCourse(r),
+      }));
+    return { items };
+  }
+
+  /** Save a course for later. Only a course open to the learner in the catalogue. */
+  async save(scope: OrgScope, userId: number, courseId: number) {
+    const open = await this.repository.openCourses(scope, userId);
+    if (!open.some((r) => Number(r.id) === courseId)) {
+      throw new NotFoundException('Course not found in the catalogue');
+    }
+    const savedAt = await this.repository.save(scope, userId, courseId);
+    return { saved: true as const, saved_at: savedAt };
+  }
+
+  /** Remove a saved course. Removing one that was not saved is still 204. */
+  async unsave(scope: OrgScope, userId: number, courseId: number): Promise<void> {
+    await this.repository.unsave(scope, userId, courseId);
+  }
+
   async list(scope: OrgScope, userId: number) {
     const [courses, sessions] = await Promise.all([
       this.repository.openCourses(scope, userId),
@@ -43,53 +130,7 @@ export class CatalogueService {
     const schedules = await this.sessions.scheduleFor(scope, sessions.map((x) => Number(x.id)));
 
     return {
-      courses: courses.map((row) => {
-        const isEnrolled = row.is_enrolled > 0;
-        const hasPending = row.has_pending_request > 0;
-        const requiresApproval = Number(row.enrolment_requires_approval ?? 0) === 1;
-        // Seats are this org's assignments, completed ones included (0112).
-        const left = seatsLeft(row.seat_limit, row.enrolled_count);
-        return {
-          id: row.id,
-          // Public uuid so an "already yours" card links to /my-courses/<uuid> (0046).
-          public_id: row.public_id ?? null,
-          name: row.name,
-          description: row.description,
-          thumbnail_url: row.thumbnail_url,
-          category: row.category,
-          is_mandatory: row.is_mandatory === 1,
-          tags: row.tags,
-          lessons_count: row.lessons_count,
-          duration_minutes: row.duration_minutes,
-          enrolled_count: row.enrolled_count,
-          is_enrolled: isEnrolled,
-          skills: row.skills ? row.skills.split('|') : [],
-          // Stars only once three people have rated it: one or two ratings
-          // are an anecdote, not a verdict (the trainer's own rule, §10.20).
-          rating:
-            Number(row.rating_count) >= 3 && row.rating_avg !== null
-              ? { average: Number(row.rating_avg), count: Number(row.rating_count) }
-              : null,
-          /*
-           * Availability (0112). `enrol_action` is the one thing the card's
-           * button needs: enrolled | requested | full | request | enrol —
-           * derived here, beside the write that enforces it.
-           */
-          available_from: row.available_from ?? null,
-          available_until: row.available_until ?? null,
-          enrolment_requires_approval: requiresApproval,
-          seat_limit: row.seat_limit ?? null,
-          seats_left: left,
-          is_full: left !== null && left <= 0,
-          request_status: hasPending ? 'pending' : (row.last_request_status ?? null),
-          enrol_action: catalogueAction({
-            isEnrolled,
-            hasPendingRequest: hasPending,
-            requiresApproval,
-            seatsLeft: left,
-          }),
-        };
-      }),
+      courses: courses.map((row) => this.shapeCourse(row)),
       sessions: sessions.map((row) => {
         const rowSittings = sittings.get(Number(row.id)) ?? [];
         // With batches, the session's seats are the sum of its OPEN batches'

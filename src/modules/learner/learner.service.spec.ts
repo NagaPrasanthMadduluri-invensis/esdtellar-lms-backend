@@ -156,7 +156,9 @@ describe('LearnerService.leaderboard scoring (0095)', () => {
       scoring, hiddenCount: 0,
     };
     const lb = { standings: jest.fn().mockResolvedValue(standings) };
-    return new LearnerService({} as never, {} as never, {} as never, lb as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+    // Two live paths paying different bonuses: the rule shows the range.
+    const repo = { pathBonusRange: jest.fn().mockResolvedValue({ min: 100, max: 200, paths: 2 }) };
+    return new LearnerService(repo as never, {} as never, {} as never, lb as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
   }
 
   it('lists only enabled rules with the live points', async () => {
@@ -164,7 +166,9 @@ describe('LearnerService.leaderboard scoring (0095)', () => {
     const keys = res.pointRules.map((r) => r.key);
     expect(keys).not.toContain('top_score');
     expect(res.pointRules.find((r) => r.key === 'course_completed')?.points).toBe(120);
-    expect(res.pointRules.find((r) => r.key === 'journey_completed')?.points).toBeNull();
+    const path = res.pointRules.find((r) => r.key === 'journey_completed') as { points: number | null; pointsMin?: number; pointsMax?: number; pointsLabel?: string };
+    expect(path.points).toBeNull();
+    expect(path).toEqual(expect.objectContaining({ pointsMin: 100, pointsMax: 200, pointsLabel: '100 to 200, set per path' }));
     expect(res.pointNotes).toContain('Points already earned keep the value they were earned at.');
   });
 

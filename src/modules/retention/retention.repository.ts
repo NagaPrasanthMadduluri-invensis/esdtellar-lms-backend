@@ -280,6 +280,17 @@ export class RetentionRepository {
       await q(sql`UPDATE scorm_attempts SET cmi_data = ${scrubCmi(sql`cmi_data`)}
                    WHERE user_id = ${userId} AND cmi_data IS NOT NULL`);
 
+      /* learner audit features (0128-0131): their private notes, saved courses
+         and self-reported learning go; reports they made go (a report names
+         its reporter); reports others made about their content stay, without
+         the content, which is removed above */
+      await q(sql`DELETE FROM lesson_notes WHERE user_id = ${userId}`);
+      await q(sql`DELETE FROM saved_courses WHERE user_id = ${userId}`);
+      await q(sql`DELETE FROM external_learning WHERE user_id = ${userId}`);
+      await q(sql`DELETE FROM community_reports WHERE reporter_id = ${userId}`);
+      await q(sql`UPDATE community_reports SET details = ${scrub(sql`details`)}
+                   WHERE organization_id = ${org} AND ${contains(sql`coalesce(details, '')`)}`);
+
       /* progress shared with a manager (0100): their shares go; as a manager they are unlinked */
       await q(sql`DELETE FROM progress_shares WHERE learner_id = ${userId}`);
       await q(sql`UPDATE progress_shares SET manager_id = NULL WHERE manager_id = ${userId}`);
@@ -475,6 +486,10 @@ export class RetentionRepository {
       await q(sql`DELETE FROM email_outbox WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM data_requests WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM progress_shares WHERE organization_id = ${organizationId}`);
+      await q(sql`DELETE FROM lesson_notes WHERE organization_id = ${organizationId}`);
+      await q(sql`DELETE FROM saved_courses WHERE organization_id = ${organizationId}`);
+      await q(sql`DELETE FROM external_learning WHERE organization_id = ${organizationId}`);
+      await q(sql`DELETE FROM community_reports WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM point_adjustments WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM scoring_rule_sets WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM scoring_locks WHERE organization_id = ${organizationId}`);

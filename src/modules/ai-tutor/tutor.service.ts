@@ -144,8 +144,39 @@ export class TutorService {
     return this.publicId.resolveIdOrThrow('lessons', lessonIdParam);
   }
 
+  /**
+   * Who can read the learner's tutor chats, and how long they are kept, from
+   * what the server actually does (learner audit 2026-12-14):
+   *
+   *   retention_days  the nightly retention sweep deletes a conversation this
+   *                   many days after its last message (TUTOR_RETENTION_DAYS,
+   *                   default 30). Null when the sweep is not applying
+   *                   deletions (RETENTION_ENABLED off or dry-run), because
+   *                   then nothing is deleted automatically and saying "30
+   *                   days" would be untrue.
+   *   admins_can_read false: no admin, trainer or manager route returns
+   *                   conversation text (only the learner's own tutor routes
+   *                   and their own My data export read ai_tutor_messages).
+   *   learner_can_delete true: DELETE /learner/ai/tutor/conversations/:id.
+   */
+  privacyFacts() {
+    const retention = this.config.get<{ enabled?: boolean; dryRun?: boolean; days?: Record<string, number> }>('retention') ?? {};
+    const days = Number(retention.days?.ai_tutor_conversations ?? 30);
+    const applying = retention.enabled === true && retention.dryRun === false;
+    return {
+      retention_days: applying && Number.isFinite(days) && days > 0 ? days : null,
+      admins_can_read: false,
+      learner_can_delete: true,
+    };
+  }
+
   /** GET status: is the tutor here, in which mode, what can it read. Never calls a model. */
   async status(scope: OrgScope, userId: number, lessonIdParam: string, impersonating: boolean) {
+    const result = await this.statusCore(scope, userId, lessonIdParam, impersonating);
+    return { ...result, privacy: this.privacyFacts() };
+  }
+
+  private async statusCore(scope: OrgScope, userId: number, lessonIdParam: string, impersonating: boolean) {
     const base = { available: false, mode: 'unavailable' as const, can_read: [] as CanRead[], messages_left_today: 0 };
     if (impersonating) return { ...base, reason_code: 'TUTOR_DISABLED' };
     if (!this.ai.isEnabled() || !(await this.repository.orgTutorEnabled(scope.organizationId))) {

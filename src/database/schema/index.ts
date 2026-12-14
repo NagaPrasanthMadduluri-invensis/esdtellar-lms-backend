@@ -102,3 +102,6 @@ export * from './progress-shares.schema';
 
 /** Daily dashboard figures per organization, for trends (0127). */
 export * from './kpi-snapshots.schema';
+
+/** Lesson notes, saved courses, learning done elsewhere, community reports (0128-0131). */
+export * from './learner-extras.schema';

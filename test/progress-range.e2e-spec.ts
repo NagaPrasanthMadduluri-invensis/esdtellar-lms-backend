@@ -307,7 +307,7 @@ describe('My progress by date range, and sharing it with a manager', () => {
       // Minutes: edge (2 lessons) + done (1 lesson), not the two outside.
       expect(body.tiles.learningMinutes).toBe(30);
       expect(body.hours.minutes).toBe(30);
-      expect(body.hours.byKind).toEqual({ lessons: 30, scorm: 0, sessions: 0 });
+      expect(body.hours.byKind).toEqual({ lessons: 30, scorm: 0, sessions: 0, external: 0 });
       expect(body.hours.buckets.items.reduce((s: number, b: { minutes: number }) => s + b.minutes, 0)).toBe(30);
       // All time still counts everything: 4 + 1 + 1 lessons of 10 minutes.
       expect(body.hours.allTimeMinutes).toBe(60);

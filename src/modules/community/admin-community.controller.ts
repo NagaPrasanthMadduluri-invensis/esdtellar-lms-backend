@@ -17,8 +17,11 @@ import type { AuthenticatedUser } from '@/common/types/authenticated-request';
 import { type OrgScope } from '@/database/org-scope';
 import { PublicIdService } from '@/database/public-id.service';
 
+import { CommunityReportsService } from './community-reports.service';
 import { CommunityService } from './community.service';
 import {
+  ListReportsQueryDto,
+  ResolveReportDto,
   CreateDiscussionDto,
   CreateGroupDto,
   CreateReplyDto,
@@ -40,6 +43,7 @@ export class AdminCommunityController {
   constructor(
     private readonly community: CommunityService,
     private readonly publicId: PublicIdService,
+    private readonly reports: CommunityReportsService,
   ) {}
 
   @Get()
@@ -100,6 +104,28 @@ export class AdminCommunityController {
     @Body() dto: CreateDiscussionDto,
   ) {
     return this.community.adminCreateDiscussion(scope, admin, dto);
+  }
+
+  /** Reported posts and replies (0131), open by default. Before ':postId'. */
+  @Get('reports')
+  @Permissions('moderate_community')
+  async listReports(
+    @CurrentScope() scope: OrgScope,
+    @Query() query: ListReportsQueryDto,
+  ) {
+    return this.reports.list(scope, query.status ?? 'open');
+  }
+
+  /** Resolve a report: keep the content, or remove it (every open report on it closes). */
+  @Patch('reports/:id')
+  @Permissions('moderate_community')
+  async resolveReport(
+    @CurrentScope() scope: OrgScope,
+    @CurrentUser() admin: AuthenticatedUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ResolveReportDto,
+  ) {
+    return this.reports.resolve(scope, admin, id, dto.action);
   }
 
   @Get(':postId')

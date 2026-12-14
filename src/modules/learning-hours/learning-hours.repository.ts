@@ -208,6 +208,11 @@ export class LearningHoursRepository {
       ${only.window
         ? sql`AND ${indiaDaysWindowSql(sql`vp.updated_at`, only.window.from, only.window.to)}`
         : sql``}`;
+    const externalOnly = sql`
+      ${only.userId !== undefined ? sql`AND e.user_id = ${only.userId}` : sql``}
+      ${only.window
+        ? sql`AND e.completed_on BETWEEN ${only.window.from}::date AND ${only.window.to}::date`
+        : sql``}`;
     return sql`
       SELECT c.user_id,
              cm.course_id,
@@ -241,6 +246,22 @@ export class LearningHoursRepository {
           SELECT 1 FROM user_lesson_completions c
           WHERE c.user_id = vp.user_id AND c.lesson_id = vp.lesson_id
         )
+
+      UNION ALL
+
+      -- Learning done elsewhere, self-reported (0130): no course, no lesson,
+      -- content_type 'external' (label "Learning done elsewhere"). Counted at
+      -- noon India time on the day it was done, so every India-day bucket,
+      -- week and month puts it on that day.
+      SELECT e.user_id,
+             NULL::integer AS course_id,
+             NULL::integer AS lesson_id,
+             'external'::text AS content_type,
+             e.minutes AS minutes,
+             (${indiaDayStartSql(sql`e.completed_on`)} + interval '12 hours') AS at
+      FROM external_learning e
+      WHERE ${orgScope('e', scope)}
+        ${externalOnly}
     `;
   }
 
@@ -465,6 +486,7 @@ export class LearningHoursRepository {
                WHEN s.content_type = 'scorm'    THEN 'eLearning'
                WHEN s.content_type = 'video'    THEN 'Video'
                WHEN s.content_type = 'document' THEN 'Document'
+               WHEN s.content_type = 'external' THEN 'Learning done elsewhere'
                ELSE 'Assessment'
              END AS mode,
              COALESCE(SUM(s.minutes), 0) AS minutes
@@ -581,9 +603,10 @@ export class LearningHoursRepository {
    * the empty-column failure §10.12 records. The colour is reserved in the
    * palette; the branch goes in the day the enum does.
    */
-  private learningTypeExpr() {
+  private learningTypeExpr(fromSource = false) {
     return sql`
       CASE
+        ${fromSource ? sql`WHEN s.content_type = 'external' THEN 'external'` : sql``}
         WHEN co.session_id IS NOT NULL THEN 'session'
         WHEN uca.source_journey_id IS NOT NULL THEN 'path'
         ELSE 'course'
@@ -607,7 +630,7 @@ export class LearningHoursRepository {
     return this.db.all<PeriodTypeMinutesRow>(sql`
       WITH source AS (${this.lessonSource(scope)})
       SELECT ${indiaTruncSql(trunc, sql`s.at`)} AS period,
-             ${this.learningTypeExpr()} AS learning_type,
+             ${this.learningTypeExpr(true)} AS learning_type,
              COALESCE(SUM(s.minutes), 0) AS minutes
       FROM source s
       LEFT JOIN courses co ON co.id = s.course_id
@@ -679,7 +702,7 @@ export class LearningHoursRepository {
       WITH source AS (${this.lessonSource(scope)})
       SELECT ${indiaDaySql(sql`s.at`)}::text AS day,
              s.course_id,
-             ${this.learningTypeExpr()} AS learning_type,
+             ${this.learningTypeExpr(true)} AS learning_type,
              COALESCE(SUM(s.minutes), 0) AS minutes
       FROM source s
       LEFT JOIN courses co ON co.id = s.course_id

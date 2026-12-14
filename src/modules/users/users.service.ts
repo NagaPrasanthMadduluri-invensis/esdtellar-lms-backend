@@ -3,8 +3,10 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { ExternalLearningService } from '@/modules/external-learning/external-learning.service';
 
 import { hashPassword } from '@/common/crypto/password.util';
 import { unknownPassword } from '@/common/crypto/unknown-password';
@@ -76,6 +78,8 @@ export class UsersService {
     /** The per-tenant branch locations and job levels that replaced
      *  `common/workforce.ts` (`0031`). */
     private readonly orgOptions: OrgOptionsService,
+    /** Learning done elsewhere (0130), shown on the record as "Self-reported". */
+    @Optional() private readonly externalLearning?: ExternalLearningService,
   ) {}
 
   /**
@@ -625,6 +629,7 @@ export class UsersService {
       };
     });
 
+    const external = this.externalLearning ? await this.externalLearning.forAdmin(scope, userId) : [];
     const allAttempts = courses.flatMap((course) =>
       course.assessments.flatMap((assessment) => assessment.attempts),
     );
@@ -643,8 +648,13 @@ export class UsersService {
           allAttempts.length > 0
             ? Math.max(...allAttempts.map((attempt) => Number(attempt.percentage)))
             : null,
+        // Learning done elsewhere (0130), self-reported, no approval step.
+        externalLearningMinutes: external.reduce((sum, e) => sum + e.minutes, 0),
       },
       courses,
+      // Self-reported learning done elsewhere, newest first: each item is
+      // marked `self_reported: true` for the "Self-reported" label.
+      external_learning: external,
     };
   }
 

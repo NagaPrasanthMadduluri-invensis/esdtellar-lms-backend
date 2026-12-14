@@ -17,12 +17,15 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 
 import { CurrentScope, CurrentUser, Roles } from '@/common/decorators';
+import { RateLimit } from '@/common/rate-limit/rate-limit';
 import type { AuthenticatedUser } from '@/common/types/authenticated-request';
 import { type OrgScope } from '@/database/org-scope';
 import { PublicIdService } from '@/database/public-id.service';
 
+import { CommunityReportsService } from './community-reports.service';
 import { CommunityService } from './community.service';
 import {
+  ReportContentDto,
   CreateKudosDto,
   CreatePostDto,
   CreateReplyDto,
@@ -42,6 +45,7 @@ export class LearnerCommunityController {
   constructor(
     private readonly community: CommunityService,
     private readonly publicId: PublicIdService,
+    private readonly reports: CommunityReportsService,
   ) {}
 
   @Get()
@@ -332,5 +336,34 @@ export class LearnerCommunityController {
     @Param('replyId', ParseIntPipe) replyId: number,
   ) {
     return this.community.replyLikers(scope, user, replyId);
+  }
+
+  /** Report a post to the moderators (0131). A repeat is 200 and writes nothing. */
+  @Post(':postId/report')
+  @HttpCode(200)
+  @RateLimit({ name: 'community-report', by: 'user', limit: 30, windowSeconds: 3600,
+    message: 'You have sent several reports recently. Wait a moment and try again.' })
+  async reportPost(
+    @CurrentScope() scope: OrgScope,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('postId') postIdParam: string,
+    @Body() dto: ReportContentDto,
+  ) {
+    const postId = await this.publicId.resolveIdOrThrow('community_posts', postIdParam);
+    return this.reports.reportPost(scope, user, postId, { reason: dto.reason, details: dto.details ?? null });
+  }
+
+  /** Report a reply to the moderators (0131). */
+  @Post('replies/:replyId/report')
+  @HttpCode(200)
+  @RateLimit({ name: 'community-report', by: 'user', limit: 30, windowSeconds: 3600,
+    message: 'You have sent several reports recently. Wait a moment and try again.' })
+  async reportReply(
+    @CurrentScope() scope: OrgScope,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('replyId', ParseIntPipe) replyId: number,
+    @Body() dto: ReportContentDto,
+  ) {
+    return this.reports.reportReply(scope, user, replyId, { reason: dto.reason, details: dto.details ?? null });
   }
 }

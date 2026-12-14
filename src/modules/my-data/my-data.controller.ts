@@ -13,7 +13,8 @@ import type { Request, Response } from 'express';
 
 import { requestMeta } from '@/modules/consent/consent-log.service';
 
-import { CurrentUser } from '@/common/decorators';
+import { CurrentScope, CurrentUser } from '@/common/decorators';
+import type { OrgScope } from '@/database/org-scope';
 import type { AuthenticatedUser } from '@/common/types/authenticated-request';
 
 import { MyDataService } from './my-data.service';
@@ -38,8 +39,8 @@ export class MyDataController {
 
   /** The readable summary: who the record is about, and counts per category. */
   @Get()
-  async summary(@CurrentUser() user: AuthenticatedUser) {
-    return this.myData.summary(user.userId);
+  async summary(@CurrentUser() user: AuthenticatedUser, @CurrentScope() scope: OrgScope) {
+    return this.myData.summary(user.userId, user.role === 'learner' ? scope : undefined);
   }
 
   /**

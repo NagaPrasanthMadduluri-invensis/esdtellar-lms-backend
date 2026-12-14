@@ -1,5 +1,6 @@
 import { localDay } from '@/tz';
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadgesService } from '@/modules/badges/badges.service';
 import { ConfigService } from '@nestjs/config';
 
 import type { OrgScope } from '@/database/org-scope';
@@ -58,6 +59,13 @@ export class MyDataService {
     /** Withdrawal requests are also consent-log events (0065). */
     private readonly consentLog: ConsentLogService,
     config: ConfigService,
+    /**
+     * Badges are persisted when earned, some only on the next sync (a points
+     * badge, a path milestone). Syncing before counting makes My data's badge
+     * count the one Achievements shows: catalogue, milestone and every
+     * learning path badge (learner audit 2026-12-14).
+     */
+    @Optional() private readonly badges?: BadgesService,
   ) {
     // The canonical public UI origin, for building an absolute privacy link in
     // the email (body text is not auto-linked, so a relative path is useless).
@@ -70,7 +78,8 @@ export class MyDataService {
    * A readable summary for the screen: who the record is about, and how many
    * rows exist in each category. The full content comes from `exportAll`.
    */
-  async summary(userId: number) {
+  async summary(userId: number, learnerScope?: OrgScope) {
+    if (learnerScope && this.badges) await this.badges.syncForBestEffort(learnerScope, userId);
     const [profile, counts] = await Promise.all([
       this.repository.profile(userId),
       this.repository.counts(userId),
@@ -143,6 +152,10 @@ export class MyDataService {
       externalCertifications,
       progressShares,
       tutorMessages,
+      lessonNotes,
+      savedCourses,
+      externalLearning,
+      communityReports,
       sessionRoster,
       sessionWaitlist,
       sessionAttendance,
@@ -172,6 +185,10 @@ export class MyDataService {
       this.repository.externalCertifications(userId),
       this.repository.progressShares(userId),
       this.repository.tutorMessages(userId),
+      this.repository.lessonNotes(userId),
+      this.repository.savedCourses(userId),
+      this.repository.externalLearning(userId),
+      this.repository.communityReports(userId),
       this.repository.sessionRoster(userId),
       this.repository.sessionWaitlist(userId),
       this.repository.sessionAttendance(userId),
@@ -213,6 +230,9 @@ export class MyDataService {
         external_certifications: externalCertifications,
         progress_shares: progressShares,
         ai_tutor_messages: tutorMessages,
+        lesson_notes: lessonNotes,
+        saved_courses: savedCourses,
+        external_learning: externalLearning,
       },
       sessions: {
         roster: sessionRoster,
@@ -227,6 +247,7 @@ export class MyDataService {
         posts: communityPosts,
         replies: communityReplies,
         reactions: communityReactions,
+        reports: communityReports,
       },
       communications: {
         direct_messages: directMessages,

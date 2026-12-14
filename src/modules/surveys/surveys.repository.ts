@@ -5,6 +5,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { DatabaseService } from '@/database/database.service';
 import { orgScope, type OrgScope } from '@/database/org-scope';
 import { feedbackTemplateQuestions } from '@/database/schema';
+import { pointEventsSql } from '@/modules/leaderboard/point-events.sql';
 
 /**
  * Every query over the course-feedback tables.
@@ -361,6 +362,29 @@ export class SurveysRepository {
    * near-identical query that could disagree with this one about what
    * "finished" means.
    */
+  /**
+   * Points each of this learner's course feedback forms actually paid, by
+   * course id, read from THE points ledger (point-events.sql.ts) so the
+   * surveys page's "points earned" equals the leaderboard's figure: 0 while
+   * points were paused or the rule was off, the value in force when it was
+   * sent otherwise. A ledger feedback event is matched to its form by user,
+   * time sent and course name (the ledger keeps no course id for feedback,
+   * so course cards do not count it as course points).
+   */
+  async feedbackPointsByCourse(scope: OrgScope, userId: number): Promise<Map<number, number>> {
+    const rows = await this.db.all<{ course_id: number; points: number }>(sql`
+      SELECT f.course_id, COALESCE(MAX(ev.points), 0)::int AS points
+        FROM course_feedback f
+        JOIN courses c ON c.id = f.course_id
+        LEFT JOIN ${pointEventsSql(scope, userId)} ev
+          ON ev.rule = 'feedback_submitted' AND ev.user_id = f.user_id
+         AND ev.earned_at = f.created_at AND ev.detail = c.name
+       WHERE f.user_id = ${userId} AND ${orgScope('f', scope)}
+       GROUP BY f.course_id
+    `);
+    return new Map(rows.map((r) => [Number(r.course_id), Number(r.points)]));
+  }
+
   async feedbackCoursesForLearner(
     scope: OrgScope,
     userId: number,

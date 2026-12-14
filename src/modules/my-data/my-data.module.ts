@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
 
+import { BadgesModule } from '@/modules/badges/badges.module';
+
 import { NotificationsModule } from '@/modules/notifications/notifications.module';
 import { ConsentModule } from '@/modules/consent/consent.module';
 
@@ -19,7 +21,7 @@ import { MyDataService } from './my-data.service';
  */
 // 0056 — My Data self-service.
 @Module({
-  imports: [NotificationsModule, ConsentModule],
+  imports: [NotificationsModule, ConsentModule, BadgesModule],
   controllers: [MyDataController, AdminDataRequestsController],
   providers: [MyDataService, MyDataRepository],
 })

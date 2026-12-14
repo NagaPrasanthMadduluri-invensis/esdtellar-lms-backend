@@ -20,7 +20,7 @@ import { LeaderboardService } from '@/modules/leaderboard/leaderboard.service';
 import { FeedbackService } from '@/modules/feedback/feedback.service';
 import { NotificationsService } from '@/modules/notifications/notifications.service';
 
-import { badgeHint } from './badge-hint.util';
+import { badgeHint, badgeProgress, pickNextBadge } from './badge-hint.util';
 import { BadgesRepository } from './badges.repository';
 
 /** Every number a catalogue badge's `metric` can be compared against. */
@@ -38,7 +38,7 @@ export interface BadgeListEntry {
 
 export interface BadgeListResult {
   badges: BadgeListEntry[];
-  next: (BadgeListEntry & { hint: string | null }) | null;
+  next: (BadgeListEntry & { hint: string | null; progress?: ReturnType<typeof badgeProgress> }) | null;
 }
 
 @Injectable()
@@ -315,13 +315,16 @@ export class BadgesService {
         earnedAt: r.earned_at,
       }));
 
-    const nextDef: BadgeDescriptor | undefined = BADGE_CATALOGUE.find(
-      (def) => !earnedByKey.has(def.id),
+    const pointsPaused =
+      (await this.leaderboard.currentScoring(scope)).values.gamificationEnabled === false;
+    // Closest by its own rule, ties to catalogue order (learner audit 2026-12-14).
+    const nextDef: BadgeDescriptor | null = pickNextBadge(
+      BADGE_CATALOGUE.filter((def) => !earnedByKey.has(def.id)),
+      stats as unknown as Record<string, number>,
+      { pointsPaused },
     );
     // A points badge's hint would reveal the real total while points are paused.
-    const hidePointsHint =
-      nextDef?.metric === 'points' &&
-      (await this.leaderboard.currentScoring(scope)).values.gamificationEnabled === false;
+    const hidePointsHint = nextDef?.metric === 'points' && pointsPaused;
     const next = nextDef
       ? {
           id: nextDef.id,
@@ -332,6 +335,7 @@ export class BadgesService {
           earned: false,
           earnedAt: null,
           hint: hidePointsHint ? null : badgeHint(BADGES[nextDef.id], stats[nextDef.metric]),
+          progress: hidePointsHint ? null : badgeProgress(BADGES[nextDef.id], stats[nextDef.metric]),
         }
       : null;
 

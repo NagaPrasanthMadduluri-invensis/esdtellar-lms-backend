@@ -207,3 +207,42 @@ export class SetReactionDto {
   })
   kind!: CommunityReaction;
 }
+
+/* ── Reports (0131) ── */
+
+export const COMMUNITY_REPORT_REASONS = ['spam', 'offensive', 'harassment', 'private_info', 'other'] as const;
+export type CommunityReportReason = (typeof COMMUNITY_REPORT_REASONS)[number];
+
+/** A learner reports a post or reply. */
+export class ReportContentDto {
+  @IsIn(COMMUNITY_REPORT_REASONS as unknown as string[], {
+    message: `reason must be one of ${COMMUNITY_REPORT_REASONS.join(', ')}`,
+  })
+  reason!: CommunityReportReason;
+
+  @Transform(({ value }) => {
+    if (typeof value !== 'string') return value;
+    const t = value.trim();
+    return t === '' ? null : t;
+  })
+  @IsOptional()
+  @IsString({ message: 'details must be text' })
+  @MaxLength(1000, { message: 'details must be 1000 characters or fewer' })
+  details?: string | null;
+}
+
+/** Which reports to list. */
+export class ListReportsQueryDto {
+  @IsOptional()
+  @IsIn(['open', 'resolved'], { message: 'status must be open or resolved' })
+  status?: 'open' | 'resolved';
+}
+
+/** A moderator resolves a report: keep the content, or remove it. */
+export class ResolveReportDto {
+  @IsIn(['resolved'], { message: 'status must be resolved' })
+  status!: 'resolved';
+
+  @IsIn(['kept', 'removed'], { message: 'action must be kept or removed' })
+  action!: 'kept' | 'removed';
+}

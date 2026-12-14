@@ -1,5 +1,4 @@
 import { Injectable } from '@nestjs/common';
-import { courseCompletedAtSql } from '@/modules/journeys/course-complete.sql';
 import { sql, type SQL } from 'drizzle-orm';
 
 import { DatabaseService } from '@/database/database.service';
@@ -179,12 +178,14 @@ export class LeaderboardRepository {
          WHERE t.user_id = u.id) AS attempts,
         (SELECT AVG(t.percentage) FROM user_assessment_attempts t
          WHERE t.user_id = u.id) AS avg_score,
-        -- Courses COMPLETED this month by the one definition
-        -- (course-complete.sql.ts), not courses merely touched.
-        (SELECT COUNT(*) FROM user_course_assignments uca
-         WHERE uca.user_id = u.id AND uca.organization_id = ${scope.organizationId}
-           AND ${indiaMonthSql(courseCompletedAtSql(sql`uca.course_id`, sql`uca.user_id`))} = ${thisMonth}
-        ) AS courses_month,
+        -- Courses completed this month, counted from the SAME ledger that
+        -- pays month_points (its course_completed events), so the Quick
+        -- learner card's "3 courses this month" can never sit beside a
+        -- monthly points figure that paid for fewer (learner audit
+        -- 2026-12-14). It used to count completion dates by another
+        -- definition, which disagreed for a course completed one month and
+        -- paid in another, a session training or an external certificate.
+        COALESCE(p.courses_month, 0) AS courses_month,
         (SELECT COUNT(*) FROM user_lesson_completions c
          WHERE c.user_id = u.id) AS completed_lessons,
         (SELECT COUNT(DISTINCT l.id)
@@ -201,6 +202,8 @@ export class LeaderboardRepository {
                SUM(ev.points) AS points,
                SUM(CASE WHEN ${indiaMonthSql(sql`ev.earned_at`)} = ${thisMonth}
                         THEN ev.points ELSE 0 END) AS month_points,
+               COUNT(*) FILTER (WHERE ev.rule = 'course_completed'
+                        AND ${indiaMonthSql(sql`ev.earned_at`)} = ${thisMonth}) AS courses_month,
                -- When they last earned points: the podium breaks a points tie
                -- in favour of whoever got there FIRST (earlier wins).
                MAX(CASE WHEN ev.points <> 0 THEN ev.earned_at END) AS last_earned_at

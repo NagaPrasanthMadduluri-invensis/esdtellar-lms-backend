@@ -105,9 +105,13 @@ export function remainingMinutes(row: {
   total_minutes: number | string | null;
   completed_minutes?: number | string | null;
   scorm_partial_minutes?: number | string | null;
+  video_partial_minutes?: number | string | null;
 }): number {
   const total = Number(row.total_minutes ?? 0);
-  const done = Number(row.completed_minutes ?? 0) + Number(row.scorm_partial_minutes ?? 0);
+  const done =
+    Number(row.completed_minutes ?? 0) +
+    Number(row.scorm_partial_minutes ?? 0) +
+    Number(row.video_partial_minutes ?? 0);
   return Math.max(0, Math.ceil(total - done - 1e-9));
 }
 

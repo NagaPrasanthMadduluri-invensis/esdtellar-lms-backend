@@ -6,6 +6,7 @@ import { SessionsModule } from '@/modules/sessions/sessions.module';
 import { CatalogueRepository } from './catalogue.repository';
 import { CatalogueService } from './catalogue.service';
 import { LearnerCatalogueController } from './learner-catalogue.controller';
+import { LearnerSavedController } from './learner-saved.controller';
 
 /**
  * The Course Catalogue (0035): what a learner may add to their own learning.
@@ -20,7 +21,7 @@ import { LearnerCatalogueController } from './learner-catalogue.controller';
  */
 @Module({
   imports: [CoursesModule, SessionsModule],
-  controllers: [LearnerCatalogueController],
+  controllers: [LearnerCatalogueController, LearnerSavedController],
   providers: [CatalogueService, CatalogueRepository],
 })
 export class CatalogueModule {}

@@ -14,6 +14,7 @@ import { orgScope, type OrgScope } from '@/database/org-scope';
  *   - an assessment submitted
  *   - video watched (a progress row with seconds, touched that day)
  *   - SCORM time reported (a tracking row with total_time, touched that day)
+ *   - learning done elsewhere logged for that day (0130, self-reported)
  *
  * `userId` narrows to one learner (Home, milestones); without it, the whole
  * organization (leaderboard).
@@ -37,5 +38,10 @@ export function learningDaysSql(scope: OrgScope, sinceDays: number, userId?: num
     SELECT st.user_id, ${indiaDaySql(sql`st.updated_at`)} AS day
     FROM scorm_tracking st
     WHERE ${orgScope('st', scope)} ${one('st')} AND st.total_time IS NOT NULL AND ${since(sql`st.updated_at`)}
+    UNION
+    SELECT e.user_id, e.completed_on AS day
+    FROM external_learning e
+    WHERE ${orgScope('e', scope)} ${one('e')}
+      AND e.completed_on >= (${indiaDaySql(sql`now()`)} - ${sinceDays}::int)
   `;
 }

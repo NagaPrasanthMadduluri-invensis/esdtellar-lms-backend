@@ -25,11 +25,18 @@ export interface PeriodTypeMinutes {
   course: number;
   path: number;
   session: number;
+  /** Learning done elsewhere, self-reported (0130). */
+  external: number;
   total: number;
 }
 
-/** The kinds this product can produce hours for, in the order they render. */
-export const LEARNING_TYPES = ['course', 'path', 'session'] as const;
+/**
+ * The kinds this product can produce hours for, in the order they render.
+ * `external` is learning done elsewhere, self-reported (0130), labelled
+ * EXTERNAL_SOURCE_LABEL.
+ */
+export const LEARNING_TYPES = ['course', 'path', 'session', 'external'] as const;
+export const EXTERNAL_SOURCE_LABEL = 'Learning done elsewhere';
 export type LearningType = (typeof LEARNING_TYPES)[number];
 
 /** A bucket with the label an axis prints. */
@@ -68,7 +75,7 @@ export interface WindowMinutes {
   day: string;
   courseId: number | null;
   type: LearningType;
-  source: 'lesson' | 'scorm';
+  source: 'lesson' | 'scorm' | 'external';
   minutes: number;
 }
 
@@ -173,11 +180,13 @@ function foldPeriods(
       course: 0,
       path: 0,
       session: 0,
+      external: 0,
       total: 0,
     };
     bucket.course += row.course;
     bucket.path += row.path;
     bucket.session += row.session;
+    bucket.external += row.external;
     bucket.total += row.total;
     out.set(key, bucket);
   }
@@ -253,6 +262,7 @@ function axis(
       course: row?.course ?? 0,
       path: row?.path ?? 0,
       session: row?.session ?? 0,
+      external: row?.external ?? 0,
       total: row?.total ?? 0,
     });
     const next = stepPeriod(cursor, unit);
@@ -488,6 +498,7 @@ export class LearningHoursService {
         course: 0,
         path: 0,
         session: 0,
+        external: 0,
         total: 0,
       };
       buckets.set(period, fresh);
@@ -604,7 +615,7 @@ export class LearningHoursService {
         day: String(row.day).slice(0, 10),
         courseId: row.course_id === null ? null : Number(row.course_id),
         type: typeOf(row.learning_type),
-        source: 'lesson',
+        source: row.learning_type === 'external' ? 'external' : 'lesson',
         minutes,
       });
     }

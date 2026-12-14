@@ -175,6 +175,14 @@ describe('feedback and surveys', () => {
       const inbox = await aliceA.get('/api/learner/surveys').expect(200);
       expect(inbox.body.pending.map((s: { course_id: number }) => s.course_id)).not.toContain(course.id);
       expect(inbox.body.submitted.map((s: { course_id: number }) => s.course_id)).toContain(course.id);
+      // What the form paid, from the points ledger: the live feedback rule's
+      // value (or 0 while points are off), never missing on an answered row;
+      // null on an owed one.
+      const sentRow = inbox.body.submitted.find((s: { course_id: number }) => s.course_id === course.id);
+      const lb = await aliceA.get('/api/learner/leaderboard');
+      const rule = lb.status === 200 ? lb.body.pointRules.find((r: { key: string }) => r.key === 'feedback_submitted') : null;
+      expect(sentRow.points_awarded).toEqual(lb.status === 200 && !lb.body.scoring.paused && rule ? rule.points : expect.any(Number));
+      for (const owed of inbox.body.pending) expect(owed.points_awarded).toBeNull();
 
       // "Already submitted" keeps the answer even once the course stops asking
       // (feedback switched off), as a record with nothing to reopen (2026-12-03).

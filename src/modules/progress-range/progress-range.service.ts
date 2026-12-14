@@ -305,9 +305,11 @@ export class ProgressRangeService {
       },
       allTimeMinutes: Math.round(allTimeMinutes),
       byKind: {
-        lessons: sum(current.filter((r) => r.type !== 'session' && r.source === 'lesson').map((r) => r.minutes)),
+        lessons: sum(current.filter((r) => r.type !== 'session' && r.type !== 'external' && r.source === 'lesson').map((r) => r.minutes)),
         scorm: sum(current.filter((r) => r.type !== 'session' && r.source === 'scorm').map((r) => r.minutes)),
         sessions: sum(current.filter((r) => r.type === 'session').map((r) => r.minutes)),
+        // Learning done elsewhere, self-reported (0130): "Learning done elsewhere".
+        external: sum(current.filter((r) => r.source === 'external').map((r) => r.minutes)),
       },
       buckets: {
         unit: buckets.unit,
