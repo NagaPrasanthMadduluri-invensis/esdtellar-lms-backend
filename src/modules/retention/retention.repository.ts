@@ -98,6 +98,9 @@ export class RetentionRepository {
    * | direct_messages | KEPT (owner's decision). The sender shows as the tombstone through the users row |
    * | session / course feedback | ratings kept; free-text comments deleted |
    * | external certifications | record kept, name on certificate replaced, the scan released |
+   * | external completions (xAPI, history import) | kept against the anonymised account; certificate number cleared |
+   * | xapi_statements | actor email replaced with the dummy |
+   * | history_import_rows | staged rows naming them deleted |
    * | SCORM tracking / attempts | learner name and id removed from the saved data model |
    * | data_requests | what they wrote removed; the request's type, status and dates kept as evidence |
    * | service_request_messages | their messages: author name to the tombstone, the text kept except their name and email, which are replaced like other free text |
@@ -258,6 +261,20 @@ export class RetentionRepository {
                        SELECT array_agg(q.id::text) FROM feedback_template_questions q
                         WHERE q.template_id = cf.template_id AND q.question_type = 'text'), '{}'::text[])
                    WHERE cf.user_id = ${userId}`);
+
+      /* External completions (0090 xAPI, 0132 history import): the record is
+         kept, tied to the anonymised account like a course result; the
+         certificate number an awarding body gave this person is cleared. The
+         xAPI index rows keep no copy of their email; staged import rows that
+         name them are deleted (they hold the email as typed in the file). */
+      await q(sql`UPDATE external_completions SET certificate_number = NULL
+                   WHERE user_id = ${userId} AND certificate_number IS NOT NULL`);
+      await q(sql`UPDATE xapi_statements SET actor_email = ${dummyEmail}
+                   WHERE organization_id = ${org}
+                     AND (user_id = ${userId} OR lower(actor_email) = lower(${who.email}))`);
+      await q(sql`DELETE FROM history_import_rows
+                   WHERE user_id = ${userId}
+                      OR (organization_id = ${org} AND lower(email) = lower(${who.email}))`);
 
       /* external certifications: record kept, scan released */
       const certs = await q<{ file_path: string }>(sql`
@@ -490,6 +507,7 @@ export class RetentionRepository {
       await q(sql`DELETE FROM saved_courses WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM external_learning WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM community_reports WHERE organization_id = ${organizationId}`);
+      await q(sql`DELETE FROM history_import_rows WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM point_adjustments WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM scoring_rule_sets WHERE organization_id = ${organizationId}`);
       await q(sql`DELETE FROM scoring_locks WHERE organization_id = ${organizationId}`);

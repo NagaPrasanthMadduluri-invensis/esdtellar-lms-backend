@@ -77,6 +77,8 @@ export interface WindowMinutes {
   type: LearningType;
   source: 'lesson' | 'scorm' | 'external';
   minutes: number;
+  /** An imported External completion's companion (0132): counts as hours, never as a learning day. */
+  imported?: boolean;
 }
 
 /** Minutes a learner accumulated, per period. */
@@ -483,9 +485,15 @@ export class LearningHoursService {
     scope: OrgScope,
     userId: number,
     unit: TruncUnit,
+    /**
+     * `excludeImported`: leave out imported history (0132). Only the weekly
+     * goal asks for it (lead decision 2026-12-14: history is never weekly-goal
+     * progress); learning hours, the trend and the yearly goal count it.
+     */
+    options: { excludeImported?: boolean } = {},
   ): Promise<PeriodTypeMinutes[]> {
     const [lessonRows, scormRows] = await Promise.all([
-      this.repository.learnerMinutesByPeriodAndType(scope, userId, unit),
+      this.repository.learnerMinutesByPeriodAndType(scope, userId, unit, options),
       this.repository.learnerScormByType(scope, userId),
     ]);
 
@@ -617,6 +625,7 @@ export class LearningHoursService {
         type: typeOf(row.learning_type),
         source: row.learning_type === 'external' ? 'external' : 'lesson',
         minutes,
+        ...(row.imported ? { imported: true } : {}),
       });
     }
     for (const row of scormRows) {

@@ -38,6 +38,7 @@ import { HealthModule } from './modules/health/health.module';
 import { XapiModule } from './modules/xapi/xapi.module';
 import { HrisModule } from './modules/hris/hris.module';
 import { HrIntegrationsModule } from './modules/hr-integrations/hr-integrations.module';
+import { HistoryImportModule } from './modules/history-import/history-import.module';
 import { DueDateExtensionsModule } from './modules/due-date-extensions/due-date-extensions.module';
 import { ProgressRangeModule } from './modules/progress-range/progress-range.module';
 import { BadgesModule } from './modules/badges/badges.module';
@@ -133,6 +134,8 @@ import { AuditMiddleware } from '@/modules/audit/audit.middleware';
     XapiModule,
     HrisModule,
     HrIntegrationsModule,
+    // 0132: learning history import from an old LMS (External completions, source 'import').
+    HistoryImportModule,
     // 0098: due-date lock and "ask for more time".
     DueDateExtensionsModule,
     // 0100: My progress by date range, and sharing it with a manager.

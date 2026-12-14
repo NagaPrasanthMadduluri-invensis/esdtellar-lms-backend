@@ -52,6 +52,30 @@ describe('LearningHoursService.learnerMinutesInWindow (0100)', () => {
     ]);
   });
 
+  it('marks an imported companion (history import, 0132): still minutes, flagged so it is never a learning day', async () => {
+    const { svc } = make({
+      learnerMinutesByDay: jest.fn().mockResolvedValue([
+        { day: '2026-12-01', course_id: 4, learning_type: 'course', minutes: 20, imported: false },
+        { day: '2026-12-02', course_id: 12, learning_type: 'course', minutes: 90, imported: true },
+      ]),
+      learnerScormByCourse: jest.fn().mockResolvedValue([]),
+    });
+    const rows = await svc.learnerMinutesInWindow(scope, 3, '2026-12-01', '2026-12-09');
+    expect(rows).toEqual([
+      { day: '2026-12-01', courseId: 4, type: 'course', source: 'lesson', minutes: 20 },
+      { day: '2026-12-02', courseId: 12, type: 'course', source: 'lesson', minutes: 90, imported: true },
+    ]);
+  });
+
+  it('learnerHoursByPeriod passes excludeImported through (the weekly goal asks for it)', async () => {
+    const byPeriod = jest.fn().mockResolvedValue([]);
+    const { svc } = make({ learnerMinutesByPeriodAndType: byPeriod, learnerScormByType: jest.fn().mockResolvedValue([]) });
+    await svc.learnerHoursByPeriod(scope, 3, 'week', { excludeImported: true });
+    expect(byPeriod).toHaveBeenCalledWith(scope, 3, 'week', { excludeImported: true });
+    await svc.learnerHoursByPeriod(scope, 3, 'month');
+    expect(byPeriod).toHaveBeenLastCalledWith(scope, 3, 'month', {});
+  });
+
   it('skips a SCORM row a lesson completion already paid for', async () => {
     const { svc } = make({
       learnerScormByCourse: jest.fn().mockResolvedValue([{ ...scormOpen, credited_by_lesson: true }]),

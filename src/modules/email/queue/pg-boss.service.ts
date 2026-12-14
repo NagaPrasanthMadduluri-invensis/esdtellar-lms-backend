@@ -22,6 +22,14 @@ import {
 import { TutorIngestService } from '@/modules/ai-tutor/ingest/tutor-ingest.service';
 import { VIDEO_QUEUES, type VideoJob } from '@/modules/ai-tutor/ingest/video/video.types';
 
+import {
+  HISTORY_IMPORT_HOUSEKEEPING_QUEUE,
+  HISTORY_IMPORT_QUEUE,
+  HistoryImportQueue,
+  type HistoryImportJob,
+} from '@/modules/history-import/history-import.queue';
+import { HistoryImportService } from '@/modules/history-import/history-import.service';
+
 import { OutboxDrainJob } from './outbox-drain.job';
 
 /**
@@ -76,6 +84,9 @@ export class PgBossService implements OnModuleInit, OnApplicationShutdown {
     /** AI tutor ingestion: the first on-demand queue (v2 docs/ai-tutor/02 §1). */
     private readonly tutorIngest: TutorIngestService,
     private readonly tutorQueue: TutorIngestQueue,
+    /** Learning history import (0132): commit and undo jobs, and their housekeeping. */
+    private readonly historyImport: HistoryImportService,
+    private readonly historyQueue: HistoryImportQueue,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -113,6 +124,7 @@ export class PgBossService implements OnModuleInit, OnApplicationShutdown {
     await this.registerKpiSnapshots();
     await this.registerWatch();
     await this.registerTutorIngest();
+    await this.registerHistoryImport();
 
     this.logger.log(
       'Worker started — email drain every minute, due-today at 08:00 and ' +
@@ -359,6 +371,40 @@ export class PgBossService implements OnModuleInit, OnApplicationShutdown {
     });
     await boss.schedule(TUTOR_RECONCILE_QUEUE, '15 2 * * *', undefined, {
       singletonKey: TUTOR_RECONCILE_QUEUE,
+    });
+  }
+
+  /**
+   * Learning history import (0132). 'history-import' is on demand: the API
+   * sends one job per commit or undo (singletonKey action:batch on a 'stately'
+   * queue). One at a time: a 50,000-row import is a few minutes of single-row
+   * transactions and must not crowd the email drain. A crash mid-run is safe:
+   * pg-boss retries an expired job, and the housekeeping every 10 minutes
+   * resends any batch whose heartbeat stopped; a run resumes at the first row
+   * not yet written. Housekeeping also expires previews and staged rows after
+   * 7 days (contract D8), independently of the retention switch.
+   */
+  private async registerHistoryImport(): Promise<void> {
+    const boss = this.boss!;
+    await HistoryImportQueue.ensureQueue(boss);
+    this.historyQueue.attachBoss(boss);
+    await boss.work<HistoryImportJob>(
+      HISTORY_IMPORT_QUEUE,
+      { localConcurrency: 1, batchSize: 1 },
+      async (jobs) => {
+        for (const job of jobs) await this.historyImport.process(job.data);
+      },
+    );
+    await boss.createQueue(HISTORY_IMPORT_HOUSEKEEPING_QUEUE);
+    await boss.work(HISTORY_IMPORT_HOUSEKEEPING_QUEUE, async () => {
+      try {
+        await this.historyImport.housekeeping();
+      } catch (error) {
+        this.logger.warn(`${HISTORY_IMPORT_HOUSEKEEPING_QUEUE} failed: ${String(error)}`);
+      }
+    });
+    await boss.schedule(HISTORY_IMPORT_HOUSEKEEPING_QUEUE, '*/10 * * * *', undefined, {
+      singletonKey: HISTORY_IMPORT_HOUSEKEEPING_QUEUE,
     });
   }
 

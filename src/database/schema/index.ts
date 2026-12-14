@@ -105,3 +105,6 @@ export * from './kpi-snapshots.schema';
 
 /** Lesson notes, saved courses, learning done elsewhere, community reports (0128-0131). */
 export * from './learner-extras.schema';
+
+/** Learning history import batches and their staged rows (0132). */
+export * from './history-import.schema';

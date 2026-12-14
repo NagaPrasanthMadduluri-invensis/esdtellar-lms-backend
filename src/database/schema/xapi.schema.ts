@@ -1,5 +1,6 @@
 import {
   boolean,
+  date,
   index,
   integer,
   jsonb,
@@ -51,9 +52,9 @@ export const externalCompletions = pgTable(
     userId: integer('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    connectionId: integer('connection_id')
-      .notNull()
-      .references(() => xapiConnections.id, { onDelete: 'cascade' }),
+    /** NULL for an imported row (0132); the CHECK keeps an xAPI row tied to its connection. */
+    connectionId: integer('connection_id').references(() => xapiConnections.id, { onDelete: 'cascade' }),
+    /** xAPI: the activity IRI. Import (0132): the key `import:<provider+title hash>:<day>`. */
     activityId: text('activity_id').notNull(),
     title: text('title').notNull(),
     providerName: text('provider_name').notNull(),
@@ -61,7 +62,12 @@ export const externalCompletions = pgTable(
     hours: numeric('hours', { precision: 6, scale: 2 }).notNull().default('0'),
     score: numeric('score', { precision: 5, scale: 2 }),
     passed: boolean('passed'),
+    /** 'xapi' or 'import' (0132). */
     source: text('source').notNull().default('xapi'),
+    /** The history import batch that CREATED this row (0132); Undo deletes by it. */
+    importBatchId: integer('import_batch_id'),
+    certificateNumber: text('certificate_number'),
+    certificateExpiry: date('certificate_expiry', { mode: 'string' }),
     /** The companion course carrying the hours; FK in courses.xapi_completion_id. */
     courseId: integer('course_id'),
     createdAt: timestamp('created_at', { mode: 'string', withTimezone: true }).notNull().defaultNow(),
