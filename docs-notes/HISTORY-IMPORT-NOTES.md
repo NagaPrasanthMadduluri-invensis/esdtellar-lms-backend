@@ -109,11 +109,12 @@ As in the contract. Batch object:
   columns: { detected: { <key>: <header> }, unmapped: [...], headers: [...] },
   progress: { done, total },
   result: { created, updated, unchanged, failed, undone } | null,   // set once the import finished
+  created_by_name, committed_by_name,   // the admins who checked / imported it, joined from users
   committed_at, finished_at, undo_until /* only while status = imported */, undone_at, error }
 ```
 
-Preview adds `sample` (50 rows, problems first). Row: `{ row, email, name, course, completed_on,
-hours, score, provider, outcome, reason }`. Status: `previewed | importing | imported | failed |
+Preview adds `sample` (50 rows, problems first). Row: `{ row, email, employee_id, name, course,
+completed_on, hours, score, provider, outcome, reason }`. Status: `previewed | importing | imported | failed |
 discarded | undoing | undone | expired`.
 
 #### Differences from the contract (and why)
@@ -145,12 +146,23 @@ discarded | undoing | undone | expired`.
 
 #### Open points
 
-- Imported completions on RECENT days count as learning days (active days, daily and weekly
-  streak, weekly goal minutes), the same as xAPI ones. An import that reaches last week could lift
-  a current streak and so a streak milestone notification on the learner's next Home visit. Not
-  changed; needs an owner decision if it matters.
+- **Decided (lead, 2026-12-14, following D1): history is hours, never a learning day.** Imported
+  completions count in learning hours, Analytics and reports on their original dates, but NOT as
+  learning days, streak days or weekly-goal progress, so they can never lift a streak or trigger a
+  streak or goal notification. `learningDaysSql` (Home streak, learned today, streak milestones and
+  badges, the leaderboard streak) leaves out lesson completions of a companion course whose
+  completion has `source = 'import'` (`notImportedLessonSql`); the weekly goal reads
+  `learnerHoursByPeriod(..., { excludeImported: true })` (minutes this week and the weekly
+  streak); My progress by date range keeps imported minutes in `learningMinutes` but leaves them
+  out of `daysLearned`, `longestInRange` and `weeksMet` (`WindowMinutes.imported`). xAPI
+  completions keep their behaviour. Analytics' `active_days` in the breakdown is unchanged
+  (Analytics counts history "as now"). Tests: `learning-days.sql.spec.ts`,
+  `learning-hours.service.spec.ts`, and the e2e "imported history is hours, never a learning day".
+- Batch responses now carry `created_by_name` and `committed_by_name` (admins only), and rows
+  `employee_id`, for the v2 screens.
 - Measured on the e2e database (local Docker Postgres), 50,000 rows for 20 people: preview 12.8 s
-  (in the request), import job 7.6 minutes (about 110 rows a second, well inside the 60-minute job
+  (in the request; owner 2026-12-14: organisations have 500 to 1,000 learners, so a real file is
+  a few thousand rows, about a second), import job 7.6 minutes (about 110 rows a second, well inside the 60-minute job
   expiry), undo 82 s. Not measured on production hardware. The preview of a 50,000-row file is a
   long request; if the proxy timeout is under ~30 s it needs raising or the preview moving to a job.
 

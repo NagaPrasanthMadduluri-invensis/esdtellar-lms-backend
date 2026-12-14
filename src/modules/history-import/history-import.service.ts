@@ -145,6 +145,7 @@ export class HistoryImportService {
       .map((p) => ({
         row: p.rowNo,
         email: p.email,
+        employee_id: p.employeeId,
         name: p.name,
         course: p.course || null,
         completed_on: p.completedOn,
@@ -360,6 +361,7 @@ function toRow(r: StagedRow) {
   return {
     row: r.row_no,
     email: r.email,
+    employee_id: r.employee_id,
     name: r.name,
     course: r.course,
     completed_on: r.completed_on,
@@ -395,6 +397,9 @@ function toBatch(b: BatchRow) {
           undone: b.undone_count ?? 0,
         }
       : null,
+    // Who checked the file and who started the import (admins' names; shown to admins only).
+    created_by_name: b.created_by_name,
+    committed_by_name: b.committed_by_name,
     committed_at: b.committed_at,
     finished_at: b.finished_at,
     undo_until: b.status === 'imported' ? b.undo_until : null,

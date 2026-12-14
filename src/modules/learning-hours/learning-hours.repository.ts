@@ -5,6 +5,8 @@ import { DatabaseService } from '@/database/database.service';
 import { indiaDayEndSql, indiaDaySql, indiaDayStartSql, indiaDaysWindowSql, indiaMonthSql, indiaTruncSql } from '@/database/india-time';
 import { orgScope, type OrgScope } from '@/database/org-scope';
 
+import { importedCourseSql } from './learning-days.sql';
+
 /** Minutes per learner, split into the periods every hours view needs. */
 export interface MinutesRow {
   user_id: number;
@@ -107,6 +109,8 @@ export interface DayCourseMinutesRow {
   course_id: number | null;
   learning_type: string;
   minutes: number;
+  /** The companion course of an imported External completion (0128): hours, never a learning day. */
+  imported: boolean;
 }
 
 /** SCORM time for one learner, per package and course, still unparsed. */
@@ -602,6 +606,7 @@ export class LearningHoursRepository {
     scope: OrgScope,
     userId: number,
     unit: TruncUnit,
+    options: { excludeImported?: boolean } = {},
   ): Promise<PeriodTypeMinutesRow[]> {
     const trunc = assertTruncUnit(unit);
     return this.db.all<PeriodTypeMinutesRow>(sql`
@@ -614,6 +619,7 @@ export class LearningHoursRepository {
       LEFT JOIN user_course_assignments uca
         ON uca.course_id = s.course_id AND uca.user_id = s.user_id
       WHERE s.user_id = ${userId}
+        ${options.excludeImported ? sql`AND NOT ${importedCourseSql('co')}` : sql``}
       GROUP BY 1, 2
       ORDER BY 1, 2
     `);
@@ -680,7 +686,9 @@ export class LearningHoursRepository {
       SELECT ${indiaDaySql(sql`s.at`)}::text AS day,
              s.course_id,
              ${this.learningTypeExpr()} AS learning_type,
-             COALESCE(SUM(s.minutes), 0) AS minutes
+             COALESCE(SUM(s.minutes), 0) AS minutes,
+             -- one course per group, so this is the course's own flag
+             BOOL_OR(${importedCourseSql('co')}) AS imported
       FROM source s
       LEFT JOIN courses co ON co.id = s.course_id
       LEFT JOIN user_course_assignments uca

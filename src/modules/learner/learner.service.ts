@@ -537,7 +537,8 @@ export class LearnerService {
   async weeklyGoal(scope: OrgScope, userId: number) {
     const [chosen, weeks, stored] = await Promise.all([
       this.repository.weeklyGoalMinutes(scope, userId),
-      this.hours.learnerHoursByPeriod(scope, userId, 'week'),
+      // Imported history (0128) is hours, never weekly-goal progress (lead decision 2026-12-14).
+      this.hours.learnerHoursByPeriod(scope, userId, 'week', { excludeImported: true }),
       this.repository.yearlyHoursGoal(scope.organizationId),
     ]);
     const pace = orgWeeklyPaceMinutes(stored);

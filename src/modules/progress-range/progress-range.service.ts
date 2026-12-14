@@ -197,7 +197,12 @@ export class ProgressRangeService {
     const minutesForCourse = (courseId: number | null) =>
       courseId === null ? 0 : sum(current.filter((r) => r.courseId === courseId).map((r) => r.minutes));
     const minutes = sum(current.map((r) => r.minutes));
-    const learnedDays = [...new Set(current.map((r) => r.day))];
+    // Imported history (0128) counts in the minutes above, never as a learning
+    // day or toward a week's goal (lead decision 2026-12-14, after D1).
+    const learning = current.filter((r) => !r.imported);
+    const learnedDays = [...new Set(learning.map((r) => r.day))];
+    const goalMinutesOn = (start: string, end: string) =>
+      sum(learning.filter((r) => r.day >= start && r.day <= end).map((r) => r.minutes));
 
     /* ── Course rows ── */
     const factsByEnrollment = new Map(facts.map((f) => [Number(f.enrollment_id), f]));
@@ -342,7 +347,7 @@ export class ProgressRangeService {
           const start = monday < from ? from : monday;
           const sunday = addDays(monday, 6);
           const end = sunday > to ? to : sunday;
-          return minutesOn(start, end) >= goalMinutes;
+          return goalMinutesOn(start, end) >= goalMinutes;
         }).length
       : 0;
 

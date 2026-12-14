@@ -99,8 +99,8 @@ describe('learning history import', () => {
     expect(new Date(b.expires_at).getTime() - new Date(b.created_at).getTime()).toBeGreaterThan(6.9 * 86_400_000);
     expect(b.sample.map((s: { outcome: string }) => s.outcome)).toEqual(['error', 'error', 'unmatched', 'unmatched', 'skipped', 'duplicate', 'ready', 'ready', 'ready']);
     const fireRow = b.sample.find((s: { row: number }) => s.row === 2);
-    expect(fireRow).toEqual({ row: 2, email: p1.email.toLowerCase(), name: `${p1.firstName} Temp`, course: fire, completed_on: '2024-03-04', hours: 1.5, score: 85, provider: 'Cornerstone (legacy)', outcome: 'ready', reason: null });
-    expect(b.sample.find((s: { row: number }) => s.row === 3)).toMatchObject({ email: null, name: `${p1.firstName} Temp`, outcome: 'ready', hours: 2, score: 90 });
+    expect(fireRow).toEqual({ row: 2, email: p1.email.toLowerCase(), employee_id: null, name: `${p1.firstName} Temp`, course: fire, completed_on: '2024-03-04', hours: 1.5, score: 85, provider: 'Cornerstone (legacy)', outcome: 'ready', reason: null });
+    expect(b.sample.find((s: { row: number }) => s.row === 3)).toMatchObject({ email: null, employee_id: empId, name: `${p1.firstName} Temp`, outcome: 'ready', hours: 2, score: 90 });
     // The deactivated person is matched; empty hours take the batch default.
     expect(b.sample.find((s: { row: number }) => s.row === 4)).toMatchObject({ outcome: 'ready', hours: 1, completed_on: '2024-06-15' });
     expect(b.sample.find((s: { row: number }) => s.row === 8)).toMatchObject({ outcome: 'duplicate', reason: 'Same person, course and date as row 2.' });
@@ -192,7 +192,16 @@ describe('learning history import', () => {
 
     expect(await run(batch1, 'import')).toBe('imported');
     const s = (await adminA.get(`/api/admin/history-imports/${batch1}`).expect(200)).body.batch;
-    expect(s).toMatchObject({ status: 'imported', progress: { done: 3, total: 3 }, result: { created: 3, updated: 0, failed: 0 } });
+    expect(s).toMatchObject({ status: 'imported', progress: { done: 3, total: 3 }, result: { created: 3, updated: 0, unchanged: 0, failed: 0, undone: 0 } });
+    // Who checked and who imported (the admins' names, joined from users), and when it finished.
+    const [adm] = await dbQuery<{ name: string }>("SELECT first_name || ' ' || last_name AS name FROM users WHERE id = $1", [fx.A.admin.id]);
+    expect(s).toMatchObject({ created_by_name: adm.name, committed_by_name: adm.name, undone_at: null, error: null });
+    expect(s.finished_at).toBeTruthy();
+    expect(s.committed_at).toBeTruthy();
+    // After the import only the problem rows are listed.
+    const left = (await adminA.get(`/api/admin/history-imports/${batch1}/rows`).expect(200)).body;
+    expect(left.total).toBe(5);
+    expect(new Set(left.rows.map((r: { outcome: string }) => r.outcome))).toEqual(new Set(['unmatched', 'error', 'skipped']));
     expect(new Date(s.undo_until).getTime() - Date.now()).toBeGreaterThan(29 * 86_400_000);
     const list = (await adminA.get('/api/admin/history-imports').query({ limit: 5 }).expect(200)).body;
     expect(list.total).toBeGreaterThanOrEqual(3);
@@ -312,6 +321,56 @@ describe('learning history import', () => {
     await jobs.housekeeping();
     expect((await dbQuery('SELECT status FROM history_import_batches WHERE id = $1', [id]))[0].status).toBe('expired');
     expect(await dbQuery('SELECT id FROM history_import_rows WHERE batch_id = $1', [id])).toHaveLength(0);
+  });
+
+  it('imported history is hours, never a learning day, streak day or weekly-goal progress (lead decision 2026-12-14)', async () => {
+    const p3 = await newPerson(adminA, fx.A);
+    await dbQuery('UPDATE users SET weekly_goal_minutes = 30 WHERE id = $1', [p3.id]);
+    const p3Agent = await signIn(app, p3);
+    const indiaDay = (back: number) => new Date(Date.now() + 5.5 * 3_600_000 - back * 86_400_000).toISOString().slice(0, 10);
+    const [today, yesterday, before] = [indiaDay(0), indiaDay(1), indiaDay(2)];
+    const notesBefore = (await dbQuery('SELECT COUNT(*)::int AS n FROM notifications WHERE user_id = $1', [p3.id]))[0].n;
+    const file = [
+      'Email,Course,Completed on,Hours',
+      `${p3.email},Recent A ${tag},${today},2`,
+      `${p3.email},Recent B ${tag},${yesterday},1`,
+      `${p3.email},Recent C ${tag},${before},1`,
+    ].join('\n');
+    const b = (await preview(adminA, file, { default_hours: '0' }, 'recent.csv').expect(200)).body.batch;
+    expect(b.counts).toMatchObject({ ready: 3 });
+    await adminA.post(`/api/admin/history-imports/${b.id}/commit`).expect(202);
+    expect(await run(b.id, 'import')).toBe('imported');
+
+    // Hours: counted, on their original days.
+    expect((await p3Agent.get('/api/learner/learning-hours').expect(200)).body.summary.allTime).toBe(4);
+    // Not a learning day: no streak, not learned today, nothing toward the weekly goal.
+    const dash = (await p3Agent.get('/api/learner/dashboard').expect(200)).body;
+    expect(dash.streak).toBe(0);
+    expect(dash.learned_today).toBe(false);
+    expect(dash.weekly_goal).toMatchObject({ goal_minutes: 30, minutes_this_week: 0, streak: expect.anything() });
+    expect(dash.weekly_goal.pct).toBe(0);
+    const goal = (await p3Agent.get('/api/learner/goal').expect(200)).body.weekly_goal;
+    expect(goal.minutes_this_week).toBe(0);
+    // My progress by date range: minutes yes, days learned and weeks on goal no.
+    const range = (await p3Agent.get('/api/learner/progress/range').query({ from: before, to: today }).expect(200)).body;
+    expect(range.tiles.learningMinutes).toBe(240);
+    expect(range.tiles.daysLearned).toBe(0);
+    expect(range.streak).toMatchObject({ current: 0, longestInRange: 0, learnedToday: false });
+    expect(range.goals.weekly.weeksMet).toBe(0);
+    // No streak or goal notification, after the Home visit that would send one.
+    expect((await dbQuery('SELECT COUNT(*)::int AS n FROM notifications WHERE user_id = $1', [p3.id]))[0].n).toBe(notesBefore);
+    expect(await dbQuery("SELECT id FROM user_badges WHERE user_id = $1", [p3.id])).toHaveLength(0);
+
+    // A real lesson today is still a learning day (the rule only leaves out imported history).
+    const [lesson] = await dbQuery<{ id: number }>(
+      `WITH c AS (INSERT INTO courses (organization_id, name, is_active) VALUES ($1, $2, 1) RETURNING id),
+            m AS (INSERT INTO course_modules (organization_id, course_id, title, sort_order, is_active) SELECT $1, id, 'M', 0, 1 FROM c RETURNING id, course_id)
+       INSERT INTO lessons (organization_id, course_id, module_id, title, content_type, duration_minutes, sort_order, is_preview, is_active)
+       SELECT $1, course_id, id, 'L', 'text', 10, 0, 0, 1 FROM m RETURNING id`, [fx.A.id, `Control ${tag}`]);
+    await dbQuery('INSERT INTO user_lesson_completions (organization_id, user_id, lesson_id, completed_at) VALUES ($1, $2, $3, now())', [fx.A.id, p3.id, lesson.id]);
+    const after = (await p3Agent.get('/api/learner/dashboard').expect(200)).body;
+    expect(after.streak).toBe(1);
+    expect(after.learned_today).toBe(true);
   });
 
   it('undo removes only what a batch CREATED, with its companion courses; 30-day window; audit-logged', async () => {

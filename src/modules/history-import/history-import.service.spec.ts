@@ -10,7 +10,8 @@ const admin = { userId: 5 } as never;
 
 function batch(over: Partial<BatchRow> = {}): BatchRow {
   return {
-    id: 1, organization_id: 7, created_by: 5, committed_by: 5, source_name: 'Legacy', file_name: 'f.csv',
+    id: 1, organization_id: 7, created_by: 5, committed_by: 5, created_by_name: 'Priya Admin', committed_by_name: 'Ravi Admin',
+    source_name: 'Legacy', file_name: 'f.csv',
     default_hours: '0', date_format: 'DMY', status: 'importing',
     counts: { rows: 3, ready: 2, updates: 1, duplicates: 0, unmatched: 0, skipped: 0, errors: 0 },
     columns: { detected: {}, unmapped: [], headers: [] }, progress_total: 3, progress_done: 0,
@@ -135,5 +136,15 @@ describe('HistoryImportService commit / discard / undo', () => {
     s.repo.findBatch.mockResolvedValueOnce(batch({ status: 'imported', undo_open: true }));
     await s.service.undo(scope, 1);
     expect(s.queue.send).toHaveBeenCalledWith({ batchId: 1, action: 'undo' });
+  });
+
+  it('a batch carries who checked and who imported it, and a failed batch has no undo date', async () => {
+    const s = setup({ batch: batch({ status: 'imported', result_created: 2, result_updated: 1, result_unchanged: 0, result_failed: 0, undo_until: 'U', finished_at: 'F' }), rows: [] });
+    const { batch: out } = await s.service.get(scope, 1);
+    expect(out).toMatchObject({ created_by_name: 'Priya Admin', committed_by_name: 'Ravi Admin', undo_until: 'U', finished_at: 'F' });
+    expect(out.result).toEqual({ created: 2, updated: 1, unchanged: 0, failed: 0, undone: 0 });
+    s.repo.findBatch.mockResolvedValueOnce(batch({ status: 'failed', undo_until: 'U', error: 'Stopped.', result_created: null }));
+    const { batch: failed } = await s.service.get(scope, 1);
+    expect(failed).toMatchObject({ status: 'failed', undo_until: null, error: 'Stopped.', result: null });
   });
 });

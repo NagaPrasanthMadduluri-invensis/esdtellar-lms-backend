@@ -15,6 +15,9 @@ export interface BatchRow {
   organization_id: number;
   created_by: number | null;
   committed_by: number | null;
+  /** The admins' names (joined from users), for the past-imports list. Null when the account is gone. */
+  created_by_name: string | null;
+  committed_by_name: string | null;
   source_name: string;
   file_name: string;
   default_hours: string;
@@ -81,7 +84,11 @@ const BATCH_COLUMNS = sql`
   b.result_failed, b.undone_count, b.attempts, b.error, b.created_at, b.updated_at, b.expires_at,
   b.committed_at, b.finished_at, b.undo_until, b.undone_at, b.discarded_at,
   (b.status = 'previewed' AND b.expires_at <= now()) AS expired_now,
-  (b.undo_until IS NOT NULL AND b.undo_until > now()) AS undo_open`;
+  (b.undo_until IS NOT NULL AND b.undo_until > now()) AS undo_open,
+  (SELECT NULLIF(TRIM(COALESCE(cu.first_name, '') || ' ' || COALESCE(cu.last_name, '')), '')
+     FROM users cu WHERE cu.id = b.created_by) AS created_by_name,
+  (SELECT NULLIF(TRIM(COALESCE(mu.first_name, '') || ' ' || COALESCE(mu.last_name, '')), '')
+     FROM users mu WHERE mu.id = b.committed_by) AS committed_by_name`;
 
 /** Staged rows written per INSERT: 15 parameters a row stays well under Postgres's 65,535. */
 const INSERT_CHUNK = 1000;
