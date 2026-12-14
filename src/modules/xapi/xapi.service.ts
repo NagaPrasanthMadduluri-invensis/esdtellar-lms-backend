@@ -692,6 +692,10 @@ export class XapiService {
         hours: Number(r.hours),
         score: r.score === null ? null : Number(r.score),
         passed: r.passed,
+        /** 'xapi' (sent by a connection) or 'import' (learning history import, 0128). */
+        source: r.source,
+        certificate_number: r.certificate_number,
+        certificate_expiry: r.certificate_expiry,
       })),
     };
   }

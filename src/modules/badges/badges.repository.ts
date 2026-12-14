@@ -5,7 +5,7 @@ import { DatabaseService } from '@/database/database.service';
 import { learningDaysSql } from '@/modules/learning-hours/learning-days.sql';
 import { indiaDaySql } from '@/database/india-time';
 import { orgScope, type OrgScope } from '@/database/org-scope';
-import { finishedEarlySql } from '@/modules/leaderboard/point-events.sql';
+import { finishedEarlySql, NOT_IMPORTED_HISTORY } from '@/modules/leaderboard/point-events.sql';
 import { courseCompletedAtSql } from '@/modules/journeys/course-complete.sql';
 
 /**
@@ -63,6 +63,10 @@ export class BadgesRepository {
         -- recomputed, a learner whose courses were global would have lost
         -- first_steps/committed_learner/scholar permanently.
         WHERE a.user_id = ${userId} AND ${orgScope('a', scope)}
+          -- An imported External completion (0128) is history, not new
+          -- activity: it earns no badge (and so no badge notification), the
+          -- same rule as its Points.
+          AND ${NOT_IMPORTED_HISTORY}
       )
       SELECT
         (SELECT COUNT(*) FROM course_stats

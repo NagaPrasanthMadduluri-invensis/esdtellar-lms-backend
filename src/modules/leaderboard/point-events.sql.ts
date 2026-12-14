@@ -13,6 +13,16 @@ import {
 } from '@/modules/leaderboard/points';
 import { indiaDaySql, indiaDayStartSql, textDaySql, utcDaySql } from '@/database/india-time';
 
+/**
+ * Learning history import (0128, contract D1): an imported External
+ * completion's companion course pays NO Points — history is not new activity,
+ * unlike an xAPI completion (owner decision X2), which still pays
+ * course_completed. Reads the course row `c` of the branch it is put in.
+ */
+export const NOT_IMPORTED_HISTORY = sql`NOT EXISTS (
+            SELECT 1 FROM external_completions ihx
+             WHERE ihx.id = c.xapi_completion_id AND ihx.source = 'import')`;
+
 /** The credit-earning attendance statuses — the same three §10.7 credits. */
 const ATTENDED = sql`('present', 'late', 'partial')`;
 
@@ -64,7 +74,8 @@ const ATTENDED = sql`('present', 'late', 'partial')`;
  *    DUE_DAYS for completions before EARLY_BONUS_STORED_FROM, and on or
  *    before the STORED (L&D) due date from then on (owner 2026-12-08; no
  *    stored date, no bonus). A session's companion course pays attendance instead, and an
- *    external certification pays nothing.
+ *    external certification pays nothing, nor does an imported External
+ *    completion (0128, learning history import).
  *  assessment tiers — ONE row per assessment, from the best PASSING score,
  *    dated when that score was first reached and priced at that moment.
  *    Mirrors `assessmentTierPoints()` with the same thresholds.
@@ -126,6 +137,7 @@ export function pointEventsSql(scope: OrgScope, userId?: number): SQL {
         LEFT JOIN user_lesson_completions ulc
           ON ulc.lesson_id = l.id AND ulc.user_id = a.user_id
         WHERE ${orgScope('a', scope)} ${forUser('a')}
+          AND ${NOT_IMPORTED_HISTORY}
           -- A course with a custom completion rule (0108), or any RECORDED
           -- completion (course-complete.sql.ts: with or without a
           -- certificate), pays from its recorded completion below. Only a
@@ -160,6 +172,7 @@ export function pointEventsSql(scope: OrgScope, userId?: number): SQL {
          AND c.session_id IS NULL
          AND c.external_certification_id IS NULL
         WHERE ${orgScope('cc', scope)} ${forUser('cc')}
+          AND ${NOT_IMPORTED_HISTORY}
       ),
       best_pass AS (
         SELECT t.user_id, t.assessment_id, MAX(t.percentage) AS best_pct

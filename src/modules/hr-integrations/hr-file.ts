@@ -11,9 +11,15 @@ export const MAX_FILE_ROWS = 20_000;
 
 export class HrFileError extends Error {}
 
-/** Parse CSV text into rows keyed by the header. */
-export function parseCsv(text: string): Record<string, string>[] {
-  const src = text.replace(/^﻿/, '');
+/**
+ * Parse CSV text into raw rows (the header row first). Comma, semicolon or tab
+ * separated (whichever splits the first line most), quotes and doubled quotes,
+ * CRLF, a UTF-8 byte-order mark; blank lines dropped. Stops reading once more
+ * than `maxRows` data rows are seen, so the caller can refuse a huge file
+ * without holding all of it. Shared with the learning history import (0128).
+ */
+export function parseCsvTable(text: string, maxRows: number): string[][] {
+  const src = text.replace(/^\uFEFF/, '');
   const firstLine = src.split(/\r?\n/, 1)[0] ?? '';
   const delim = [',', ';', '\t'].map((d) => [d, firstLine.split(d).length] as const).sort((a, b) => b[1] - a[1])[0][0];
   const rows: string[][] = [];
@@ -33,10 +39,16 @@ export function parseCsv(text: string): Record<string, string>[] {
       row.push(cell); cell = '';
       if (row.some((v) => v.trim() !== '')) rows.push(row);
       row = [];
-      if (rows.length > MAX_FILE_ROWS + 1) break;
+      if (rows.length > maxRows + 1) break;
     } else cell += c;
   }
   if (cell !== '' || row.length) { row.push(cell); if (row.some((v) => v.trim() !== '')) rows.push(row); }
+  return rows;
+}
+
+/** Parse CSV text into rows keyed by the header. */
+export function parseCsv(text: string): Record<string, string>[] {
+  const rows = parseCsvTable(text, MAX_FILE_ROWS);
   if (rows.length < 2) throw new HrFileError('The CSV file needs a header row and at least one employee.');
   const header = rows[0].map((h, i) => h.trim() || `Column ${i + 1}`);
   return rows.slice(1).map((r) => Object.fromEntries(header.map((h, i) => [h, (r[i] ?? '').trim()])));

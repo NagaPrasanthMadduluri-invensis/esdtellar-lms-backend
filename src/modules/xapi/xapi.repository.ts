@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 
 import { EXTERNAL_LESSON_CONTENT_TYPE } from '@/common/external-certifications';
 import { DatabaseService } from '@/database/database.service';
@@ -302,54 +302,12 @@ export class XapiRepository {
 
   /**
    * The companion course that carries the hours, built in ONE statement the way
-   * an approved external certification's is (0036): course, module, one
-   * `external` lesson of the completion's length, the assignment and the lesson
-   * completion, all dated at the completion. No certificate: nothing issues one
-   * for a course completed this way, and the learner is told so.
+   * an approved external certification's is (0036): see `companionCourseSql`.
    */
-  async createCompanionCourse(
-    scope: OrgScope,
-    input: { completionId: number; userId: number; title: string; providerName: string; minutes: number; completedAt: string; assignedBy: number | null },
-  ): Promise<number | null> {
-    const rows = await this.db.all<{ course_id: number }>(sql`
-      WITH new_course AS (
-        INSERT INTO courses (organization_id, name, description, is_active, xapi_completion_id, category)
-        VALUES (${scope.organizationId}, ${input.title},
-                ${`Completed outside Spectra LMS · ${input.providerName}`}, 1, ${input.completionId}, NULL)
-        ON CONFLICT (xapi_completion_id) WHERE xapi_completion_id IS NOT NULL DO NOTHING
-        RETURNING id
-      ), new_module AS (
-        INSERT INTO course_modules (organization_id, course_id, title, sort_order, is_active)
-        SELECT ${scope.organizationId}, id, 'External completion', 0, 1 FROM new_course
-        RETURNING id, course_id
-      ), new_lesson AS (
-        INSERT INTO lessons
-          (organization_id, course_id, module_id, title, description, content_type, duration_minutes, sort_order, is_preview, is_active)
-        SELECT ${scope.organizationId}, course_id, id, ${input.title}, ${`Completed in ${input.providerName}.`},
-               ${EXTERNAL_LESSON_CONTENT_TYPE}, ${input.minutes}, 0, 0, 1
-          FROM new_module
-        RETURNING id, course_id
-      ), new_assignment AS (
-        INSERT INTO user_course_assignments (organization_id, user_id, course_id, assigned_by, assigned_at)
-        SELECT ${scope.organizationId}, ${input.userId}, course_id, ${input.assignedBy}, ${input.completedAt}
-          FROM new_lesson
-        ON CONFLICT (user_id, course_id) DO NOTHING
-        RETURNING course_id
-      ), new_completion AS (
-        INSERT INTO user_lesson_completions (organization_id, user_id, lesson_id, completed_at)
-        SELECT ${scope.organizationId}, ${input.userId}, id, ${input.completedAt} FROM new_lesson
-        ON CONFLICT (user_id, lesson_id) DO NOTHING
-        RETURNING lesson_id
-      )
-      SELECT course_id FROM new_lesson
-    `);
+  async createCompanionCourse(scope: OrgScope, input: CompanionInput): Promise<number | null> {
+    const rows = await this.db.all<{ course_id: number }>(companionCourseSql(scope, input));
     const courseId = rows[0]?.course_id ?? null;
-    if (courseId) {
-      await this.db.run(sql`
-        UPDATE external_completions e SET course_id = ${courseId}
-         WHERE e.id = ${input.completionId} AND ${orgScope('e', scope)}
-      `);
-    }
+    if (courseId) await this.db.run(linkCompanionSql(scope, input.completionId, courseId));
     return courseId;
   }
 
@@ -357,9 +315,10 @@ export class XapiRepository {
     return this.db.all<{
       id: number; title: string; provider_name: string; completed_at: string;
       hours: string; score: string | null; passed: boolean | null;
+      source: 'xapi' | 'import'; certificate_number: string | null; certificate_expiry: string | null;
     }>(sql`
       SELECT e.id, e.title, e.provider_name, e.completed_at, e.hours::text AS hours,
-             e.score::text AS score, e.passed
+             e.score::text AS score, e.passed, e.source, e.certificate_number, e.certificate_expiry
         FROM external_completions e
        WHERE e.user_id = ${userId} AND ${orgScope('e', scope)}
        ORDER BY e.completed_at DESC, e.id DESC
@@ -457,6 +416,69 @@ export class XapiRepository {
          AND st.registration = ${key.registration} AND st.state_id = ${key.stateId} AND ${orgScope('st', scope)}
     `);
   }
+}
+
+export interface CompanionInput {
+  completionId: number;
+  userId: number;
+  title: string;
+  providerName: string;
+  minutes: number;
+  completedAt: string;
+  assignedBy: number | null;
+}
+
+/**
+ * The companion course that carries an External completion's hours, in ONE
+ * statement, the way an approved external certification's is (0036): course
+ * (marked by `xapi_completion_id`), module, one `external` lesson of the
+ * completion's length, the assignment and the lesson completion, all dated at
+ * the completion. No certificate: nothing issues one for a course completed
+ * this way. Idempotent: a second run for the same completion builds nothing.
+ * Shared by xAPI receive (0090) and the learning history import (0128), which
+ * runs it inside its own per-row transaction.
+ */
+export function companionCourseSql(scope: OrgScope, input: CompanionInput): SQL {
+  return sql`
+      WITH new_course AS (
+        INSERT INTO courses (organization_id, name, description, is_active, xapi_completion_id, category)
+        VALUES (${scope.organizationId}, ${input.title},
+                ${`Completed outside Spectra LMS · ${input.providerName}`}, 1, ${input.completionId}, NULL)
+        ON CONFLICT (xapi_completion_id) WHERE xapi_completion_id IS NOT NULL DO NOTHING
+        RETURNING id
+      ), new_module AS (
+        INSERT INTO course_modules (organization_id, course_id, title, sort_order, is_active)
+        SELECT ${scope.organizationId}, id, 'External completion', 0, 1 FROM new_course
+        RETURNING id, course_id
+      ), new_lesson AS (
+        INSERT INTO lessons
+          (organization_id, course_id, module_id, title, description, content_type, duration_minutes, sort_order, is_preview, is_active)
+        SELECT ${scope.organizationId}, course_id, id, ${input.title}, ${`Completed in ${input.providerName}.`},
+               ${EXTERNAL_LESSON_CONTENT_TYPE}, ${input.minutes}, 0, 0, 1
+          FROM new_module
+        RETURNING id, course_id
+      ), new_assignment AS (
+        INSERT INTO user_course_assignments (organization_id, user_id, course_id, assigned_by, assigned_at)
+        SELECT ${scope.organizationId}, ${input.userId}, course_id, ${input.assignedBy}, ${input.completedAt}
+          FROM new_lesson
+        ON CONFLICT (user_id, course_id) DO NOTHING
+        RETURNING course_id
+      ), new_completion AS (
+        INSERT INTO user_lesson_completions (organization_id, user_id, lesson_id, completed_at)
+        SELECT ${scope.organizationId}, ${input.userId}, id, ${input.completedAt} FROM new_lesson
+        ON CONFLICT (user_id, lesson_id) DO NOTHING
+        RETURNING lesson_id
+      )
+      SELECT course_id FROM new_lesson
+    `;
+}
+
+/** Point the completion at its companion course. */
+export function linkCompanionSql(scope: OrgScope, completionId: number, courseId: number): SQL {
+  return sql`
+    UPDATE external_completions e SET course_id = ${courseId}
+     WHERE e.id = ${completionId} AND ${orgScope('e', scope)}
+  `;
 }
 
 export interface LaunchRow {

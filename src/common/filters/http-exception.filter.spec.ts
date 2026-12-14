@@ -31,6 +31,16 @@ describe('HttpExceptionFilter envelope', () => {
     expect(body).toEqual({ message: 'Locked.', code: 'COURSE_LOCKED_OVERDUE' });
   });
 
+  it('passes a history import 400 its missing columns and headers, and nothing else', () => {
+    const { body } = run(
+      new BadRequestException({ message: 'Needs course.', code: 'IMPORT_MISSING_COLUMNS', missing: ['course'], headers: ['Email', 'Date'], secret: 'x' }),
+    );
+    expect(body).toEqual({ message: 'Needs course.', code: 'IMPORT_MISSING_COLUMNS', missing: ['course'], headers: ['Email', 'Date'] });
+    // Any other code, or a non-list, does not widen the body.
+    expect(run(new BadRequestException({ message: 'x', code: 'OTHER', missing: ['a'] })).body).toEqual({ message: 'x', code: 'OTHER' });
+    expect(run(new BadRequestException({ message: 'x', code: 'IMPORT_NO_ROWS', headers: [1, 2] })).body).toEqual({ message: 'x', code: 'IMPORT_NO_ROWS' });
+  });
+
   it('has no code key when none was thrown', () => {
     expect(run(new NotFoundException('Course not found')).body).toEqual({
       message: 'Course not found',

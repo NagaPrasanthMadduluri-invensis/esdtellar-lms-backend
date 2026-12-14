@@ -12,6 +12,7 @@ import { RetentionModule } from './modules/retention/retention.module';
 import { KpiSnapshotsModule } from './modules/kpi-snapshots/kpi-snapshots.module';
 import { AlertsModule } from './modules/alerts/alerts.module';
 import { TutorIngestWorkerModule } from './modules/ai-tutor/ingest/tutor-ingest-worker.module';
+import { HistoryImportCoreModule } from './modules/history-import/history-import-core.module';
 
 /**
  * The worker's root module.
@@ -67,6 +68,8 @@ import { TutorIngestWorkerModule } from './modules/ai-tutor/ingest/tutor-ingest-
     // AI tutor ingestion: the 'tutor-ingest' consumer and the nightly
     // reconcile (v2 docs/ai-tutor/02 §1). Pulls MediaModule for R2.
     TutorIngestWorkerModule,
+    // Learning history import jobs and their housekeeping (0128).
+    HistoryImportCoreModule,
   ],
   providers: [PgBossService],
 })

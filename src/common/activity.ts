@@ -110,6 +110,9 @@ export const ACTIVITY_TYPES = {
   xapi_connection_revoked: { label: 'xAPI connection revoked', group: 'services' },
   xapi_statement_matched: { label: 'xAPI statement matched', group: 'services' },
   xapi_statement_discarded: { label: 'xAPI statement discarded', group: 'services' },
+  // Learning history import (0128): counts only, never a person (D6).
+  'history_import.committed': { label: 'Learning history imported', group: 'services' },
+  'history_import.undone': { label: 'Learning history import undone', group: 'services' },
   referral_submitted: { label: 'Referral submitted', group: 'services' },
 } as const;
 

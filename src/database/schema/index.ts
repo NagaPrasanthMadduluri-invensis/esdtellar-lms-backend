@@ -102,3 +102,6 @@ export * from './progress-shares.schema';
 
 /** Daily dashboard figures per organization, for trends (0127). */
 export * from './kpi-snapshots.schema';
+
+/** Learning history import batches and their staged rows (0128). */
+export * from './history-import.schema';
